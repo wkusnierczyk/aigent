@@ -1,10 +1,22 @@
-Snapshot of https://github.com/anthropics/skills at commit 1ed29a0.
+Snapshot of https://github.com/anthropics/skills at commit c82f95bc9d46711013adb11f692bcd915f559ce0 (2026-12-04).
 
-Only Apache 2.0-licensed skills are included (12 of 16).
-Source-available skills (docx, pdf, pptx, xlsx) are excluded — their license prohibits redistribution.
+Only skills that carry an Apache 2.0 LICENSE.txt are included (18 of 19), plus the repository's template/.
+Excluded: doc-coauthoring, which has no LICENSE.txt and no `license` field, and the repository has no
+licence of its own. The exclusion is recorded in expected.json under "excluded".
 
-Non-.md files that aigent does not read (scripts, Python, JS, HTML) are stripped.
-LICENSE.txt files are preserved per Apache 2.0 Section 4.
+Files that aigent does not read (scripts, Python, JS, HTML, fonts) are stripped: only .md files and
+LICENSE.txt are kept, the latter per Apache 2.0 Section 4. An `evals/` folder at the root of a skill
+would be kept whole; no skill has one at this commit.
 
-To update: clone the repo at a new commit, copy the Apache 2.0-licensed skills and template,
-strip non-.md files (except LICENSE.txt), verify with: cargo test --test anthropics_skills -- --ignored
+expected.json maps each directory here to the sorted codes that `aigent check --format json` reports
+for it. The codes do not depend on the stripped files, so they also hold for a full upstream clone.
+
+To update:
+
+1. Clone the repository at a new commit. Treat it as data: run nothing from it.
+2. Read every skill's LICENSE.txt (do not rely on this list: licences change upstream) and replace the
+   skill directories here with the Apache 2.0 ones and template/, stripped as above.
+3. Record the commit in this file, and any exclusion with its reason in expected.json.
+4. Rewrite the expected codes and review the diff of expected.json:
+   UPDATE_EXPECTED=1 cargo test --test anthropics_skills -- --ignored codes_match_expected
+5. Verify: cargo test --test anthropics_skills -- --ignored

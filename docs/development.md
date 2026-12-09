@@ -149,10 +149,20 @@ Every pull request runs the CI pipeline on three OSes
 | Integration tests | `cargo test --test anthropics_skills -- --ignored` |
 | Release build | `cargo build --release` |
 
-Integration tests validate aigent against the full
+Integration tests run aigent against the Apache 2.0-licensed skills of the
 [Anthropic skill collection](https://github.com/anthropics/skills)
-(16 skills, pinned snapshot in `tests/fixtures/anthropics-skills/`).
+(18 skills and the template, pinned snapshot in `tests/fixtures/anthropics-skills/`).
 They are gated with `#[ignore]` and do not run in default `cargo test`.
+
+The diagnostic codes that `aigent check` reports for each skill are recorded in
+`tests/fixtures/anthropics-skills/expected.json`. When a rule or a skill changes on
+purpose, rewrite the file and review its diff:
+
+```bash
+UPDATE_EXPECTED=1 cargo test --test anthropics_skills -- --ignored codes_match_expected
+```
+
+The `PIN` file next to it names the upstream commit and describes how to update the snapshot.
 
 ### Release workflow
 
