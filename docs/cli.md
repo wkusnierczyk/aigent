@@ -219,8 +219,8 @@ Validate skill directories against the specification.
 
 | Target | Description |
 |--------|-------------|
-| `standard` (default) | Only Anthropic specification fields; warns on extras like `argument-hint` |
-| `claude-code` | Standard fields plus Claude Code extension fields (e.g., `argument-hint`, `context`) |
+| `standard` (default) | Only [Agent Skills specification](https://agentskills.io/specification) fields (`name`, `description`, `license`, `compatibility`, `metadata`, `allowed-tools`); warns on extras like `argument-hint` |
+| `claude-code` | Standard fields plus the Claude Code extension fields of the [skills frontmatter reference](https://code.claude.com/docs/en/skills#frontmatter-reference): `when_to_use`, `argument-hint`, `arguments`, `disable-model-invocation`, `user-invocable`, `disallowed-tools`, `model`, `effort`, `context`, `agent`, `background`, `hooks`, `paths`, `shell` |
 | `permissive` | No unknown-field warnings; all fields accepted |
 
 ### `validate-plugin` flags
