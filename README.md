@@ -250,14 +250,17 @@ independently falls back to deterministic on LLM failure.
 
 ### Available models
 
-Default models as of 2026-02-20:
+The default model of each provider is a documented constant in the code
+(`DEFAULT_MODEL` in `src/builder/providers/`, one file per provider), kept
+current there rather than repeated here. Set the override variable to use
+another model.
 
 | Provider | Environment Variable | Default Model | Override Variable |
 |----------|---------------------|---------------|-------------------|
-| Anthropic | `ANTHROPIC_API_KEY` | `claude-sonnet-4-20250514` | `ANTHROPIC_MODEL` |
-| OpenAI | `OPENAI_API_KEY` | `gpt-4o` | `OPENAI_MODEL` |
-| Google | `GOOGLE_API_KEY` | `gemini-2.0-flash` | `GOOGLE_MODEL` |
-| Ollama | `OLLAMA_HOST` | `llama3.2` | `OLLAMA_MODEL` |
+| Anthropic | `ANTHROPIC_API_KEY` | `DEFAULT_MODEL` in [`anthropic.rs`](src/builder/providers/anthropic.rs) | `ANTHROPIC_MODEL` |
+| OpenAI | `OPENAI_API_KEY` | `DEFAULT_MODEL` in [`openai.rs`](src/builder/providers/openai.rs) | `OPENAI_MODEL` |
+| Google | `GOOGLE_API_KEY` | `DEFAULT_MODEL` in [`google.rs`](src/builder/providers/google.rs) | `GOOGLE_MODEL` |
+| Ollama | `OLLAMA_HOST` | `DEFAULT_MODEL` in [`ollama.rs`](src/builder/providers/ollama.rs) | `OLLAMA_MODEL` |
 
 OpenAI-compatible endpoints (vLLM, LM Studio, etc.) are supported via
 `OPENAI_API_BASE` or `OPENAI_BASE_URL`.
