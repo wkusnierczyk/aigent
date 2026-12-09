@@ -470,7 +470,7 @@ mod tests {
 
         let diags = validate_structure(&dir);
         assert!(
-            !diags.iter().any(|d| d.code == S002),
+            !diags.iter().any(|d| d.code == crate::diagnostics::S002),
             "S002 must be skipped on Windows, got: {diags:?}",
         );
     }
