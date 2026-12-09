@@ -88,7 +88,7 @@ what "success" means for each command.
 | `check` | No errors | Errors found (warnings do not affect exit code) |
 | `doc` | Catalog generated | I/O error |
 | `format` | All files already formatted | Files were reformatted (with `--check`) or error |
-| `init` | Template created | Directory already exists or I/O error |
+| `init` | Template created | `SKILL.md` already exists or I/O error |
 | `new` | Skill created | Build error |
 | `probe` | At least one result printed | All directories failed to parse |
 | `prompt` | Prompt generated | No valid skills found |
@@ -144,6 +144,7 @@ Create a skill from natural language.
 <tr><th width="280">Flag</th><th>Description</th></tr>
 <tr><td><code>--dir &lt;dir&gt;</code></td><td>Output directory</td></tr>
 <tr><td><code>--interactive, -i</code></td><td>Step-by-step confirmation mode</td></tr>
+<tr><td><code>--minimal</code></td><td>Skip scaffolding of <code>examples/</code> and <code>scripts/</code></td></tr>
 <tr><td><code>--name &lt;name&gt;</code></td><td>Override the derived skill name</td></tr>
 <tr><td><code>--no-llm</code></td><td>Force deterministic mode (no LLM)</td></tr>
 </table>
@@ -354,7 +355,10 @@ Would reformat: my-skill/
 
 ### `init` — Create a template `SKILL.md`
 
-Scaffolds a skill directory with a template `SKILL.md` ready for editing.
+Scaffolds a skill directory with a template `SKILL.md` ready for editing, plus empty
+`examples/` and `scripts/` directories (each with a `.gitkeep`). Pass `--minimal` to create
+`SKILL.md` only. If `SKILL.md` already exists, the command fails with
+`already exists: <path>`.
 
 ```
 $ aigent init my-skill
