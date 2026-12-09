@@ -349,7 +349,7 @@ Features in `aigent` that go beyond the specification and reference implementati
 | Skill builder | Generate skills from natural language (deterministic + multi-provider LLM) |
 | Interactive build | Step-by-step confirmation mode for skill generation |
 | Skill tester (probe) | Simulate skill activation with weighted scoring formula (0.5×description + 0.3×trigger + 0.2×name) |
-| Fixture-based testing | Run test suites from `tests.yml` with expected match/no-match and minimum score thresholds |
+| Fixture-based testing | Run test suites from `tests.yml` with expected match/no-match and minimum score thresholds; near-misses and paraphrases that word overlap cannot judge are marked `lexical-unreliable` |
 | Trigger eval sets | Run skill-creator's trigger eval JSON directly, or import it into and export it from `tests.yml` |
 | `SKILL.md` formatter | Canonical YAML key ordering, consistent whitespace, idempotent formatting |
 | Skill-to-plugin assembly | Package skill directories into a Claude Code plugin with `plugin.json` manifest |
