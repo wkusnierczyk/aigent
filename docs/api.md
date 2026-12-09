@@ -19,7 +19,7 @@ Full Rust API documentation with examples is published at
 | `ClarityAssessment` | `builder` | Purpose clarity evaluation result (clear flag, follow-up questions) |
 | `Diagnostic` | `diagnostics` | Structured diagnostic with severity, code, message, field, suggestion |
 | `ScoreResult` | `scorer` | Quality score result with structural and semantic categories |
-| `TestResult` | `tester` | Skill activation probe result (query match, score, diagnostics, token cost) |
+| `TestResult` | `tester` | Lexical-match probe result (match category, score, diagnostics, token cost) |
 | `TestSuiteResult` | `test_runner` | Fixture-based test suite result (passed, failed, per-case results) |
 | `FormatResult` | `formatter` | `SKILL.md` formatting result (changed flag, formatted content) |
 | `AssembleOptions` | `assembler` | Options for skill-to-plugin assembly (output dir, name, validate) |
@@ -42,7 +42,7 @@ Full Rust API documentation with examples is published at
 | `to_prompt_format(&[&Path], PromptFormat) -> String` | `prompt` | Generate prompt in specified format |
 | `lint(&SkillProperties, &str) -> Vec<Diagnostic>` | `linter` | Run semantic quality checks |
 | `score(&Path) -> ScoreResult` | `scorer` | Score skill against best-practices checklist |
-| `test_skill(&Path, &str) -> Result<TestResult>` | `tester` | Probe skill activation against a query |
+| `test_skill(&Path, &str) -> Result<TestResult>` | `tester` | Measure the lexical match between a skill and a query |
 | `format_skill(&Path) -> Result<FormatResult>` | `formatter` | Format `SKILL.md` with canonical key order |
 | `format_content(&str) -> Result<String>` | `formatter` | Format `SKILL.md` content string |
 | `assemble_plugin(&[&Path], &AssembleOptions) -> Result<AssembleResult>` | `assembler` | Assemble skills into a plugin |

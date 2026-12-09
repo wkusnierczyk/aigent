@@ -96,7 +96,7 @@ Component Implementation → Validation → Testing → Documentation.
 
 | Capability | aigent | plugin-dev |
 |-----------|--------|-----------|
-| Single-query probe | `aigent probe <dir> <query>` — weighted match score | Not available |
+| Single-query probe | `aigent probe <dir> <query>` — weighted lexical match score | Not available |
 | Fixture-based testing | `aigent test` — reads `tests.yml` | General guidance only |
 | Fixture generation | `aigent test --generate` | Not available |
 | Hook testing | Not available | `test-hook.sh` script |

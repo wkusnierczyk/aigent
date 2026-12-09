@@ -61,7 +61,7 @@ src/
 ├── scorer.rs                       # Quality scoring with pass/fail labels (0–100)
 ├── structure.rs                    # Directory structure validation
 ├── conflict.rs                     # Cross-skill conflict detection
-├── tester.rs                       # Skill activation probe with weighted scoring
+├── tester.rs                       # Lexical-match probe with weighted scoring
 ├── formatter.rs                    # SKILL.md formatting (canonical key order, whitespace)
 ├── assembler.rs                    # Skill-to-plugin assembly
 ├── test_runner.rs                  # Fixture-based testing (tests.yml)
