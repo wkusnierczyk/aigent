@@ -19,14 +19,14 @@ Full Rust API documentation with examples is published at
 | `ClarityAssessment` | `builder` | Purpose clarity evaluation result (clear flag, follow-up questions) |
 | `Diagnostic` | `diagnostics` | Structured diagnostic with severity, code, message, field, suggestion |
 | `ScoreResult` | `scorer` | Quality score result with structural and semantic categories |
-| `TestResult` | `tester` | Skill activation probe result (query match, score, diagnostics, token cost) |
+| `TestResult` | `tester` | Lexical-match probe result (match category, score, diagnostics, token cost) |
 | `TestSuiteResult` | `test_runner` | Fixture-based test suite result (passed, failed, per-case results) |
 | `FormatResult` | `formatter` | `SKILL.md` formatting result (changed flag, formatted content) |
 | `AssembleOptions` | `assembler` | Options for skill-to-plugin assembly (output dir, name, validate) |
 | `AssembleResult` | `assembler` | Assembly output (plugin directory, skill count) |
 | `SkillEntry` | `prompt` | Collected skill entry for prompt generation (name, description, location) |
 | `PluginManifest` | `plugin` | Parsed `plugin.json` manifest with path override accessors |
-| `AigentError` | `errors` | Error enum: `Parse`, `Validation`, `Build`, `Io`, `Yaml` |
+| `AigentError` | `errors` | Error enum: `Parse`, `Validation`, `Build`, `AlreadyExists`, `Io`, `Yaml` |
 | `Result<T>` | `errors` | Convenience alias for `std::result::Result<T, AigentError>` |
 
 ## Functions
@@ -42,7 +42,7 @@ Full Rust API documentation with examples is published at
 | `to_prompt_format(&[&Path], PromptFormat) -> String` | `prompt` | Generate prompt in specified format |
 | `lint(&SkillProperties, &str) -> Vec<Diagnostic>` | `linter` | Run semantic quality checks |
 | `score(&Path) -> ScoreResult` | `scorer` | Score skill against best-practices checklist |
-| `test_skill(&Path, &str) -> Result<TestResult>` | `tester` | Probe skill activation against a query |
+| `test_skill(&Path, &str) -> Result<TestResult>` | `tester` | Measure the lexical match between a skill and a query |
 | `format_skill(&Path) -> Result<FormatResult>` | `formatter` | Format `SKILL.md` with canonical key order |
 | `format_content(&str) -> Result<String>` | `formatter` | Format `SKILL.md` content string |
 | `assemble_plugin(&[&Path], &AssembleOptions) -> Result<AssembleResult>` | `assembler` | Assemble skills into a plugin |
@@ -54,7 +54,7 @@ Full Rust API documentation with examples is published at
 | `build_skill(&SkillSpec) -> Result<BuildResult>` | `builder` | Full build pipeline with post-build validation |
 | `derive_name(&str) -> String` | `builder` | Derive kebab-case name from purpose (deterministic) |
 | `assess_clarity(&str) -> ClarityAssessment` | `builder` | Evaluate if purpose is clear enough for generation |
-| `init_skill(&Path, SkillTemplate) -> Result<PathBuf>` | `builder` | Initialize skill directory with template `SKILL.md` |
+| `init_skill(&Path, SkillTemplate, bool) -> Result<PathBuf>` | `builder` | Initialize skill directory with template `SKILL.md`; scaffolds `examples/` and `scripts/` unless `minimal` is true |
 | `validate_manifest(&Path) -> Vec<Diagnostic>` | `plugin` | Validate `plugin.json` manifest |
 | `validate_hooks(&Path) -> Vec<Diagnostic>` | `plugin` | Validate `hooks.json` configuration |
 | `validate_agent(&Path) -> Vec<Diagnostic>` | `plugin` | Validate agent `.md` file |

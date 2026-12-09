@@ -166,17 +166,26 @@ pub const KNOWN_KEYS: &[&str] = &[
 
 /// Claude Code extension fields (recognized with `--target claude-code`).
 ///
-/// These fields are not part of the base Anthropic specification but are
-/// recognized by Claude Code. Placed alongside `KNOWN_KEYS` as both define
-/// known metadata fields.
+/// These fields are not part of the base Agent Skills specification but are
+/// recognized by Claude Code (frontmatter reference of the Claude Code skills
+/// documentation, checked 2026-12-10). Placed alongside `KNOWN_KEYS` as both
+/// define known metadata fields. `when_to_use` is the one field name written
+/// with an underscore.
 pub const CLAUDE_CODE_KEYS: &[&str] = &[
+    "when_to_use",
+    "argument-hint",
+    "arguments",
     "disable-model-invocation",
     "user-invocable",
+    "disallowed-tools",
+    "model",
+    "effort",
     "context",
     "agent",
-    "model",
+    "background",
     "hooks",
-    "argument-hint",
+    "paths",
+    "shell",
 ];
 
 /// Extract a required string field from metadata.
