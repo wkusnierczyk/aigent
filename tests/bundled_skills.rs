@@ -5,7 +5,7 @@
 use assert_cmd::cargo::cargo_bin_cmd;
 use assert_cmd::Command;
 
-/// Every bundled skill, with a query its description should activate on.
+/// Every bundled skill, with a query its description should match.
 const BUNDLED: &[(&str, &str)] = &[
     ("aigent-builder", "create a new skill from a description"),
     ("aigent-validator", "validate a skill file"),
@@ -93,7 +93,7 @@ fn bundled_skills_score_above_zero() {
 }
 
 #[test]
-fn bundled_skills_probe_activates() {
+fn bundled_skills_probe_matches() {
     for (name, query) in BUNDLED {
         let out = aigent()
             .args(["probe", "-q", query, "--format", "json", &path(name)])
@@ -101,13 +101,13 @@ fn bundled_skills_probe_activates() {
             .unwrap();
         let json: serde_json::Value = serde_json::from_slice(&out.stdout)
             .unwrap_or_else(|e| panic!("{name}: probe output is not JSON: {e}"));
-        let activation = json.as_array().and_then(|a| a.first()).unwrap_or(&json)["activation"]
+        let category = json.as_array().and_then(|a| a.first()).unwrap_or(&json)["lexical_match"]
             .as_str()
             .unwrap_or_default()
             .to_string();
         assert!(
-            activation == "Strong" || activation == "Weak",
-            "{name}: expected an activation match for {query:?}, got {activation:?}"
+            category == "Strong" || category == "Weak",
+            "{name}: expected a lexical match for {query:?}, got {category:?}"
         );
     }
 }
