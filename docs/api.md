@@ -26,7 +26,7 @@ Full Rust API documentation with examples is published at
 | `AssembleResult` | `assembler` | Assembly output (plugin directory, skill count) |
 | `SkillEntry` | `prompt` | Collected skill entry for prompt generation (name, description, location) |
 | `PluginManifest` | `plugin` | Parsed `plugin.json` manifest with path override accessors |
-| `AigentError` | `errors` | Error enum: `Parse`, `Validation`, `Build`, `Io`, `Yaml` |
+| `AigentError` | `errors` | Error enum: `Parse`, `Validation`, `Build`, `AlreadyExists`, `Io`, `Yaml` |
 | `Result<T>` | `errors` | Convenience alias for `std::result::Result<T, AigentError>` |
 
 ## Functions
@@ -54,7 +54,7 @@ Full Rust API documentation with examples is published at
 | `build_skill(&SkillSpec) -> Result<BuildResult>` | `builder` | Full build pipeline with post-build validation |
 | `derive_name(&str) -> String` | `builder` | Derive kebab-case name from purpose (deterministic) |
 | `assess_clarity(&str) -> ClarityAssessment` | `builder` | Evaluate if purpose is clear enough for generation |
-| `init_skill(&Path, SkillTemplate) -> Result<PathBuf>` | `builder` | Initialize skill directory with template `SKILL.md` |
+| `init_skill(&Path, SkillTemplate, bool) -> Result<PathBuf>` | `builder` | Initialize skill directory with template `SKILL.md`; scaffolds `examples/` and `scripts/` unless `minimal` is true |
 | `validate_manifest(&Path) -> Vec<Diagnostic>` | `plugin` | Validate `plugin.json` manifest |
 | `validate_hooks(&Path) -> Vec<Diagnostic>` | `plugin` | Validate `hooks.json` configuration |
 | `validate_agent(&Path) -> Vec<Diagnostic>` | `plugin` | Validate agent `.md` file |
