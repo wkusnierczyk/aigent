@@ -117,10 +117,15 @@ Project tracked at
 | M13 | Enhancements | ✅ |
 | M14 | SRE Review | ✅ |
 | M15 | Plugin Ecosystem Validation | ✅ |
+| M16 | Eval Interop ([plan](plan-skill-creator-gaps.md)) | Planned |
 
 ## Roadmap
 
 See [open issues](https://github.com/wkusnierczyk/aigent/issues) for planned work.
+
+Planned: [closing the skill-creator gaps](plan-skill-creator-gaps.md) — eval case-folder
+validation, interop with skill-creator's trigger eval sets, an opt-in model-backed
+trigger probe, and refreshed `anthropics/skills` fixtures (M16, releases 0.8.0 to 0.10.0).
 
 Notable: [#131](https://github.com/wkusnierczyk/aigent/issues/131) — modular CLI
 redesign with subcommand groups (`aigent skill ...`, `aigent plugin ...`) for
