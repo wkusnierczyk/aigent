@@ -626,9 +626,9 @@ $ aigent test my-skill/
 
 #### Lexical-unreliable queries
 
-`aigent test` uses the same lexical match as `probe`:
-it compares words, and does not ask a model. Two kinds of queries are known to
-defeat it, and their results are marked `lexical-unreliable`:
+`aigent test` uses the same lexical match as `probe`: it compares words, and does
+not ask a model. Two kinds of queries are known to defeat it, and their results
+are marked `lexical-unreliable`:
 
 | Expected | Lexical match | Typical query |
 |----------|---------------|---------------|
