@@ -66,6 +66,7 @@ src/
 ├── formatter.rs                    # SKILL.md formatting (canonical key order, whitespace)
 ├── assembler.rs                    # Skill-to-plugin assembly
 ├── test_runner.rs                  # Fixture-based testing (tests.yml)
+├── trigger_set.rs                  # skill-creator trigger eval sets: run, import, export
 ├── fs_util.rs                      # Symlink-safe filesystem helpers
 ├── main.rs                         # CLI entry point (clap)
 ├── plugin/

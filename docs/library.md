@@ -17,6 +17,10 @@ let xml = aigent::to_prompt(&[Path::new("skill-a"), Path::new("skill-b")]);
 // Format a SKILL.md
 let result = aigent::format_skill(Path::new("my-skill")).unwrap();
 
+// Run a skill-creator trigger eval set, or merge it into tests.yml
+let suite = aigent::run_eval_set(Path::new("my-skill"), Path::new("trigger-evals.json")).unwrap();
+let import = aigent::import_eval_set(Path::new("my-skill"), Path::new("trigger-evals.json")).unwrap();
+
 // Assemble skills into a plugin
 let opts = aigent::AssembleOptions {
     output_dir: std::path::PathBuf::from("./dist"),

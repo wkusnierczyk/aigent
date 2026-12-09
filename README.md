@@ -137,6 +137,10 @@ aigent probe my-skill/ --query "process PDF files"
 # Run fixture-based test suite
 aigent test my-skill/
 
+# Run a skill-creator trigger eval set, or merge it into tests.yml
+aigent test my-skill/ --eval-set trigger-evals.json
+aigent test my-skill/ --import trigger-evals.json
+
 # Check for upgrade opportunities
 aigent upgrade my-skill/
 
@@ -346,6 +350,7 @@ Features in `aigent` that go beyond the specification and reference implementati
 | Interactive build | Step-by-step confirmation mode for skill generation |
 | Skill tester (probe) | Simulate skill activation with weighted scoring formula (0.5×description + 0.3×trigger + 0.2×name) |
 | Fixture-based testing | Run test suites from `tests.yml` with expected match/no-match and minimum score thresholds |
+| Trigger eval sets | Run skill-creator's trigger eval JSON directly, or import it into and export it from `tests.yml` |
 | `SKILL.md` formatter | Canonical YAML key ordering, consistent whitespace, idempotent formatting |
 | Skill-to-plugin assembly | Package skill directories into a Claude Code plugin with `plugin.json` manifest |
 | Skill upgrade | Detect and apply best-practice upgrades with `--full` mode (validate + lint + fix + upgrade) |
