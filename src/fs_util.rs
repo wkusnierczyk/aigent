@@ -136,4 +136,38 @@ mod tests {
         let path = Path::new("/nonexistent/path/file.txt");
         assert!(!is_symlink(path));
     }
+
+    #[cfg(windows)]
+    #[test]
+    fn helpers_classify_file_symlink_on_windows() {
+        let dir = tempdir().unwrap();
+        let target = dir.path().join("target.txt");
+        fs::write(&target, "hello").unwrap();
+        let link = dir.path().join("link.txt");
+        if std::os::windows::fs::symlink_file(&target, &link).is_err() {
+            // Symlink creation needs developer mode or elevation.
+            eprintln!("skipping: cannot create symlinks on this machine");
+            return;
+        }
+        assert!(!is_regular_file(&link));
+        assert!(is_symlink(&link));
+        assert!(is_regular_file(&target));
+        assert!(!is_symlink(&target));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn helpers_classify_dir_symlink_on_windows() {
+        let dir = tempdir().unwrap();
+        let target = dir.path().join("target");
+        fs::create_dir(&target).unwrap();
+        let link = dir.path().join("link");
+        if std::os::windows::fs::symlink_dir(&target, &link).is_err() {
+            eprintln!("skipping: cannot create symlinks on this machine");
+            return;
+        }
+        assert!(!is_regular_dir(&link));
+        assert!(is_symlink(&link));
+        assert!(is_regular_dir(&target));
+    }
 }
