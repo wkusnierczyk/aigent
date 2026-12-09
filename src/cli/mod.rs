@@ -214,12 +214,12 @@ enum Commands {
         #[arg(long)]
         recursive: bool,
     },
-    /// Probe skill activation against a sample query
+    /// Measure the lexical match between a skill and a sample query
     Probe {
         /// Paths to skill directories or SKILL.md files [default: .]
         #[arg(default_value = ".")]
         skill_dirs: Vec<PathBuf>,
-        /// Sample user query to test activation against
+        /// Sample user query to measure the lexical match against
         #[arg(long, short)]
         query: String,
         /// Output format

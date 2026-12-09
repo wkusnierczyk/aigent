@@ -134,7 +134,7 @@ aigent score my-skill/
 # Format a SKILL.md (canonical key order, clean whitespace)
 aigent format my-skill/
 
-# Probe skill activation against a query
+# Measure the lexical match between a skill and a query
 aigent probe my-skill/ --query "process PDF files"
 
 # Run fixture-based test suite
@@ -350,7 +350,7 @@ Features in `aigent` that go beyond the specification and reference implementati
 | Auto-fix | Automatic correction of fixable issues (e.g., name casing) |
 | Skill builder | Generate skills from natural language (deterministic + multi-provider LLM) |
 | Interactive build | Step-by-step confirmation mode for skill generation |
-| Skill tester (probe) | Simulate skill activation with weighted scoring formula (0.5×description + 0.3×trigger + 0.2×name) |
+| Skill tester (probe) | Lexical match score between a query and a skill (0.5×description + 0.3×trigger + 0.2×name); a text-similarity measure, not a model trigger prediction |
 | Fixture-based testing | Run test suites from `tests.yml` with expected match/no-match and minimum score thresholds |
 | `SKILL.md` formatter | Canonical YAML key ordering, consistent whitespace, idempotent formatting |
 | Skill-to-plugin assembly | Package skill directories into a Claude Code plugin with `plugin.json` manifest |
