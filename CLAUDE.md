@@ -9,14 +9,30 @@ Implements the [Anthropic agent skill specification](https://platform.claude.com
 
 ```
 src/
-├── lib.rs          # Library root — re-exports public API
-├── errors.rs       # Error types (thiserror)
+├── lib.rs          # Library root, re-exports the public API
+├── main.rs         # CLI entry point (clap); subcommands in cli/
+├── cli/            # One module per subcommand (validate, build, score, test, probe, ...)
+├── errors.rs       # AigentError (thiserror)
 ├── models.rs       # SkillProperties (serde)
 ├── parser.rs       # SKILL.md frontmatter parser (serde_yaml_ng)
-├── validator.rs    # Metadata & directory validator
+├── validator.rs    # Metadata and directory validator
+├── linter.rs       # Semantic lint checks
+├── scorer.rs       # Quality scoring
+├── fixer.rs        # Auto-fix of validation issues
+├── formatter.rs    # SKILL.md formatter
+├── diagnostics.rs  # Diagnostic type shared by validator, linter, structure
+├── structure.rs    # Skill directory structure checks
+├── conflict.rs     # Conflict detection between skills
+├── tester.rs       # Skill activation probing
+├── test_runner.rs  # Fixture-based test runner
 ├── prompt.rs       # XML prompt generation
-├── builder.rs      # Skill builder (deterministic + LLM)
-└── main.rs         # CLI entry point (clap)
+├── assembler.rs    # Skill assembly into plugins
+├── builder/        # Skill builder: deterministic, llm, template, providers/ (anthropic, google, ollama, openai)
+├── plugin/         # Plugin validation (manifest, agent, command, hooks, cross-checks)
+└── fs_util.rs      # Internal file helpers
+tests/              # cli.rs, plugin.rs, anthropics_skills.rs, fixtures/
+docs/               # api, cli, library, plugin, development, plan-skill-creator-gaps
+skills/             # Claude Code plugin skills (aigent-builder, -scorer, -validator)
 ```
 
 ## Commands
@@ -47,9 +63,17 @@ cargo fmt --check                   # Check formatting
 - `#[must_use]` on functions returning values that shouldn't be ignored
 - Public items must have doc comments (`///`)
 
+## Workflow
+
+- Each release has a `release:<version>` label; the integration branch is `dev-<version>`.
+- Issue branches are `<issue>-<kind>-<slug>`, in work trees under `../aigent.wt/`.
+- PRs are squash-merged into `dev-<version>`, never into `main` (the owner fast-forwards `main` and tags).
+- PR titles and commit subjects carry no issue number; the PR body has `Closes #N`.
+- `CHANGES.md` and the version are edited only by the release notes PR.
+
 ## Milestones
 
 Project tracked at: https://github.com/users/wkusnierczyk/projects/39
 
-M1: Project Scaffolding → M2: Errors & Models → M3: Parser → M4: Validator →
-M5: Prompt → M6: CLI → M7: Builder → M8: Docs → M9: Claude Code Plugin
+M1 to M15: done. M16: Publish. M17: Eval Interop (releases 0.8.0 to 0.10.0, see
+`docs/plan-skill-creator-gaps.md`). M18: LLM Controls (0.11.0).
