@@ -12,6 +12,7 @@
 - [Roadmap](#roadmap)
 - [CI/CD and release workflows](#cicd-and-release-workflows)
   - [Continuous integration](#continuous-integration)
+  - [Development flow](#development-flow)
   - [Release workflow](#release-workflow)
 
 ## Prerequisites
@@ -137,8 +138,9 @@ when additional AI agent domains are supported.
 
 ### Continuous integration
 
-The `main` branch is protected: direct pushes are not allowed. Changes are
-merged via squash-merge of pull requests only, requiring green CI/CD and positive reviews.
+The `main` branch is protected: only the owner updates it, by fast-forwarding it to a
+finished `dev-<version>` branch. Changes reach `dev-<version>` through squash-merged pull
+requests with green CI (see [Development flow](#development-flow)).
 
 Every pull request and push to `main` or a `dev-*` branch runs the CI pipeline on
 three OSes (Linux, macOS, Windows).
@@ -162,7 +164,7 @@ Work is organized by release:
 
 - Each issue carries a `release:<version>` label and belongs to a milestone.
 - Each release has an integration branch `dev-<version>` (for example `dev-0.8.0`),
-  cut from `main`.
+  cut from `main`, or from the previous `dev-*` branch while that one is still unreleased.
 - Each issue is worked on a branch named `<issue>-<kind>-<slug>`
   (for example `174-infra-ci-dev-branches`), where `<kind>` is one of feature, bug,
   cleanup, docs, test, infra, spike.
@@ -171,37 +173,26 @@ Work is organized by release:
 - The release notes PR (version bump and `CHANGES.md`) is merged last.
 - The owner then fast-forwards `main` to `dev-<version>` and tags the release.
 
-Because `main` is locked and no longer receives PRs, `scripts/version.sh release`
-(which commits, tags and pushes from `main`) no longer fits this flow. Use
-`scripts/version.sh set <version>` in the release notes PR instead; the owner tags
-after the fast-forward.
+`scripts/version.sh release`, which commits to `main`, tags and pushes in one step, does
+not fit this flow: do not use it. See [Release workflow](#release-workflow).
 
 ### Release workflow
 
-Releases are automated via `scripts/version.sh release`:
+The last pull request into `dev-<version>` writes the `CHANGES.md` entry and sets the
+version in every file that carries it (`Cargo.toml`, `plugin.json`, `README.md`, `Cargo.lock`):
 
 ```bash
-./scripts/version.sh release 0.5.0  # explicit version
-./scripts/version.sh release patch  # auto-increment patch
-./scripts/version.sh release minor  # auto-increment minor
+./scripts/version.sh set 0.8.0
 ```
 
-This single command:
-
-1. Checks for a clean working tree and that the version tag doesn't exist
-2. Generates a changelog from merged PRs since the previous tag (via `gh`)
-3. Writes the changelog to `CHANGES.md`
-4. Updates version across all files (`Cargo.toml`, `plugin.json`, `README.md`, `Cargo.lock`)
-5. Commits, tags, and pushes — triggering the release workflow
-
-Use `--dry-run` to preview without executing:
+The owner then fast-forwards `main` and pushes the tag:
 
 ```bash
-./scripts/version.sh release patch --dry-run
+git fetch origin
+git push origin origin/dev-0.8.0:main
+git tag -s v0.8.0 -m 0.8.0 origin/dev-0.8.0
+git push origin v0.8.0
 ```
-
-**Prerequisite:** The [`gh` CLI](https://cli.github.com) must be installed and
-authenticated for changelog generation.
 
 Once the `v*` tag is pushed, the release workflow runs:
 
