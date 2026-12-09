@@ -304,7 +304,7 @@ go beyond both the specification and the reference implementation.
 
 `aigent` is integration-tested against the
 [Anthropic skill collection](https://github.com/anthropics/skills)
-(12 Apache 2.0-licensed skills).
+(18 Apache 2.0-licensed skills).
 
 ### `aigent` vs. `plugin-dev`
 
