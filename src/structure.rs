@@ -446,6 +446,57 @@ mod tests {
         );
     }
 
+    // ── Cross-platform behaviour matrix ──────────────────────────────
+    //
+    // | Check | Unix                         | Windows                         |
+    // |-------|------------------------------|---------------------------------|
+    // | S002  | emitted for non-executable   | never emitted (silent skip, by  |
+    // |       | `.sh` scripts                | design: no execute bit exists)  |
+    // | S005  | emitted (Info) for symlinks  | same, if the process may create |
+    // |       |                              | symlinks (developer mode or     |
+    // |       |                              | elevation); otherwise the test  |
+    // |       |                              | returns early                   |
+    //
+    // Decision: on platforms without permission bits S002 is skipped silently
+    // rather than reported as an Info diagnostic, which would add noise to
+    // every skill with scripts and give the user nothing to act on.
+
+    #[cfg(windows)]
+    #[test]
+    fn s002_not_emitted_on_windows() {
+        let (_parent, dir) =
+            make_skill("my-skill", "---\nname: my-skill\ndescription: desc\n---\n");
+        fs::write(dir.join("setup.sh"), "#!/bin/bash\necho hello").unwrap();
+
+        let diags = validate_structure(&dir);
+        assert!(
+            !diags.iter().any(|d| d.code == S002),
+            "S002 must be skipped on Windows, got: {diags:?}",
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn s005_symlink_detected_on_windows() {
+        let (_parent, dir) =
+            make_skill("my-skill", "---\nname: my-skill\ndescription: desc\n---\n");
+        let target = dir.join("real.txt");
+        fs::write(&target, "content").unwrap();
+        if std::os::windows::fs::symlink_file(&target, &dir.join("link.txt")).is_err() {
+            // Symlink creation needs developer mode or elevation.
+            eprintln!("skipping: cannot create symlinks on this machine");
+            return;
+        }
+
+        let diags = validate_structure(&dir);
+        let s005: Vec<_> = diags.iter().filter(|d| d.code == S005).collect();
+        assert!(
+            !s005.is_empty(),
+            "expected S005 for symlink, got: {diags:?}"
+        );
+        assert!(s005.iter().all(|d| d.is_info()), "S005 should be Info");
+    }
+
     // ── S003: Reference depth exceeds 1 level ────────────────────────
 
     #[test]
