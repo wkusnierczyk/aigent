@@ -1186,7 +1186,7 @@ fn doc_recursive_discovers_nested_skills() {
 // ── M12: test subcommand ─────────────────────────────────────────
 
 #[test]
-fn probe_skill_shows_activation_status() {
+fn probe_skill_shows_lexical_match_status() {
     let (_parent, dir) = make_skill_dir(
         "test-skill-activate",
         "---\nname: test-skill-activate\ndescription: Processes PDF files and extracts text. Use when working with PDF documents.\n---\nBody.\n",
@@ -1200,7 +1200,7 @@ fn probe_skill_shows_activation_status() {
         ])
         .assert()
         .success()
-        .stdout(predicate::str::contains("Activation:"))
+        .stdout(predicate::str::contains("Lexical match:"))
         .stdout(predicate::str::contains("STRONG"));
 }
 
@@ -1243,6 +1243,8 @@ fn probe_skill_json_format() {
     let stdout = String::from_utf8(output.stdout).unwrap();
     let json: serde_json::Value = serde_json::from_str(&stdout).unwrap();
     assert_eq!(json["name"], "test-json");
+    assert_eq!(json["lexical_match"], "Strong");
+    assert!(json.get("activation").is_none());
     assert!(json["estimated_tokens"].as_u64().unwrap() > 0);
 }
 
@@ -1266,10 +1268,10 @@ fn probe_wraps_long_description_aligned() {
         desc_lines.len() > 1,
         "expected wrapped description, got: {desc_lines:?}",
     );
-    // Continuation lines must be indented to value column (14 spaces).
+    // Continuation lines must be indented to value column (16 spaces).
     for line in &desc_lines[1..] {
         assert!(
-            line.starts_with("              "),
+            line.starts_with("                "),
             "continuation line not aligned: {line:?}",
         );
     }
@@ -1591,7 +1593,7 @@ fn to_prompt_alias_works() {
 }
 
 #[test]
-fn probe_command_shows_activation() {
+fn probe_command_shows_lexical_match() {
     let (_parent, dir) = make_skill_dir(
         "processing-pdf-files",
         "---\nname: processing-pdf-files\ndescription: Processes PDF files and generates reports. Use when working with documents.\n---\nBody.\n",
@@ -1605,7 +1607,7 @@ fn probe_command_shows_activation() {
         ])
         .assert()
         .success()
-        .stdout(predicate::str::contains("Activation:"));
+        .stdout(predicate::str::contains("Lexical match:"));
 }
 
 #[test]
@@ -1619,7 +1621,7 @@ fn probe_defaults_to_current_dir() {
         .current_dir(&dir)
         .assert()
         .success()
-        .stdout(predicate::str::contains("Activation:"));
+        .stdout(predicate::str::contains("Lexical match:"));
 }
 
 #[test]
