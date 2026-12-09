@@ -117,7 +117,9 @@ Project tracked at
 | M13 | Enhancements | ✅ |
 | M14 | SRE Review | ✅ |
 | M15 | Plugin Ecosystem Validation | ✅ |
-| M16 | Eval Interop ([plan](plan-skill-creator-gaps.md)) | Planned |
+| M16 | Publish | Planned |
+| M17 | Eval Interop ([plan](plan-skill-creator-gaps.md)) | Planned |
+| M18 | LLM Controls | Planned |
 
 ## Roadmap
 
@@ -125,7 +127,7 @@ See [open issues](https://github.com/wkusnierczyk/aigent/issues) for planned wor
 
 Planned: [closing the skill-creator gaps](plan-skill-creator-gaps.md) — eval case-folder
 validation, interop with skill-creator's trigger eval sets, an opt-in model-backed
-trigger probe, and refreshed `anthropics/skills` fixtures (M16, releases 0.8.0 to 0.10.0).
+trigger probe, and refreshed `anthropics/skills` fixtures (M17, releases 0.8.0 to 0.10.0).
 
 Notable: [#131](https://github.com/wkusnierczyk/aigent/issues/131) — modular CLI
 redesign with subcommand groups (`aigent skill ...`, `aigent plugin ...`) for
@@ -138,8 +140,8 @@ when additional AI agent domains are supported.
 The `main` branch is protected: direct pushes are not allowed. Changes are
 merged via squash-merge of pull requests only, requiring green CI/CD and positive reviews.
 
-Every pull request runs the CI pipeline on three OSes
-(Linux, macOS, Windows).
+Every pull request and push to `main` or a `dev-*` branch runs the CI pipeline on
+three OSes (Linux, macOS, Windows).
 
 | Step | Command |
 | --- | --- |
@@ -153,6 +155,26 @@ Integration tests validate aigent against the full
 [Anthropic skill collection](https://github.com/anthropics/skills)
 (16 skills, pinned snapshot in `tests/fixtures/anthropics-skills/`).
 They are gated with `#[ignore]` and do not run in default `cargo test`.
+
+### Development flow
+
+Work is organized by release:
+
+- Each issue carries a `release:<version>` label and belongs to a milestone.
+- Each release has an integration branch `dev-<version>` (for example `dev-0.8.0`),
+  cut from `main`.
+- Each issue is worked on a branch named `<issue>-<kind>-<slug>`
+  (for example `174-infra-ci-dev-branches`), where `<kind>` is one of feature, bug,
+  cleanup, docs, test, infra, spike.
+- Issue branches are opened as pull requests into `dev-<version>`, never into `main`,
+  and are squash-merged there once CI is green. CI runs on `dev-*` branches too.
+- The release notes PR (version bump and `CHANGES.md`) is merged last.
+- The owner then fast-forwards `main` to `dev-<version>` and tags the release.
+
+Because `main` is locked and no longer receives PRs, `scripts/version.sh release`
+(which commits, tags and pushes from `main`) no longer fits this flow. Use
+`scripts/version.sh set <version>` in the release notes PR instead; the owner tags
+after the fast-forward.
 
 ### Release workflow
 

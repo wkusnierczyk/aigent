@@ -6,7 +6,7 @@
 **Date:** 2026-12-02  
 **Baseline:** aigent 0.7.1  
 **Target releases:** 0.8.0 to 0.10.0  
-**Milestone:** M16
+**Milestone:** M17
 
 - [Context and goal](#context-and-goal)
 - [Workstream 1. Validate eval case folders](#workstream-1-validate-eval-case-folders)
@@ -206,7 +206,7 @@ per skill, and the drift job has produced one dry-run report.
 
 The work fits in three minor releases, cheapest and most certain first, so each new
 rule is written against current upstream skills. There are no dates: each release
-ships when its gate passes. Track it as milestone M16 on
+ships when its gate passes. Track it as milestone M17 on
 [project board 39](https://github.com/users/wkusnierczyk/projects/39).
 
 ```mermaid
