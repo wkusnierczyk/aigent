@@ -55,11 +55,18 @@ pub(crate) fn run(plugin_dir: PathBuf, format: super::Format) {
                 let path = entry.path();
                 if path.is_dir() && path.join("SKILL.md").exists() {
                     let label = format!("skills/{}", path.file_name().unwrap().to_string_lossy());
-                    let skill_diags = aigent::validate(&path);
+                    let mut skill_diags = aigent::validate(&path);
+                    skill_diags.extend(aigent::validate_cases(&path));
                     all_diags.push((label, skill_diags));
                 }
             }
         }
+    }
+
+    // Validate the plugin's own eval suite (each skill's cases are reported above)
+    let eval_diags = aigent::validate_plugin_cases(&plugin_dir);
+    if !eval_diags.is_empty() {
+        all_diags.push(("<evals>".to_string(), eval_diags));
     }
 
     // Cross-component consistency checks (X-series)

@@ -70,6 +70,9 @@ pub(crate) fn run(
             diags.extend(aigent::validate_structure(dir));
         }
 
+        // Check the eval cases, if the skill has any.
+        diags.extend(aigent::validate_cases(dir));
+
         all_diags.push((dir.clone(), diags));
     }
 

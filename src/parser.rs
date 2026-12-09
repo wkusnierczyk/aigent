@@ -8,7 +8,7 @@ use crate::fs_util::is_regular_file;
 use crate::models::SkillProperties;
 
 /// Maximum file size for SKILL.md and related files (1 MiB).
-const MAX_FILE_SIZE: u64 = 1_048_576;
+pub(crate) const MAX_FILE_SIZE: u64 = 1_048_576;
 
 /// Reads a file with a size check, returning an error if the file exceeds 1 MiB.
 ///

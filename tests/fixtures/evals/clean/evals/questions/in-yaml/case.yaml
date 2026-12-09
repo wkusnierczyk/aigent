@@ -1,0 +1,9 @@
+schema_version: "1.1"
+name: in-yaml
+execution:
+  prompt: What is 10 plus 20?
+  max_turns: 3
+graders:
+  - name: says-30
+    type: regex
+    pattern: '\b30\b'

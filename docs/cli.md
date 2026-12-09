@@ -29,6 +29,7 @@
   - [`upgrade` — Detect and apply best-practice improvements](#upgrade--detect-and-apply-best-practice-improvements)
   - [`validate` — Check skill directories for specification conformance](#validate--check-skill-directories-for-specification-conformance)
   - [`validate-plugin` — Validate a Claude Code plugin directory](#validate-plugin--validate-a-claude-code-plugin-directory)
+- [Eval case checks](#eval-case-checks)
 - [Watch mode](#watch-mode)
 - [Global flags](#global-flags)
 
@@ -56,7 +57,7 @@ Full API documentation is available at [docs.rs/aigent](https://docs.rs/aigent).
 <tr><td><code>test [dirs...]</code></td><td>Run fixture-based test suites from <code>tests.yml</code></td></tr>
 <tr><td><code>upgrade [directory]</code></td><td>Check a skill for upgrade opportunities</td></tr>
 <tr><td><code>validate [dirs...]</code></td><td>Validate skill directories against the specification</td></tr>
-<tr><td><code>validate-plugin [plugin-dir]</code></td><td>Validate a Claude Code plugin directory (manifest, hooks, agents, commands, skills, cross-component)</td></tr>
+<tr><td><code>validate-plugin [plugin-dir]</code></td><td>Validate a Claude Code plugin directory (manifest, hooks, agents, commands, skills, eval cases, cross-component)</td></tr>
 </table>
 
 > **Note**
@@ -97,7 +98,7 @@ what "success" means for each command.
 | `test` | All test cases pass | Any test case fails |
 | `upgrade` | No suggestions, or all fixes applied | Unapplied fix suggestions remain, or error |
 | `validate` | No errors | Errors found (warnings do not affect exit code) |
-| `validate-plugin` | No errors | Errors found in manifest, hooks, agents, commands, skills, or cross-component checks |
+| `validate-plugin` | No errors | Errors found in manifest, hooks, agents, commands, skills, eval cases, or cross-component checks |
 
 ## Command flags
 
@@ -114,7 +115,9 @@ Assemble skills into a Claude Code plugin.
 
 ### `check` flags
 
-Run validate + semantic lint checks (superset of `validate`).
+Run validate + semantic lint checks (superset of `validate`). Eval cases are checked
+whenever the skill has an `evals/` folder, also with `--no-validate`; see
+[Eval case checks](#eval-case-checks).
 
 <table>
 <tr><th width="280">Flag</th><th>Description</th></tr>
@@ -208,6 +211,7 @@ Validate skill directories against the specification.
 <table>
 <tr><th width="280">Flag</th><th>Description</th></tr>
 <tr><td><code>--apply-fixes</code></td><td>Apply automatic fixes for fixable issues</td></tr>
+<tr><td><code>--evals</code></td><td>Check the eval cases under <code>evals/</code> (see <a href="#eval-case-checks">Eval case checks</a>)</td></tr>
 <tr><td><code>--format &lt;format&gt;</code></td><td>Output format: <code>text</code> or <code>json</code></td></tr>
 <tr><td><code>--recursive</code></td><td>Discover skills recursively</td></tr>
 <tr><td><code>--structure</code></td><td>Run directory structure checks</td></tr>
@@ -706,6 +710,10 @@ Validates the full plugin ecosystem: `plugin.json` manifest, `hooks.json`,
 agent files, command files, skill directories, and cross-component consistency
 (naming, duplicates, token budget, orphaned files, hook script references).
 
+The [eval cases](#eval-case-checks) of each skill are checked with the skill, and the
+plugin's own suite is reported as `<evals>`. That suite is the plugin's `evals/` folder,
+or the one that `experimental.evals` in `plugin.json` names.
+
 ```
 $ aigent validate-plugin my-plugin/
 plugin.json: ok
@@ -727,6 +735,61 @@ hooks.json:
 Cross-component:
   warning [X006]: duplicate component name "helper" across agent and command
 ```
+
+## Eval case checks
+
+`aigent validate --evals`, `aigent check` and `aigent validate-plugin` check the test cases
+that [`claude plugin eval`](https://code.claude.com/docs/en/plugin-evals.md) runs, before a
+run costs anything. Only files are read: nothing in a case is executed and no model is
+called.
+
+```
+$ aigent validate my-skill/ --evals
+evals/totals-orders/prompt.md: unknown key `max_turn` in the settings block
+warning: evals/totals-orders/case.yaml: `max_turns` is ignored by the CLI
+```
+
+A case is a folder under `evals/`, at any depth, that holds a `prompt.md` or a `case.yaml`.
+`evals/files/` and any `results/`, `mocks/` and `node_modules/` are skipped, and symlinks
+are not followed.
+
+The severity says what the CLI does with the case:
+
+- **error**: the case does not load, never runs, or can only score 0
+- **warning**: the case loads, but something in it is ignored or changed
+- **info**: no effect on the CLI
+
+| Code | Severity | Reported when |
+|------|----------|---------------|
+| T001 | warning | The folder name is not lowercase letters, digits and hyphens starting with a letter (skill-creator's convention) |
+| T002 | error | The case is in a folder that the CLI keeps for itself: `mocks`, `results` or `node_modules` |
+| | warning | The folder is named `files`, `true`, `false` or `null`, which skill-creator reserves |
+| T003 | error | There is no `prompt.md` and no `execution.prompt` in `case.yaml`, or the settings block cannot be read |
+| | warning | `prompt.md` has no settings block, so the defaults apply |
+| T004 | error | The settings block has an unknown key |
+| T005 | error | The prompt is empty |
+| T006 | error | `case.yaml` cannot be read, `schema_version` is missing, unquoted or not 1.x, or `name` is not text |
+| | warning | `name` differs from the folder name |
+| T007 | error | The case has no grader |
+| T008 | error | A grader's header cannot be read, or has no known `type` |
+| | warning | A file in `graders/` has no header, so it is ignored |
+| T009 | info | The only grader restates the expected outcome |
+| T010 | error | `context.scaffold_script` does not exist |
+| | warning | There are input files in `files/`, but nothing copies them into the workspace |
+| T011 | info | There are input files, but the prompt has no `Input files:` line (skill-creator's convention) |
+| T012 | info | There is an `evals/evals.json`, skill-creator's older format, which the CLI does not read |
+| T013 | warning | A setting is ignored: an unknown key in `case.yaml`, or a key given twice |
+| T014 | warning | The settings block does not start on the first line, or ends early at a `---` inside a value |
+| T015 | warning | Something that looks like part of a case is never read: a case inside another case, a folder with graders but no prompt, `case.yml`, a grader that is not `graders/*.md` |
+| T016 | error | A setting has the wrong type or range, `name` is missing, or `env` sets a variable not named `EVAL_*` |
+| T017 | error | A grader has an unknown, missing or invalid option, or the name of another grader |
+| T018 | error | A path does not exist or leads out of the case folder |
+| T019 | error | A regex that JavaScript, which the CLI uses, cannot compile |
+| T020 | error | The `TODO:` line of the blank template is still there |
+| T021 | info | A file was not checked because it is a symlink |
+
+The rules were checked against Claude Code 2.1.332. Some faults are out of reach of a
+check that only reads files, such as a scaffold script that fails, or an unknown tool name.
 
 ## Watch mode
 

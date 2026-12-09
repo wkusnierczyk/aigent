@@ -31,6 +31,8 @@ pub mod conflict;
 pub mod diagnostics;
 /// Error types for skill operations.
 pub mod errors;
+/// Eval case folder validation: the test cases `claude plugin eval` runs.
+pub mod evals;
 /// Auto-fix application for fixable diagnostics.
 pub mod fixer;
 /// SKILL.md formatting: canonical key ordering and markdown cleanup.
@@ -65,6 +67,9 @@ pub use conflict::{detect_conflicts, detect_conflicts_with_threshold};
 pub use diagnostics::{Diagnostic, Severity, ValidationTarget};
 #[doc(inline)]
 pub use errors::{AigentError, Result};
+pub use evals::{
+    discover_cases, parse_case, validate_case, validate_cases, validate_plugin_cases, EvalCase,
+};
 pub use fixer::apply_fixes;
 pub use formatter::{diff_skill, format_content, format_skill, FormatResult};
 pub use fs_util::is_regular_file;

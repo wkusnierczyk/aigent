@@ -4,7 +4,11 @@
 //! following symlinks. This prevents symlink-based directory escape attacks
 //! in security-sensitive paths like skill directory traversal.
 
+use std::io::Read;
 use std::path::Path;
+
+use crate::errors::{AigentError, Result};
+use crate::parser::MAX_FILE_SIZE;
 
 /// Returns `true` if the path is a regular file (not a symlink).
 ///
@@ -32,6 +36,32 @@ pub(crate) fn is_symlink(path: &Path) -> bool {
     path.symlink_metadata()
         .map(|m| m.file_type().is_symlink())
         .unwrap_or(false)
+}
+
+/// Reads a regular file of at most 1 MiB, without following a symlink.
+///
+/// Bytes that are not valid UTF-8 are replaced, for callers that check files read
+/// by tools that do the same.
+///
+/// # Errors
+///
+/// `AigentError::Parse` if the path is not a regular file, is too large or cannot
+/// be read.
+pub(crate) fn read_regular_file_lossy(path: &Path) -> Result<String> {
+    let fail = |message: String| AigentError::Parse { message };
+    if !is_regular_file(path) {
+        return Err(fail("not a regular file".to_string()));
+    }
+    let file = std::fs::File::open(path).map_err(|e| fail(format!("cannot read the file: {e}")))?;
+    let mut bytes = Vec::new();
+    // One byte over the limit is enough to know that the file is too large.
+    file.take(MAX_FILE_SIZE + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| fail(format!("cannot read the file: {e}")))?;
+    if bytes.len() as u64 > MAX_FILE_SIZE {
+        return Err(fail("the file exceeds the 1 MiB size limit".to_string()));
+    }
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 #[cfg(test)]
@@ -135,6 +165,36 @@ mod tests {
     fn is_symlink_false_for_nonexistent() {
         let path = Path::new("/nonexistent/path/file.txt");
         assert!(!is_symlink(path));
+    }
+
+    #[test]
+    fn read_regular_file_lossy_replaces_invalid_bytes() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("a.md");
+        fs::write(&file, b"caf\xe9\n").unwrap();
+        assert_eq!(read_regular_file_lossy(&file).unwrap(), "caf\u{fffd}\n");
+    }
+
+    #[test]
+    fn read_regular_file_lossy_checks_size_and_kind() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("a.md");
+        fs::write(&file, vec![b'a'; MAX_FILE_SIZE as usize]).unwrap();
+        assert!(read_regular_file_lossy(&file).is_ok());
+        fs::write(&file, vec![b'a'; MAX_FILE_SIZE as usize + 1]).unwrap();
+        assert!(read_regular_file_lossy(&file).is_err());
+        assert!(read_regular_file_lossy(dir.path()).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_regular_file_lossy_rejects_symlink() {
+        let dir = tempdir().unwrap();
+        let target = dir.path().join("target.md");
+        fs::write(&target, "hello").unwrap();
+        let link = dir.path().join("link.md");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(read_regular_file_lossy(&link).is_err());
     }
 
     #[cfg(windows)]

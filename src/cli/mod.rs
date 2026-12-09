@@ -111,6 +111,9 @@ enum Commands {
         /// Run directory structure checks
         #[arg(long)]
         structure: bool,
+        /// Check the eval cases under evals/ (the `claude plugin eval` layout)
+        #[arg(long)]
+        evals: bool,
         /// Discover skills recursively
         #[arg(long)]
         recursive: bool,
@@ -318,6 +321,7 @@ pub fn run(cli: Cli) {
             format,
             target,
             structure,
+            evals,
             recursive,
             apply_fixes,
             watch,
@@ -326,6 +330,7 @@ pub fn run(cli: Cli) {
             format,
             target,
             structure,
+            evals,
             recursive,
             apply_fixes,
             watch,
