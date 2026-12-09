@@ -432,13 +432,13 @@ Single directory:
 
 ```
 $ aigent probe skills/aigent-validator --query "validate a skill"
-Skill: aigent-validator
-Query: "validate a skill"
-Description: Validates AI agent skill definitions (SKILL.md files) against
-the Anthropic agent skill specification. ...
+Skill:        aigent-validator
+Query:        "validate a skill"
+Description:  Validates AI agent skill definitions (SKILL.md files) against
+              the Anthropic agent skill specification. ...
 
-Activation: STRONG ✓ — description aligns well with query (score: 0.65)
-Token footprint: ~76 tokens
+Activation:   STRONG ✓ — description aligns well with query (score: 0.65)
+Tokens:       ~76 tokens
 
 Validation warnings (1):
   warning: unexpected metadata field: 'argument-hint'

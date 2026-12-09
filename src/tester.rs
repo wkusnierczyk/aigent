@@ -216,7 +216,7 @@ pub(crate) fn format_test_result_width(result: &TestResult, width: usize) -> Str
         .collect();
 
     if errors.is_empty() && warnings.is_empty() && result.structure_diagnostics.is_empty() {
-        out.push_str("Validation: PASS — no issues found\n");
+        fmt_field(&mut out, "Validation:", "PASS — no issues found", W, width);
     } else {
         if !errors.is_empty() {
             out.push_str(&format!("Validation errors ({}):\n", errors.len()));
@@ -655,6 +655,32 @@ mod tests {
         let result = test_skill(&dir, "deploy kubernetes cluster").unwrap();
         let text = format_test_result(&result);
         assert!(text.contains("NONE"));
+    }
+
+    #[test]
+    fn format_aligns_value_columns() {
+        let (_parent, dir) = make_skill(
+            "align-skill",
+            "A clean skill that passes validation",
+            "Body content.",
+        );
+        let result = test_skill(&dir, "clean skill").unwrap();
+        let text = format_test_result(&result);
+        for label in [
+            "Skill:",
+            "Query:",
+            "Description:",
+            "Activation:",
+            "Tokens:",
+            "Validation:",
+        ] {
+            let line = text
+                .lines()
+                .find(|l| l.starts_with(label))
+                .unwrap_or_else(|| panic!("missing {label}: {text}"));
+            let value_col = line.len() - line[label.len()..].trim_start().len();
+            assert_eq!(value_col, 14, "value of {label} misaligned: {line:?}");
+        }
     }
 
     #[test]
