@@ -88,7 +88,7 @@ what "success" means for each command.
 | `check` | No errors | Errors found (warnings do not affect exit code) |
 | `doc` | Catalog generated | I/O error |
 | `format` | All files already formatted | Files were reformatted (with `--check`) or error |
-| `init` | Template created | Directory already exists or I/O error |
+| `init` | Template created | `SKILL.md` already exists or I/O error |
 | `new` | Skill created | Build error |
 | `probe` | At least one result printed | All directories failed to parse |
 | `prompt` | Prompt generated | No valid skills found |
@@ -144,6 +144,7 @@ Create a skill from natural language.
 <tr><th width="280">Flag</th><th>Description</th></tr>
 <tr><td><code>--dir &lt;dir&gt;</code></td><td>Output directory</td></tr>
 <tr><td><code>--interactive, -i</code></td><td>Step-by-step confirmation mode</td></tr>
+<tr><td><code>--minimal</code></td><td>Skip scaffolding of <code>examples/</code> and <code>scripts/</code></td></tr>
 <tr><td><code>--name &lt;name&gt;</code></td><td>Override the derived skill name</td></tr>
 <tr><td><code>--no-llm</code></td><td>Force deterministic mode (no LLM)</td></tr>
 </table>
@@ -218,8 +219,8 @@ Validate skill directories against the specification.
 
 | Target | Description |
 |--------|-------------|
-| `standard` (default) | Only Anthropic specification fields; warns on extras like `argument-hint` |
-| `claude-code` | Standard fields plus Claude Code extension fields (e.g., `argument-hint`, `context`) |
+| `standard` (default) | Only [Agent Skills specification](https://agentskills.io/specification) fields (`name`, `description`, `license`, `compatibility`, `metadata`, `allowed-tools`); warns on extras like `argument-hint` |
+| `claude-code` | Standard fields plus the Claude Code extension fields of the [skills frontmatter reference](https://code.claude.com/docs/en/skills#frontmatter-reference): `when_to_use`, `argument-hint`, `arguments`, `disable-model-invocation`, `user-invocable`, `disallowed-tools`, `model`, `effort`, `context`, `agent`, `background`, `hooks`, `paths`, `shell` |
 | `permissive` | No unknown-field warnings; all fields accepted |
 
 ### `validate-plugin` flags
@@ -354,7 +355,10 @@ Would reformat: my-skill/
 
 ### `init` — Create a template `SKILL.md`
 
-Scaffolds a skill directory with a template `SKILL.md` ready for editing.
+Scaffolds a skill directory with a template `SKILL.md` ready for editing, plus empty
+`examples/` and `scripts/` directories (each with a `.gitkeep`). Pass `--minimal` to create
+`SKILL.md` only. If `SKILL.md` already exists, the command fails with
+`already exists: <path>`.
 
 ```
 $ aigent init my-skill
@@ -432,13 +436,13 @@ Single directory:
 
 ```
 $ aigent probe skills/aigent-validator --query "validate a skill"
-Skill: aigent-validator
-Query: "validate a skill"
-Description: Validates AI agent skill definitions (SKILL.md files) against
-the Anthropic agent skill specification. ...
+Skill:        aigent-validator
+Query:        "validate a skill"
+Description:  Validates AI agent skill definitions (SKILL.md files) against
+              the Anthropic agent skill specification. ...
 
-Activation: STRONG ✓ — description aligns well with query (score: 0.65)
-Token footprint: ~76 tokens
+Activation:   STRONG ✓ — description aligns well with query (score: 0.65)
+Tokens:       ~76 tokens
 
 Validation warnings (1):
   warning: unexpected metadata field: 'argument-hint'
