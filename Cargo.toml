@@ -8,6 +8,8 @@ repository = "https://github.com/wkusnierczyk/aigent"
 authors = ["Wacław Kuśnierczyk"]
 keywords = ["ai", "agent", "skills", "claude", "llm"]
 categories = ["command-line-utilities", "development-tools"]
+# Not needed to build the crate. The test targets read the fixtures, so they go too.
+exclude = ["/.claude", "/.github", "/graphics", "/tests"]
 
 [lib]
 name = "aigent"
