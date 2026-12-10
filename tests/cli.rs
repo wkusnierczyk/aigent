@@ -2677,6 +2677,26 @@ fn check_always_checks_evals() {
     assert!(!check(&["--no-validate"]));
 }
 
+/// The drift job reads `check --recursive --format json`: eval codes are in it.
+#[test]
+fn check_recursive_json_has_the_eval_codes() {
+    let (parent, dir) = make_skill_dir("adding-orders", EVAL_SKILL);
+    add_evals(&dir, "t007-no-grader");
+    let output = aigent()
+        .args(["check", "--recursive", "--format", "json"])
+        .arg(parent.path())
+        .output()
+        .unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let codes: Vec<&str> = json[0]["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|d| d["code"].as_str())
+        .collect();
+    assert!(codes.contains(&"T007"), "{codes:?}");
+}
+
 #[test]
 fn validate_plugin_checks_evals_of_skills_and_plugin() {
     let (_dir, path) = make_plugin_dir(
