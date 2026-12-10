@@ -36,46 +36,88 @@ Not in scope: grading the content a skill produces. That stays with skill-creato
 `claude plugin eval`; aigent checks that the eval files are well-formed and that the
 description triggers.
 
-Workstream 1's T-code rules rely on the case-folder format as documented in
-skill-creator's `references/schemas.md`. They have not yet been checked against the
-`claude plugin eval` CLI itself, so that check comes first (see [Open decisions](#open-decisions)).
+Workstream 1's T-code rules follow the case-folder format as documented on the
+[plugin evals page](https://code.claude.com/docs/en/plugin-evals.md), checked against the
+`claude plugin eval` CLI itself ([#182](https://github.com/wkusnierczyk/aigent/issues/182)).
+The public skill-creator does not describe the format: at `anthropics/skills@c82f95b` its
+`references/schemas.md` still covers only `evals/evals.json`. The skill-creator that
+claude.ai supplies is newer and writes case folders; a few rules below are its conventions.
 
 ## Workstream 1. Validate eval case folders
 
 Add a new `src/evals/` module that reads `evals/<case>/` folders and reports problems as
 T-series diagnostics (T is an unused prefix). It runs from `aigent validate --evals`,
-from `aigent check`, and inside `validate-plugin` for each skill. The rules come from
-what makes a case fail to load or quietly do nothing in `claude plugin eval`.
+from `aigent check`, and inside `validate-plugin` for each skill and for the plugin's own
+suite. The rules come from what makes a case fail to load or quietly do nothing in
+`claude plugin eval`, as measured in
+[#182](https://github.com/wkusnierczyk/aigent/issues/182) with Claude Code 2.1.332.
+
+- **Error**: the case does not load, never runs, or can only score 0. T010 has that effect
+  only with `--scaffold`; a missing `baseline_file` (T018) or an invalid regex (T019) fails
+  its own grader every time.
+- **Warning**: the case loads, but something in it is ignored or changed.
+- **Info**: no effect on the CLI.
+
+A code can have more than one severity.
 
 | Code | Severity | Rule |
 | --- | --- | --- |
-| T001 | Error | Case folder name is not lowercase letters, digits and hyphens starting with a letter |
-| T002 | Error | Case name is reserved: `results`, `mocks`, `node_modules`, `files`, `true`, `false`, `null` |
-| T003 | Error | `prompt.md` missing, settings block missing, or settings not valid YAML |
-| T004 | Error | Unknown key in the settings block (allowed: `tags`, `max_turns`, `timeout_seconds`, `allowed_tools`) |
-| T005 | Error | Prompt body empty after the settings block |
-| T006 | Error | `case.yaml` missing or invalid, `schema_version` not a quoted string, or `name` differs from the folder name |
-| T007 | Error | No grader file with a valid header block, so the case cannot load |
-| T008 | Warning | Grader file has no header block (the CLI ignores it) or an unknown `type` (known: `llm`, `regex`, `file_exists`, `tool_used`, `tool_order`, `baseline`) |
-| T009 | Info | Only the placeholder grader is present, so the case is not graded yet |
-| T010 | Warning | `files/` present but no `context.scaffold_script`, the script is missing, or it is not executable (reuse S002) |
-| T011 | Warning | `files/` present but the prompt does not end with an `Input files:` line |
-| T012 | Info | Legacy `evals/evals.json` present; lists entries shadowed by a case folder, using skill-creator's slug rules |
+| T001 | Warning | Case folder name is not lowercase letters, digits and hyphens starting with a letter (skill-creator's convention; the CLI loads any name) |
+| T002 | Error | Reserved folder used as a case: `mocks` (its files are also read as mocks, so every other case scores 0), `results`, `node_modules` (both skipped in silence) |
+| | Warning | Folder named `files`, `true`, `false` or `null` (reserved by skill-creator only) |
+| T003 | Error | `prompt.md` missing while `case.yaml` has no `execution.prompt`, or its settings block is unclosed or not a YAML map |
+| | Warning | Settings block missing, so the defaults apply |
+| T004 | Error | Unknown key in the settings block (known: `schema_version`, `name`, `description`, `tags`, `plugins`, `runs`, `expected_outcome`, `model`, `max_turns`, `timeout_seconds`, `allowed_tools`, `disallowed_tools`, `append_system_prompt`, `env`) |
+| T005 | Error | Prompt empty after the settings block, while `case.yaml` has no `execution.prompt` |
+| T006 | Error | `case.yaml` not a YAML map; `schema_version` missing, not a quoted string or not 1.x; or `name` not text, such as an unquoted `true` |
+| | Warning | `name` differs from the folder name, so `--case <folder>` finds nothing |
+| T007 | Error | No grader with a header block in `graders/*.md` and none in `case.yaml`'s `graders:`, so the case cannot load |
+| T008 | Error | Grader header is unreadable, or has no known `type` (`llm`, `regex`, `file_exists`, `tool_used`, `tool_order`, `baseline`); the whole case fails |
+| | Warning | Grader file has no header block (the CLI ignores it) |
+| T009 | Info | The only grader is a placeholder that restates the expected outcome. The CLI still scores it |
+| T010 | Error | `context.scaffold_script` does not exist; every run with `--scaffold` scores 0 |
+| | Warning | `files/` present but no `context.scaffold_script`, so the run starts without them |
+| T011 | Info | `files/` present but the prompt has no `Input files:` line (skill-creator's convention) |
+| T012 | Info | Legacy `evals/evals.json` present, which the CLI never reads; lists entries shadowed by a case folder, using skill-creator's slug rules |
+| T013 | Warning | Setting ignored in silence: unknown key in `case.yaml` (top level, `execution:` or `context:`), or a key given twice |
+| T014 | Warning | Settings block does not start on the first line, or ends early at a `---` inside a value (`prompt.md` and graders) |
+| T015 | Warning | Never read: a case inside another case, a folder with `graders/` but no `prompt.md` or `case.yaml`, `case.yml`, a grader that is not `graders/*.md` |
+| T016 | Error | Setting of the wrong type or range, `name` missing or empty, `env` key not `EVAL_*`, pattern or MCP tool in `disallowed_tools` |
+| T017 | Error | Grader with an unknown, missing or invalid option, or the same name as another |
+| T018 | Error | Path missing (`history_file`, `add_dirs`, `baseline_file`, `plugins`), leaving the case folder (`plugins`: the plugin), or refused in `add_dirs` (a file, the case itself, `graders`, `mocks`) |
+| T019 | Error | Regex that JavaScript cannot compile, such as one with an inline `(?i)` |
+| T020 | Error | `TODO:` line of the blank `init --bare` template still there |
+| T021 | Info | Symlink, which aigent does not follow, so the file or folder was not checked |
+| T022 | Info | Suite without any mark of the format (settings block, `graders/`, `case.yaml`), so it probably belongs to another tool. From `check` and `validate-plugin` only, instead of all other codes |
 
 Design notes:
 
-- Discovery skips `evals/files/` (where legacy input files live) and `evals/results/`
-  (CLI output), so neither is reported as a malformed case.
+- A missing `case.yaml` is fine (it is optional), and so is a scaffold script without
+  execute permission (the CLI runs it with Bash).
+- A case is any folder under `evals/`, at any depth, that holds a `prompt.md` or a
+  `case.yaml`. Discovery skips `evals/files/` (where legacy input files live), and
+  `results/` (CLI output), `mocks/`, `node_modules/`, `.claude/` and `.git/` anywhere,
+  except that T002 fires when `results/`, `mocks/` or `node_modules/` is itself a case.
+- YAML is checked for size, nesting and alias expansion before it is parsed
+  (`yaml_guard.rs`), as the YAML library takes minutes or gigabytes on crafted input.
+- The CLI resolves a setting from `prompt.md` first and checks only the value that takes
+  effect, so a bad value in `case.yaml` that `prompt.md` replaces is not reported.
+- JavaScript and Rust regexes differ, so T019 does not compile the pattern. It reports only
+  faults that every JavaScript engine rejects: unbalanced brackets, inline flags, nothing to
+  repeat.
+- Not covered: faults in `evals/mocks/` files, duplicate case names (the CLI warns about
+  those), unknown built-in tool names, scripts that fail.
 - `aigent validate --evals --fix` handles the mechanical ones through `fixer.rs`: quote
   `schema_version`, add the placeholder grader, write `place-files.sh` and set
   `scaffold_script`. Same write-back safety as SEC-6.
-- Public API: `EvalCase`, `parse_case()`, `validate_cases()`, documented in
-  [api.md](api.md), following the existing `#[must_use]` and no-`unwrap()` rules.
-- Tests: one malformed fixture per code under `tests/fixtures/evals/`, and a clean case
-  built from skill-creator's own templates that must produce zero diagnostics.
+- Public API: `EvalCase`, `parse_case()`, `validate_case()`, `validate_cases()`, `check_cases()`,
+  `validate_plugin_cases()`, `discover_cases()`, documented in [api.md](api.md), following
+  the existing `#[must_use]` and no-`unwrap()` rules.
+- Tests: one malformed fixture per fault under `tests/fixtures/evals/`, and a clean suite
+  in the same layout that must produce zero diagnostics.
 
 Done when every code has a passing fixture, JSON output carries the codes, and a case
-written exactly to skill-creator's template validates clean.
+in the documented layout validates clean.
 
 ## Workstream 2. Bridge the test formats
 
@@ -221,7 +263,7 @@ flowchart LR
   end
   subgraph R090["0.9.0 Eval files"]
     direction TB
-    b1["T001 to T012 checks (W1)"]
+    b1["T001 to T022 checks (W1)"]
     b2["validate --evals --fix (W1)"]
     b3["Eval hook in plugin (W5)"]
     b4["Eval set import, export (W2)"]
@@ -249,7 +291,7 @@ is the only part that costs money to test.
 | 2 | Re-snapshot `anthropics/skills`, record expected codes per skill | W4 | 0.8.0 | 1 |
 | 3 | Weekly drift workflow | W4 | 0.8.0 | 2 |
 | 4 | Relabel lexical probe output and docs | W5 | 0.8.0 | none |
-| 5 | `src/evals/` parser and T001 to T012 | W1 | 0.9.0 | 2 |
+| 5 | `src/evals/` parser and T001 to T022 | W1 | 0.9.0 | 2 |
 | 6 | `validate --evals --fix` | W1 | 0.9.0 | 5 |
 | 7 | Plugin hook and skill updates for evals | W5 | 0.9.0 | 5 |
 | 8 | `--eval-set`, `--import`, `--export` | W2 | 0.9.0 | none |
@@ -262,11 +304,12 @@ is the only part that costs money to test.
 
 ## Open decisions
 
-1. **Which source defines the case-folder rules.** The T-codes follow skill-creator's
-   `references/schemas.md`, which says it matches what `claude plugin eval` reads, with
-   Claude Code v2.1.269 or later. Before writing issue 5, run the CLI against a
-   malformed case for each code and adjust severities to what actually stops a case
-   from loading.
+1. **Which source defines the case-folder rules.** Settled by
+   [#182](https://github.com/wkusnierczyk/aigent/issues/182): the CLI's own behaviour,
+   measured with one malformed case per fault on Claude Code 2.1.332, with the
+   [plugin evals page](https://code.claude.com/docs/en/plugin-evals.md) as the reference to
+   cite. Severities, allowed keys and discovery in Workstream 1 follow that result.
+   skill-creator's conventions are kept as warnings or info.
 2. **Temp dir or project for model trials.** A temp dir is safe and repeatable but has
    no other skills for this one to compete with; `--in-project` is realistic but writes
    into the user's `.claude/skills/`. The plan ships both and makes temp dir the

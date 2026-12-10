@@ -68,7 +68,15 @@ src/
 ├── test_runner.rs                  # Fixture-based testing (tests.yml)
 ├── trigger_set.rs                  # skill-creator trigger eval sets: run, import, export
 ├── fs_util.rs                      # Symlink-safe filesystem helpers
+├── yaml_guard.rs                   # Limits on untrusted YAML, checked before parsing
 ├── main.rs                         # CLI entry point (clap)
+├── evals/
+│   ├── mod.rs                      # Eval case discovery, EvalCase, public API
+│   ├── parse.rs                    # prompt.md, case.yaml and grader files
+│   ├── rules.rs                    # Rules about folders, settings and paths
+│   ├── graders.rs                  # Rules about graders
+│   ├── js_regex.rs                 # Regexes that JavaScript cannot compile
+│   └── legacy.rs                   # The older evals.json format
 ├── plugin/
 │   ├── mod.rs                      # Plugin module declarations
 │   ├── manifest.rs                 # plugin.json manifest validation
