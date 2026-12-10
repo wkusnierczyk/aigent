@@ -70,6 +70,9 @@ src/
 ├── fs_util.rs                      # Symlink-safe filesystem helpers
 ├── yaml_guard.rs                   # Limits on untrusted YAML, checked before parsing
 ├── main.rs                         # CLI entry point (clap)
+├── probe/
+│   ├── mod.rs                      # Probe module declarations
+│   └── claude.rs                   # Trigger decision from a `claude -p` event stream
 ├── evals/
 │   ├── mod.rs                      # Eval case discovery, EvalCase, public API
 │   ├── parse.rs                    # prompt.md, case.yaml and grader files
@@ -178,6 +181,12 @@ UPDATE_EXPECTED=1 cargo test --test anthropics_skills -- --ignored codes_match_e
 ```
 
 The `PIN` file next to it names the upstream commit and describes how to update the snapshot.
+
+### Recorded `claude -p` streams
+
+The tests of `src/probe/claude.rs` run over streams in `tests/fixtures/streams/`, recorded by
+`scripts/record-streams.py` from the installed Claude Code CLI against a local stub of the API, so
+they cost nothing. The `README.md` next to them says how to record them again for a newer CLI.
 
 ### Upstream drift
 
