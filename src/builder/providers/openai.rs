@@ -77,6 +77,10 @@ struct ResponseBody {
 }
 
 impl LlmProvider for OpenAiProvider {
+    fn label(&self) -> String {
+        format!("OpenAI, model {}", self.model)
+    }
+
     fn generate(&self, system: &str, user: &str) -> Result<String> {
         let url = format!("{}/chat/completions", self.base_url.trim_end_matches('/'));
 

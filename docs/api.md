@@ -64,6 +64,7 @@ Full Rust API documentation with examples is published at
 | `assemble_plugin(&[&Path], &AssembleOptions) -> Result<AssembleResult>` | `assembler` | Assemble skills into a plugin |
 | `run_test_suite(&Path) -> Result<TestSuiteResult>` | `test_runner` | Run fixture-based test suite |
 | `generate_fixture(&Path) -> Result<String>` | `test_runner` | Generate template `tests.yml` from skill metadata |
+| `generate_fixture_llm(&Path, &dyn LlmProvider) -> Result<String>` | `trigger_gen` | Draft a `tests.yml` of 8 to 10 should-trigger and 8 to 10 near-miss queries with an LLM; errors on an unusable answer |
 | `run_eval_set(&Path, &Path) -> Result<TestSuiteResult>` | `trigger_set` | Run a skill-creator trigger eval set against a skill |
 | `import_eval_set(&Path, &Path) -> Result<ImportResult>` | `trigger_set` | Merge a trigger eval set into a skill's `tests.yml` |
 | `export_eval_set(&Path, &Path, bool) -> Result<ExportResult>` | `trigger_set` | Write a skill's `tests.yml` out as a trigger eval set |
@@ -101,4 +102,4 @@ Full Rust API documentation with examples is published at
 
 | Trait | Module | Description |
 |-------|--------|-------------|
-| `LlmProvider` | `builder::llm` | Text generation provider interface (`generate(system, user) -> Result<String>`) |
+| `LlmProvider` | `builder::llm` | Text generation provider interface (`generate(system, user) -> Result<String>`, `label() -> String`) |

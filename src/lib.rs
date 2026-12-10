@@ -59,6 +59,8 @@ pub mod structure;
 pub mod test_runner;
 /// Skill tester and previewer for evaluation-driven development.
 pub mod tester;
+/// LLM-drafted trigger and near-miss queries for `aigent test --generate --llm`.
+pub mod trigger_gen;
 /// Trigger eval sets: run, import and export skill-creator's query lists.
 pub mod trigger_set;
 /// Skill directory and metadata validator.
@@ -102,6 +104,7 @@ pub use test_runner::{
     TestSuiteResult,
 };
 pub use tester::{test_skill, TestResult};
+pub use trigger_gen::generate_fixture_llm;
 pub use trigger_set::{
     export_eval_set, import_eval_set, run_eval_set, DroppedConstraint, ExportResult,
     ImportConflict, ImportResult,
