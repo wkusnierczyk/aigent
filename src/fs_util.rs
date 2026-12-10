@@ -4,7 +4,8 @@
 //! following symlinks. This prevents symlink-based directory escape attacks
 //! in security-sensitive paths like skill directory traversal.
 
-use std::io::Read;
+use std::fs::OpenOptions;
+use std::io::{Read, Seek, Write};
 use std::path::Path;
 
 use crate::errors::{AigentError, Result};
@@ -62,6 +63,57 @@ pub(crate) fn read_regular_file_lossy(path: &Path) -> Result<String> {
         return Err(fail("the file exceeds the 1 MiB size limit".to_string()));
     }
     Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// Replaces the text of a regular file, without following a symlink.
+///
+/// `old` is the text that the new one was made from. When the file holds anything
+/// else by now, or is not valid UTF-8, nothing is written.
+///
+/// # Errors
+///
+/// `AigentError::Io` if the path is not a regular file, its content is not `old`, or
+/// it cannot be written.
+pub(crate) fn rewrite_regular_file(path: &Path, old: &str, new: &str) -> Result<()> {
+    let fail = |message: &str| Err(AigentError::Io(std::io::Error::other(message)));
+    if !is_regular_file(path) {
+        return fail("no longer a regular file");
+    }
+    // One handle for the comparison and the write, so that both see the same file.
+    let mut file = OpenOptions::new().read(true).write(true).open(path)?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    if bytes != old.as_bytes() {
+        return fail(if std::str::from_utf8(&bytes).is_err() {
+            "not changed, because the file is not valid UTF-8"
+        } else {
+            "not changed, because the file was edited in the meantime"
+        });
+    }
+    file.rewind()?;
+    file.write_all(new.as_bytes())?;
+    file.set_len(new.len() as u64)?;
+    Ok(())
+}
+
+/// Writes a new file, executable on Unix if asked.
+///
+/// # Errors
+///
+/// `AigentError::Io` if there is anything at `path`, also a dangling symlink, or if
+/// the file cannot be written.
+pub(crate) fn create_new_file(path: &Path, content: &str, executable: bool) -> Result<()> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    if executable {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o777);
+    }
+    #[cfg(not(unix))]
+    let _ = executable;
+    options.open(path)?.write_all(content.as_bytes())?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -195,6 +247,47 @@ mod tests {
         let link = dir.path().join("link.md");
         std::os::unix::fs::symlink(&target, &link).unwrap();
         assert!(read_regular_file_lossy(&link).is_err());
+    }
+
+    #[test]
+    fn rewrite_regular_file_needs_the_old_text() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("a.yaml");
+        fs::write(&file, "long text\n").unwrap();
+        assert!(rewrite_regular_file(&file, "other\n", "new\n").is_err());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "long text\n");
+        rewrite_regular_file(&file, "long text\n", "new\n").unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "new\n");
+        assert!(rewrite_regular_file(dir.path(), "", "x").is_err());
+        assert!(rewrite_regular_file(&dir.path().join("b"), "", "x").is_err());
+    }
+
+    #[test]
+    fn create_new_file_never_replaces() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("a.sh");
+        create_new_file(&file, "one", true).unwrap();
+        assert!(create_new_file(&file, "two", true).is_err());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "one");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn writers_do_not_follow_symlinks() {
+        let dir = tempdir().unwrap();
+        let target = dir.path().join("target");
+        fs::write(&target, "old").unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(rewrite_regular_file(&link, "old", "new").is_err());
+        assert!(create_new_file(&link, "new", false).is_err());
+        assert_eq!(fs::read_to_string(&target).unwrap(), "old");
+
+        let dangling = dir.path().join("dangling");
+        let missing = dir.path().join("missing");
+        std::os::unix::fs::symlink(&missing, &dangling).unwrap();
+        assert!(create_new_file(&dangling, "new", false).is_err());
+        assert!(!missing.exists());
     }
 
     #[cfg(windows)]

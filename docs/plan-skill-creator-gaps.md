@@ -102,12 +102,13 @@ Design notes:
   repeat.
 - Not covered: faults in `evals/mocks/` files, duplicate case names (the CLI warns about
   those), unknown built-in tool names, scripts that fail.
-- `aigent validate --evals --fix` handles the mechanical ones through `fixer.rs`: quote
-  `schema_version`, add the placeholder grader, write `place-files.sh` and set
-  `scaffold_script`. Same write-back safety as SEC-6.
+- `aigent validate --evals --apply-fixes` (and `check --apply-fixes`) handles the mechanical
+  ones in `src/evals/fix.rs`: quote `schema_version`, add the placeholder grader, write
+  `place-files.sh` and set `scaffold_script`, move a late settings block to the top. Same
+  write-back safety as SEC-6. Whatever has more than one right answer stays a diagnostic.
 - Public API: `EvalCase`, `parse_case()`, `validate_case()`, `validate_cases()`,
-  `validate_plugin_cases()`, `discover_cases()`, documented in [api.md](api.md), following
-  the existing `#[must_use]` and no-`unwrap()` rules.
+  `validate_plugin_cases()`, `discover_cases()`, `fix_cases()`, documented in
+  [api.md](api.md), following the existing `#[must_use]` and no-`unwrap()` rules.
 - Tests: one malformed fixture per fault under `tests/fixtures/evals/`, and a clean suite
   in the same layout that must produce zero diagnostics.
 
@@ -259,7 +260,7 @@ flowchart LR
   subgraph R090["0.9.0 Eval files"]
     direction TB
     b1["T001 to T021 checks (W1)"]
-    b2["validate --evals --fix (W1)"]
+    b2["validate --evals --apply-fixes (W1)"]
     b3["Eval hook in plugin (W5)"]
     b4["Eval set import, export (W2)"]
     b5["lexical-unreliable flag (W2)"]
@@ -287,7 +288,7 @@ is the only part that costs money to test.
 | 3 | Weekly drift workflow | W4 | 0.8.0 | 2 |
 | 4 | Relabel lexical probe output and docs | W5 | 0.8.0 | none |
 | 5 | `src/evals/` parser and T001 to T021 | W1 | 0.9.0 | 2 |
-| 6 | `validate --evals --fix` | W1 | 0.9.0 | 5 |
+| 6 | `validate --evals --apply-fixes` | W1 | 0.9.0 | 5 |
 | 7 | Plugin hook and skill updates for evals | W5 | 0.9.0 | 5 |
 | 8 | `--eval-set`, `--import`, `--export` | W2 | 0.9.0 | none |
 | 9 | `lexical-unreliable` flag | W2 | 0.9.0 | 4, 8 |

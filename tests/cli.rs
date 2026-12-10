@@ -2705,3 +2705,47 @@ fn validate_plugin_checks_evals_of_skills_and_plugin() {
     assert_eq!(codes("skills/adding-orders"), ["T019"]);
     assert_eq!(codes("<evals>"), ["T005"]);
 }
+
+#[test]
+fn validate_fixes_evals_only_when_asked() {
+    let (_parent, dir) = make_skill_dir("adding-orders", EVAL_SKILL);
+    add_evals(&dir, "t010-files-not-staged");
+    let case = dir.join("evals/orders-total");
+    let validate = |args: &[&str]| {
+        aigent()
+            .arg("validate")
+            .arg(&dir)
+            .args(args)
+            .assert()
+            .success()
+    };
+    validate(&["--apply-fixes"]);
+    validate(&["--evals"]).stderr(predicate::str::contains("evals/orders-total/files: "));
+    assert!(!case.join("case.yaml").exists() && !case.join("place-files.sh").exists());
+
+    validate(&["--evals", "--apply-fixes"]).stderr(
+        predicate::str::contains("Applied 2 fix(es) to eval cases in ")
+            .and(predicate::str::contains(
+                "  evals/orders-total/place-files.sh: added",
+            ))
+            .and(predicate::str::contains("evals/orders-total/files: ").not()),
+    );
+    assert!(case.join("case.yaml").exists() && case.join("place-files.sh").exists());
+    validate(&["--evals", "--apply-fixes"]).stderr(predicate::str::is_match(OK_LINE).unwrap());
+}
+
+#[test]
+fn check_fixes_the_evals_that_it_checks() {
+    for extra in [&[][..], &["--no-validate"]] {
+        let (_parent, dir) = make_skill_dir("adding-orders", EVAL_SKILL);
+        add_evals(&dir, "t006-unquoted-version");
+        let check = |args: &[&str]| aigent().arg("check").arg(&dir).args(args).assert();
+        check(extra).failure();
+        check(&[&["--apply-fixes"], extra].concat())
+            .success()
+            .stderr(predicate::str::contains(
+                "evals/orders-total/case.yaml: quoted `schema_version`",
+            ));
+        check(extra).success();
+    }
+}

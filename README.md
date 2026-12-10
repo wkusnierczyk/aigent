@@ -125,6 +125,9 @@ aigent validate my-skill/ --structure
 # Check the skill's eval cases (the `claude plugin eval` layout)
 aigent validate my-skill/ --evals
 
+# Fix what has one right answer, also in eval cases
+aigent validate my-skill/ --evals --apply-fixes
+
 # Run validate + semantic quality checks
 aigent check my-skill/
 
@@ -347,7 +350,7 @@ Features in `aigent` that go beyond the specification and reference implementati
 |---------|-------------|
 | Semantic linting | Quality checks: third-person descriptions, trigger phrases, gerund names, generic names |
 | Quality scoring | Weighted 0–100 score with distinct pass/fail labels per check |
-| Auto-fix | Automatic correction of fixable issues (e.g., name casing) |
+| Auto-fix | Automatic correction of fixable issues (e.g., name casing, [eval cases](docs/cli.md#eval-case-fixes)) |
 | Skill builder | Generate skills from natural language (deterministic + multi-provider LLM) |
 | Interactive build | Step-by-step confirmation mode for skill generation |
 | Skill tester (probe) | Simulate skill activation with weighted scoring formula (0.5×description + 0.3×trigger + 0.2×name) |

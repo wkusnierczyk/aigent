@@ -54,6 +54,65 @@ impl CaseFile {
         }
     }
 
+    /// A file with nothing in it.
+    pub(super) fn empty(path: &Path) -> Self {
+        Self::unread(path, CaseHeader::Missing)
+    }
+
+    /// The same file with other text.
+    pub(super) fn with_content(&self, content: String) -> Self {
+        if self.path.extension().is_some_and(|e| e == "yaml") {
+            Self::from_yaml(&self.path, content)
+        } else {
+            Self::from_markdown(&self.path, content)
+        }
+    }
+
+    /// True if this version of the file has exactly the given settings, and is the
+    /// same as `old` in everything else.
+    pub(super) fn differs_only_in_fields(&self, old: &Self, fields: &Mapping) -> bool {
+        self.fields() == Some(fields)
+            && self.body == old.body
+            && self.duplicate_keys == old.duplicate_keys
+            && self.cut_short == old.cut_short
+    }
+
+    /// The file without the blank lines above its settings block, so that the block
+    /// is read as one. `None` when nothing but blank lines may be dropped, or when the
+    /// block would not be read as it is written.
+    pub(super) fn with_block_on_top(&self) -> Option<Self> {
+        if self.header != CaseHeader::Missing {
+            return None;
+        }
+        let text = strip_bom(&self.content);
+        let top = text.trim_start_matches(is_space);
+        if top.len() == text.len() {
+            return None;
+        }
+        // The block up to the next line that is only `---`.
+        let mut lines = top.split_inclusive('\n');
+        let mut close = lines.next().filter(|line| is_marker(line))?.len();
+        let open = close;
+        let closing = lines.find(|line| {
+            let found = line.trim() == "---";
+            if !found {
+                close += line.len();
+            }
+            found
+        })?;
+        let (Value::Mapping(fields), duplicates) = load_yaml(&top[open..close]).ok()? else {
+            return None;
+        };
+
+        let bom = &self.content[..self.content.len() - text.len()];
+        let raised = Self::from_markdown(&self.path, format!("{bom}{top}"));
+        let as_written = raised.fields() == Some(&fields)
+            && raised.duplicate_keys == duplicates
+            && raised.body == trim(&top[close + closing.len()..])
+            && !raised.cut_short;
+        as_written.then_some(raised)
+    }
+
     fn unread(path: &Path, header: CaseHeader) -> Self {
         Self {
             path: path.to_path_buf(),
@@ -85,7 +144,7 @@ impl CaseFile {
         }
     }
 
-    fn from_markdown(path: &Path, content: String) -> Self {
+    pub(super) fn from_markdown(path: &Path, content: String) -> Self {
         let mut file = Self::unread(path, CaseHeader::Missing);
         match split_block(strip_bom(&content)) {
             Block::None => file.body = trim(strip_bom(&content)).to_string(),

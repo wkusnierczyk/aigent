@@ -30,6 +30,14 @@ pub(super) fn is_grader_type(name: &str) -> bool {
     GRADER_TYPES.contains(&name)
 }
 
+/// True for a grader file whose header gives a type that the CLI knows.
+pub(super) fn has_known_type(file: &CaseFile) -> bool {
+    file.fields()
+        .and_then(|fields| fields.get("type"))
+        .and_then(Value::as_str)
+        .is_some_and(is_grader_type)
+}
+
 /// A grader with a readable header, from a file or from `case.yaml`.
 struct Grader<'a> {
     /// The file it is in, relative to the case folder, and its place in `case.yaml`.

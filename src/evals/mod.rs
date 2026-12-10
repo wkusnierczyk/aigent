@@ -13,9 +13,10 @@
 //! - **Warning**: the case loads, but something in it is ignored or changed;
 //! - **Info**: no effect on the CLI.
 //!
-//! Only files are read. Nothing from a case is ever executed, and symlinks are not
-//! followed.
+//! Validation only reads files; [`fix_cases`] also writes some of them. Nothing from a
+//! case is ever executed, and symlinks are not followed.
 
+mod fix;
 mod graders;
 mod js_regex;
 mod legacy;
@@ -31,6 +32,7 @@ use crate::diagnostics::{Diagnostic, Severity, T002, T015, T021};
 use crate::errors::{AigentError, Result};
 use crate::fs_util::{is_regular_dir, is_regular_file, is_symlink, read_regular_file_lossy};
 
+pub use fix::{fix_cases, CaseFixes};
 pub use parse::{CaseFile, CaseHeader};
 
 /// The folder that holds a suite, unless a plugin's manifest names another.
@@ -238,11 +240,7 @@ fn read_graders(dir: &Path, case: &mut EvalCase) {
 
 /// True for a file with a header block that gives a grader type.
 fn looks_like_grader(path: &Path) -> bool {
-    CaseFile::read_markdown(path)
-        .fields()
-        .and_then(|f| f.get("type"))
-        .and_then(Value::as_str)
-        .is_some_and(graders::is_grader_type)
+    graders::has_known_type(&CaseFile::read_markdown(path))
 }
 
 /// Looks for cases inside a case. Only a folder that could load as a case counts,

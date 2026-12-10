@@ -28,6 +28,7 @@ Full Rust API documentation with examples is published at
 | `PluginManifest` | `plugin` | Parsed `plugin.json` manifest with path override accessors |
 | `EvalCase` | `evals` | Parsed eval case folder (`prompt.md`, `case.yaml`, graders), with accessors for the settings that take effect |
 | `CaseFile` | `evals` | One file of an eval case: raw content, settings, body |
+| `CaseFixes` | `evals` | What `fix_cases` changed, and what it could not write |
 | `AigentError` | `errors` | Error enum: `Parse`, `Validation`, `Build`, `AlreadyExists`, `Io`, `Yaml` |
 | `Result<T>` | `errors` | Convenience alias for `std::result::Result<T, AigentError>` |
 
@@ -56,6 +57,7 @@ Full Rust API documentation with examples is published at
 | `discover_cases(&Path) -> Vec<PathBuf>` | `evals` | List the eval case folders under `evals/` |
 | `parse_case(&Path) -> Result<EvalCase>` | `evals` | Read one eval case folder |
 | `validate_case(&EvalCase) -> Vec<Diagnostic>` | `evals` | Validate one parsed eval case |
+| `fix_cases(&Path) -> CaseFixes` | `evals` | Fix the eval case faults that have one right answer |
 | `detect_conflicts(&[SkillEntry]) -> Vec<Diagnostic>` | `conflict` | Detect cross-skill conflicts |
 | `apply_fixes(&Path, &[Diagnostic]) -> Result<usize>` | `fixer` | Apply automatic fixes |
 | `build_skill(&SkillSpec) -> Result<BuildResult>` | `builder` | Full build pipeline with post-build validation |

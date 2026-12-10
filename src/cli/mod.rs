@@ -117,7 +117,7 @@ enum Commands {
         /// Discover skills recursively
         #[arg(long)]
         recursive: bool,
-        /// Apply automatic fixes for fixable issues
+        /// Apply automatic fixes for fixable issues (with --evals, also in eval cases)
         #[arg(long)]
         apply_fixes: bool,
         /// Watch for changes and re-validate (requires 'watch' feature)
@@ -145,7 +145,7 @@ enum Commands {
         /// Discover skills recursively
         #[arg(long)]
         recursive: bool,
-        /// Apply automatic fixes for fixable issues
+        /// Apply automatic fixes for fixable issues, also in eval cases
         #[arg(long)]
         apply_fixes: bool,
     },
@@ -470,4 +470,23 @@ fn resolve_dirs(
         }
     }
     (dirs, warnings)
+}
+
+/// Fix the eval cases of a skill (`--apply-fixes`), and report each change on stderr:
+/// some of them add files.
+fn fix_eval_cases(dir: &std::path::Path) {
+    let fixes = aigent::fix_cases(dir);
+    if !fixes.applied.is_empty() {
+        let count = fixes.applied.len();
+        eprintln!(
+            "Applied {count} fix(es) to eval cases in {}:",
+            dir.display()
+        );
+        for fix in &fixes.applied {
+            eprintln!("  {fix}");
+        }
+    }
+    for failure in &fixes.failed {
+        eprintln!("warning: could not apply a fix: {failure}");
+    }
 }

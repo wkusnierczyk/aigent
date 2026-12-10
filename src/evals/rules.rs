@@ -104,6 +104,13 @@ pub(super) fn is_run_setting(key: &str) -> bool {
     SETTINGS.iter().any(|s| s.run && s.key == key)
 }
 
+/// True for a setting that shows a block to be the settings of an eval case, and not
+/// the top of a file that the prompt quotes: `name`, `description` and `model` also
+/// begin skills and agents.
+pub(super) fn is_case_only(key: &str) -> bool {
+    !matches!(key, "name" | "description" | "model") && SETTINGS.iter().any(|s| s.key == key)
+}
+
 /// Runs every rule on one case.
 pub(super) fn check(case: &EvalCase) -> Vec<Diagnostic> {
     let mut checker = Checker {
