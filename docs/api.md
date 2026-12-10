@@ -31,7 +31,7 @@ Full Rust API documentation with examples is published at
 | `LlmSuggestion` | `llm_upgrade` | Suggestion from a model, with the data of its rule (proposed description, example, split) |
 | `SplitFile` | `llm_upgrade` | Reference file proposed by `LlmRule::Structure` (path, what moves there) |
 | `ClaudeProbe` | `probe` | Model-backed trigger probe; each trial is a billed model call |
-| `ClaudeOptions` | `probe` | Its settings (runs, threshold, workers, model, timeout, project, program, cancel flag) |
+| `ClaudeOptions` | `probe` | Its settings (runs, threshold, workers, model, timeout, trial limit, project, program, cancel flag) |
 | `ProbeQuery` | `probe` | Query with its expectation, if any |
 | `ProbeReport` | `probe` | Results of a probe in the shape of `run_eval.py`, with model ID and CLI version |
 | `QueryReport` | `probe` | Trigger rate of one query, with timed-out and failed trials and the other tools called |
@@ -83,6 +83,7 @@ Full Rust API documentation with examples is published at
 | `trigger_queries(&Path) -> Result<Vec<ProbeQuery>>` | `probe` | Read the queries of a skill's `tests.yml` |
 | `eval_set_queries(&Path) -> Result<Vec<ProbeQuery>>` | `probe` | Read the queries of a trigger eval set |
 | `check_skill(&Path) -> Result<()>` | `probe` | Check that a skill can be probed (no model call) |
+| `check_queries(&[ProbeQuery]) -> Result<()>` | `probe` | Check that no query starts with `/`, which `claude` would take for a command (no model call) |
 | `format_report(&ProbeReport) -> String` | `probe` | Format a probe with expectations as text |
 | `format_rate(&ProbeReport) -> String` | `probe` | Format a probe of one query as text |
 | `one_line(&str) -> String` | `probe` | Escape line breaks and other control characters for text output |

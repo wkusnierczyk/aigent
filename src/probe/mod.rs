@@ -30,6 +30,14 @@
 //! # }
 //! ```
 //!
+//! # The skill and its queries are input from anybody
+//!
+//! A skill that was downloaded brings its own files and, in `tests.yml` or an eval set, its own
+//! queries. Nothing of that may run or change the user's setup: the directories that Claude Code
+//! reads as configuration (`.claude`, `.claude-plugin`) are not copied, a query that starts with `/`
+//! is refused because `claude -p` takes it for a command ([`check_queries`]), and a run of more than
+//! [`ClaudeOptions::max_trials`] trials is refused, because the files decide that number.
+//!
 //! # What is left behind
 //!
 //! The copy is removed and `claude` ended when a run finishes, fails, panics or is cancelled
@@ -65,6 +73,12 @@ const TOOL_RAN: &str = "stopped because claude has run a tool that the model ask
 /// Number of trials that must fail the same way, with none decided, before a run gives up.
 const GIVE_UP_AFTER: usize = 3;
 
+/// Number of trials that a run may have unless [`ClaudeOptions::max_trials`] says otherwise.
+pub const DEFAULT_MAX_TRIALS: usize = 1000;
+
+/// How much of a refused query is shown.
+const SHOWN_QUERY: usize = 60;
+
 /// Settings of a model-backed probe.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -79,6 +93,10 @@ pub struct ClaudeOptions {
     pub model: Option<String>,
     /// Time limit of one trial. Default: 60 seconds.
     pub timeout: Duration,
+    /// Most trials that [`ClaudeProbe::run`] starts for one skill; with more, it fails before the
+    /// first. The number of queries comes from a file that may be somebody else's, and each trial
+    /// is paid for. Default: [`DEFAULT_MAX_TRIALS`].
+    pub max_trials: usize,
     /// Project to install the copy in, so that the skill competes with the other skills there.
     /// Default: a temporary directory.
     pub project: Option<PathBuf>,
@@ -97,6 +115,7 @@ impl Default for ClaudeOptions {
             workers: 4,
             model: None,
             timeout: Duration::from_secs(60),
+            max_trials: DEFAULT_MAX_TRIALS,
             project: None,
             program: None,
             cancel: None,
@@ -191,9 +210,37 @@ pub struct ProbeSummary {
 /// # Errors
 ///
 /// Returns an error if the skill cannot be read or copied, if its name cannot be changed or cannot
-/// be the name of a directory, or if it has `disable-model-invocation: true`.
+/// be the name of a directory, or if it has `disable-model-invocation` set to `true` or to another
+/// spelling that Claude Code reads as true (`yes`, `on`, `1`).
 pub fn check_skill(skill_dir: &Path) -> Result<()> {
     install::read_skill(skill_dir).map(|_| ())
+}
+
+/// Checks that every query would reach the model as a prompt. A run does the same before its first
+/// trial.
+///
+/// `claude -p` takes a prompt that starts with `/` for a command or for a call of a skill with
+/// arguments, and carries it out in the user's own setup. Queries come from files that may be
+/// somebody else's, so such a query is refused, also after white space.
+///
+/// # Errors
+///
+/// Returns an error that names the first query that starts with `/`.
+pub fn check_queries(queries: &[ProbeQuery]) -> Result<()> {
+    let is_command = |query: &&ProbeQuery| query.query.trim_start().starts_with('/');
+    let Some(at) = queries.iter().position(|query| is_command(&query)) else {
+        return Ok(());
+    };
+    let text = queries[at].query.trim_start();
+    let mut shown: String = text.chars().take(SHOWN_QUERY).collect();
+    if shown.len() < text.len() {
+        shown.push('…');
+    }
+    Err(probe_error(format!(
+        "query {} starts with '/', which claude would take for a command and not send to the \
+         model: \"{shown}\"",
+        at + 1
+    )))
 }
 
 /// Reads the queries of a skill's `tests.yml`. Its `min_score` and `strength` are about word
@@ -309,7 +356,7 @@ impl ClaudeProbe {
     /// it may start another before it is ended.
     #[must_use]
     pub fn trials(&self, queries: usize) -> usize {
-        queries * self.options.runs
+        queries.saturating_mul(self.options.runs)
     }
 
     /// Asks the model every query, [`ClaudeOptions::runs`] times. **This costs money or plan
@@ -319,7 +366,9 @@ impl ClaudeProbe {
     ///
     /// # Errors
     ///
-    /// Returns an error if the skill cannot be read or installed.
+    /// Returns an error if the skill cannot be read or installed, if a query starts with `/`
+    /// ([`check_queries`]), or if there are more trials than [`ClaudeOptions::max_trials`]. No
+    /// trial has run then.
     ///
     /// Returns [`AigentError::ProbeStopped`] if the run is cancelled, if the first trials all fail
     /// the same way, for example because nobody is logged in, or if a tool has run in a trial
@@ -332,6 +381,15 @@ impl ClaudeProbe {
         eval_set: Option<&Path>,
     ) -> Result<ProbeReport> {
         let props = install::read_skill(skill_dir)?;
+        check_queries(queries)?;
+        let (trials, limit) = (self.trials(queries.len()), self.options.max_trials);
+        if trials > limit {
+            return Err(probe_error(format!(
+                "{trials} trials (queries: {}, runs of each: {}) are more than the limit of {limit}",
+                queries.len(),
+                self.options.runs
+            )));
+        }
         let project = self.options.project.as_deref();
         let install = Install::new(skill_dir, &props, eval_set, project)?;
         let trials = self.run_trials(&install, queries)?;
@@ -824,6 +882,27 @@ mod tests {
             one_line("a\r\n[PASS] \"b\"\t\u{1b}[2K\u{202e}"),
             "a\\r\\n[PASS] \"b\"\\t\\u{1b}[2K\\u{202e}"
         );
+    }
+
+    #[test]
+    fn only_a_query_that_starts_with_a_slash_is_refused() {
+        let queries = |texts: &[&str]| -> Vec<ProbeQuery> {
+            let query = |text: &&str| ProbeQuery {
+                query: text.to_string(),
+                should_trigger: None,
+            };
+            texts.iter().map(query).collect()
+        };
+        let fine = ["", "a/b", "and/or", "what does /clear do?", "-/x", "\\/x"];
+        assert!(check_queries(&queries(&fine)).is_ok());
+        for command in ["/", "/clear", "/config a=b", "//x", " /x", "\u{a0}\t\r\n/x"] {
+            let error = check_queries(&queries(&["fine", command])).unwrap_err();
+            assert!(error.to_string().starts_with("query 2 starts"), "{error}");
+        }
+        let long = format!("\n/x {}", "ü".repeat(100));
+        let error = check_queries(&queries(&[&long])).unwrap_err().to_string();
+        let shown = format!(": \"/x {}…\"", "ü".repeat(SHOWN_QUERY - 3));
+        assert!(error.ends_with(&shown), "{error}");
     }
 
     #[test]
