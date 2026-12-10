@@ -2030,6 +2030,22 @@ mod watch_mode {
             }
         }
 
+        /// Waits until the output from `from` on has the text; returns where it ends.
+        fn wait_for_text(&self, from: usize, text: &str) -> usize {
+            let start = Instant::now();
+            loop {
+                let output = self.output();
+                if let Some(at) = output[from..].find(text) {
+                    return from + at + text.len();
+                }
+                assert!(
+                    start.elapsed() < LIMIT,
+                    "no {text:?} within {LIMIT:?}; output:\n{output}"
+                );
+                sleep(Duration::from_millis(20));
+            }
+        }
+
         fn running(&mut self) -> bool {
             self.child.try_wait().unwrap().is_none()
         }
@@ -2210,6 +2226,62 @@ mod watch_mode {
             .success()
             .stderr(predicate::str::is_match(OK_LINE).unwrap())
             .stderr(predicate::str::contains("cannot watch").not());
+    }
+
+    /// A watched folder that is deleted takes its watch with it. The next pass says that
+    /// the skill is gone, and the folder is watched again when it is back.
+    #[test]
+    fn a_watched_folder_that_is_deleted_and_made_again_is_watched_again() {
+        for recursive in [false, true] {
+            let (_parent, dir) = make_skill_dir("my-skill", GOOD);
+            let skill = dir.join("SKILL.md");
+            let mut args = vec![dir.to_str().unwrap()];
+            if recursive {
+                args.insert(0, "--recursive");
+            }
+            let watched = Watched::start(&args, None);
+            let mut seen = watched.wait_for_text(0, WATCHING);
+
+            // Gone: the pass reports it, as plain `validate` does.
+            fs::remove_dir_all(&dir).unwrap();
+            let gone = aigent().arg("validate").args(&args).output().unwrap();
+            let gone = String::from_utf8_lossy(&gone.stderr).into_owned();
+            assert!(!gone.trim().is_empty());
+            seen = watched.wait_for_text(seen, gone.trim());
+            seen = watched.wait_for_text(seen, WATCHING);
+
+            // Back, with another content: a pass shows it.
+            fs::create_dir(&dir).unwrap();
+            fs::write(&skill, UPPERCASE).unwrap();
+            seen = watched.wait_for_text(seen, "uppercase");
+            seen = watched.wait_for_text(seen, WATCHING);
+
+            // And a change in it is seen: the new folder is watched.
+            fs::write(&skill, NO_DESCRIPTION).unwrap();
+            seen = watched.wait_for_text(seen, "description");
+            watched.wait_for_text(seen, WATCHING);
+        }
+    }
+
+    /// The same, with the folder replaced faster than anyone looks.
+    #[test]
+    fn a_watched_folder_that_is_replaced_at_once_is_watched_again() {
+        let (_parent, dir) = make_skill_dir("my-skill", GOOD);
+        let skill = dir.join("SKILL.md");
+        let watched = Watched::start(&["--recursive", dir.to_str().unwrap()], None);
+        let mut seen = watched.wait_for_text(0, WATCHING);
+
+        fs::remove_dir_all(&dir).unwrap();
+        fs::create_dir(&dir).unwrap();
+        fs::write(&skill, UPPERCASE).unwrap();
+        seen = watched.wait_for_text(seen, "uppercase");
+        seen = watched.wait_for_text(seen, WATCHING);
+        // Time for the watch on the new folder, if a later look has to find it.
+        sleep(SETTLE);
+
+        fs::write(&skill, NO_DESCRIPTION).unwrap();
+        seen = watched.wait_for_text(seen, "description");
+        watched.wait_for_text(seen, WATCHING);
     }
 
     /// A pass reads the files it watches. Where reading is reported as an event (Linux

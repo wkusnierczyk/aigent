@@ -1677,6 +1677,10 @@ Watching for changes... (press Ctrl+C to stop)
   a pass runs causes another pass. Reading a file causes none.
 - **A path that cannot be watched** (one that does not exist, for example) ends the
   command with exit code 1 before anything is validated.
+- **A watched path that is deleted later** does not end the command. The next pass
+  reports it as `validate` does for a path that is not there; the path is looked for
+  about once a second, and when it is back it is watched again and a pass shows what
+  is in it. The same holds when a folder is replaced by a new one of the same name.
 - **`--format json` is rejected** with `--watch` (exit code 2): a report after each
   change is not one JSON document. Run `validate --format json` without `--watch`
   for output a program reads.
