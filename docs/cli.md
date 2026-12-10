@@ -86,19 +86,21 @@ Full API documentation is available at [docs.rs/aigent](https://docs.rs/aigent).
 All commands exit 0 on success and 1 on failure. The table below clarifies
 what "success" means for each command. A wrong command line gives 2, and a run with
 `--engine claude` that is stopped with Ctrl-C or another signal gives 130, also when it
-prints the report of the trials that had finished.
+prints the report of the trials that had finished. `prompt --output` gives 3 when the
+file cannot be written (1 says that it was updated). A command whose output is no longer
+read (`aigent prompt ... | head -1`) ends quietly with 141.
 
 | Command | Exit 0 | Exit 1 |
 |---------|--------|--------|
 | `build` | Plugin assembled with every requested skill | A skill cannot be built (missing, unreadable, a name unsafe as a folder name, a duplicate name), validation errors with `--validate`, or I/O error |
 | `check` | No errors | Errors found (warnings do not affect exit code) |
-| `doc` | Catalog generated | I/O error |
+| `doc` | Catalog generated | No valid skills found (nothing is written), or I/O error |
 | `format` | All files already formatted | Files were reformatted (with `--check`) or error |
 | `init` | Template created | `SKILL.md` already exists or I/O error |
 | `new` | Skill created | Build error |
 | `probe` | At least one result printed | All directories failed to parse |
 | `probe --engine claude` | A rate for every skill | A skill has no decided trial, the run stopped early, or an error |
-| `prompt` | Prompt generated | No valid skills found |
+| `prompt` | Prompt generated (with `--output`: the file is unchanged) | No valid skills found (nothing is written); with `--output`: the file was updated |
 | `properties` | Properties printed | Parse error |
 | `score` | Perfect score (100/100) | Score below 100 |
 | `test` | All test cases pass | Any test case fails |
@@ -106,6 +108,17 @@ prints the report of the trials that had finished.
 | `upgrade` | No suggestions, only informational ones, or all fixes applied | Unapplied fix suggestions remain, or error (with `--llm`: also no provider, a failed call or an unusable answer) |
 | `validate` | No errors | Errors found (warnings do not affect exit code) |
 | `validate-plugin` | No errors | Errors found in manifest, hooks, agents, commands, skills, eval cases, or cross-component checks |
+
+### Text output is escaped
+
+Names, descriptions, messages, folder names and the replies of models are text that
+somebody else wrote. Wherever a command prints them as text (diagnostics, `score`,
+`probe`, `test`, `upgrade` with its diff, `format --check`, warnings and errors, and the
+XML and Markdown of `prompt` and `doc`), control characters and the characters that turn
+the direction of the text are shown as escapes, such as `\u{1b}` for ESC and `\n` for a
+line break inside a value. A skill can then not clear the screen, colour a fake `ok`, or
+add lines that look like results. JSON and YAML output are data: they hold the values as
+they are, with the escapes of their format.
 
 ## Global options
 
@@ -423,6 +436,12 @@ Produces a markdown catalog of skills. Use `--recursive` to discover skills
 in subdirectories, and `--output` to write to a file (diff-aware — only
 writes if content changed).
 
+Each value is one line of the catalog: a description of several lines is joined, so it
+cannot add headings or entries. The location is the path of the skill as you gave it,
+with `/` between its parts, so a relative path gives a catalog that is the same on every
+machine. When no skill can be read, the command exits 1 and writes nothing: an existing
+`--output` file is kept.
+
 ```
 $ aigent doc skills --recursive
 # Skill Catalog
@@ -661,10 +680,27 @@ $ aigent prompt skills/aigent-validator
   <skill>
     <name>aigent-validator</name>
     <description>Validates AI agent skill definitions ...</description>
-    <location>skills/aigent-validator/SKILL.md</location>
+    <location>/home/me/project/skills/aigent-validator/SKILL.md</location>
   </skill>
 </available_skills>
 ```
+
+The location is the absolute path of the file. `--format` gives the same entries as
+`json`, `yaml` or `markdown`; the YAML is written by the YAML library, so every value
+reads back as the string it is in the skill:
+
+```
+$ aigent prompt skills/aigent-validator --format yaml
+skills:
+- name: aigent-validator
+  description: Validates AI agent skill definitions ...
+  location: /home/me/project/skills/aigent-validator/SKILL.md
+```
+
+In the Markdown form each value is one line, so a description of several lines cannot
+add headings or entries. When no skill can be read, the command exits 1 and prints or
+writes nothing: an existing `--output` file is kept. With `--output`, exit code 0 means
+the file was up to date, 1 that it was updated, and 3 that it could not be written.
 
 ### `properties` — Output skill metadata as JSON
 

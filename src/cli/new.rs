@@ -25,16 +25,18 @@ pub(crate) fn run(
     match result {
         Ok(result) => {
             for w in &result.warnings {
-                eprintln!("warning: {w}");
+                eprintln!("warning: {w}", w = super::line(w));
             }
             println!(
                 "Created skill '{}' at {}",
-                result.properties.name,
-                result.output_dir.display()
+                super::line(&result.properties.name),
+                super::shown(&result.output_dir)
             );
         }
         Err(e) => {
-            eprintln!("aigent new: {e}");
+            // The builder lists the problems of what it made, a line for each, each already
+            // escaped: the line breaks stay.
+            eprintln!("aigent new: {e}", e = super::lines(&e));
             std::process::exit(1);
         }
     }

@@ -1,5 +1,6 @@
 //! The `--engine` option of `probe` and `test`, and the run with `--engine claude`.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
@@ -126,7 +127,9 @@ fn progress(finished: usize, _of_this_skill: usize) {
     let command = COMMAND.get().copied().unwrap_or("aigent");
     let finished = BEFORE.load(Ordering::SeqCst) + finished;
     let planned = PLANNED.load(Ordering::SeqCst);
-    eprintln!("{command}: {finished}/{planned} trials");
+    // Trials are running and paid for: a standard error that nobody reads any more must neither
+    // stop them nor bring the thread of a trial down.
+    let _ = writeln!(std::io::stderr(), "{command}: {finished}/{planned} trials");
 }
 
 /// Probes each skill with its queries and passes each report to `show` as soon as it is there, so
@@ -141,7 +144,11 @@ pub(crate) fn run(
 ) -> i32 {
     let mut code = 0;
     let error = |dir: &Path, e: &AigentError| {
-        eprintln!("{command}: {}: {}", dir.display(), one_line(&e.to_string()));
+        eprintln!(
+            "{command}: {}: {}",
+            super::shown(dir),
+            one_line(&e.to_string())
+        );
         FAILED
     };
     // Before anything is paid for
@@ -210,9 +217,7 @@ pub(crate) fn run(
     let mut skills = skills.into_iter();
     while let Some((_, dir, queries)) = skills.next() {
         let not_run = |skills: std::vec::IntoIter<(_, PathBuf, _)>| {
-            let rest: Vec<String> = skills
-                .map(|(_, dir, _)| dir.display().to_string())
-                .collect();
+            let rest: Vec<String> = skills.map(|(_, dir, _)| super::shown(dir)).collect();
             if !rest.is_empty() {
                 eprintln!("{command}: not run: {}", rest.join(", "));
             }
@@ -224,7 +229,7 @@ pub(crate) fn run(
                 let why = report.stopped.as_deref().unwrap_or("stopped");
                 eprintln!(
                     "{command}: {}: {}; the report has the {} trials that finished",
-                    dir.display(),
+                    super::shown(&dir),
                     one_line(why),
                     report.trials.finished
                 );

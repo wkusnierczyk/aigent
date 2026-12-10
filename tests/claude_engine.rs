@@ -872,6 +872,110 @@ fn hooks_that_are_turned_on_again_give_a_warning() {
     assert!(err.starts_with("warning: disableAllHooks in "), "{err}");
 }
 
+// ── A reader that goes away ───────────────────────────────────────────
+
+/// Fails if a copy of the skill that a run installed is still somewhere under the setup.
+fn assert_no_installed_copy(dir: &Path) {
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_str().unwrap().to_string();
+        assert!(!name.starts_with("trip-planner-"), "{}", path.display());
+        if path.is_dir() && !path.is_symlink() {
+            assert_no_installed_copy(&path);
+        }
+    }
+}
+
+/// Runs a model-backed command whose trial starts a child process, closes one of its outputs
+/// while the trial runs, and checks that the run ends without a panic message and leaves nothing.
+fn closes_output_early(args: &[&str], close_stdout: bool) {
+    let setup = Setup::new();
+    setup.eval_set(&[("go stream=skill child delay=40", true)]);
+    let mut child = setup
+        .aigent(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    while !setup.path("bin/heartbeat").exists() && start.elapsed() < Duration::from_secs(20) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(setup.path("bin/heartbeat").exists());
+    // The trial is running: its result is printed to an output that nobody reads any more.
+    let mut kept = String::new();
+    if close_stdout {
+        drop(child.stdout.take());
+    } else {
+        drop(child.stderr.take());
+    }
+    let status = child.wait().unwrap();
+    use std::io::Read;
+    if let Some(mut stderr) = child.stderr.take() {
+        stderr.read_to_string(&mut kept).unwrap();
+    }
+    assert!(!kept.contains("panicked"), "{kept}");
+    assert!(!kept.contains("failed printing"), "{kept}");
+    assert_eq!(status.code(), Some(141), "{kept}");
+    setup.assert_child_ended();
+    setup.assert_clean();
+    assert_no_installed_copy(setup.root.path());
+}
+
+#[test]
+fn a_closed_stdout_ends_claude_and_cleans_up() {
+    let args = "probe trip-planner --engine claude --runs 1 --query";
+    let args: Vec<&str> = args
+        .split(' ')
+        .chain(["go stream=skill child delay=40"])
+        .collect();
+    closes_output_early(&args, true);
+    closes_output_early(&[&args[..], &["--format", "json"]].concat(), true);
+}
+
+#[test]
+fn a_closed_stderr_ends_claude_and_cleans_up() {
+    // `test` writes its report to standard error.
+    let test = "test trip-planner --engine claude --eval-set evals.json --runs 1";
+    closes_output_early(&test.split(' ').collect::<Vec<_>>(), false);
+}
+
+/// The progress goes to standard error while trials run. When nobody reads it any more, the trials
+/// that are paid for go on, and `probe` still prints its result to standard output.
+#[test]
+fn a_closed_stderr_does_not_stop_a_run_that_only_reports_progress_there() {
+    let setup = Setup::new();
+    let args = "probe trip-planner --engine claude --runs 4 --workers 1 --query";
+    let args: Vec<&str> = args
+        .split(' ')
+        .chain(["go stream=skill child delay=40"])
+        .collect();
+    let mut child = setup
+        .aigent(&args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    while !setup.path("bin/heartbeat").exists() && start.elapsed() < Duration::from_secs(20) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(setup.path("bin/heartbeat").exists());
+    // The first trial is running, and no progress has been printed yet.
+    drop(child.stderr.take());
+    let output = child.wait_with_output().unwrap();
+    let out = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(output.status.code(), Some(0), "{out}");
+    assert!(
+        out.contains("Trigger rate: 1.00 (the model called the skill in 4 of 4 trials)"),
+        "{out}"
+    );
+    assert_eq!(setup.calls().len(), 4);
+    setup.assert_child_ended();
+    setup.assert_clean();
+    assert_no_installed_copy(setup.root.path());
+}
+
 // ── Signals ───────────────────────────────────────────────────────────
 
 /// Starts a run that hangs, with a child process of `claude`, and waits until that is there.

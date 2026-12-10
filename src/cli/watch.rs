@@ -18,7 +18,11 @@ pub(crate) fn run_watch_mode(
 ) {
     let (dirs, disc_warnings) = super::resolve_dirs(skill_dirs, recursive);
     for w in &disc_warnings {
-        eprintln!("warning: {}: {}", w.path.display(), w.message);
+        eprintln!(
+            "warning: {}: {}",
+            super::shown(&w.path),
+            super::line(&w.message)
+        );
     }
     if dirs.is_empty() {
         eprintln!("No SKILL.md files found.");
@@ -33,7 +37,10 @@ pub(crate) fn run_watch_mode(
     // Set up file watcher.
     let (tx, rx) = mpsc::channel();
     let mut watcher = RecommendedWatcher::new(tx, Config::default()).unwrap_or_else(|e| {
-        eprintln!("aigent watch: failed to create watcher: {e}");
+        eprintln!(
+            "aigent watch: failed to create watcher: {e}",
+            e = super::line(&e)
+        );
         std::process::exit(1);
     });
 
@@ -51,7 +58,11 @@ pub(crate) fn run_watch_mode(
     }
     for path in &watch_paths {
         if let Err(e) = watcher.watch(path, RecursiveMode::Recursive) {
-            eprintln!("aigent watch: failed to watch {}: {e}", path.display());
+            eprintln!(
+                "aigent watch: failed to watch {}: {e}",
+                super::shown(path),
+                e = super::line(&e)
+            );
         }
     }
 
@@ -76,7 +87,11 @@ pub(crate) fn run_watch_mode(
                 // Re-resolve dirs in case new skills appeared.
                 let (dirs, disc_warnings) = super::resolve_dirs(skill_dirs, recursive);
                 for w in &disc_warnings {
-                    eprintln!("warning: {}: {}", w.path.display(), w.message);
+                    eprintln!(
+                        "warning: {}: {}",
+                        super::shown(&w.path),
+                        super::line(&w.message)
+                    );
                 }
                 run_validation_pass(&dirs, target_val, structure, evals, apply_fixes);
 
@@ -86,7 +101,7 @@ pub(crate) fn run_watch_mode(
                 while rx.try_recv().is_ok() {}
             }
             Err(e) => {
-                eprintln!("aigent watch: watcher error: {e}");
+                eprintln!("aigent watch: watcher error: {e}", e = super::line(e));
                 break;
             }
         }
@@ -110,12 +125,16 @@ fn run_validation_pass(
         if apply_fixes {
             match aigent::apply_fixes(dir, &diags) {
                 Ok(count) if count > 0 => {
-                    eprintln!("Applied {count} fix(es) to {}", dir.display());
+                    eprintln!("Applied {count} fix(es) to {}", super::shown(dir));
                     diags = aigent::validate_with_target(dir, target);
                 }
                 Ok(_) => {}
                 Err(e) => {
-                    eprintln!("warning: could not apply fixes to {}: {e}", dir.display());
+                    eprintln!(
+                        "warning: could not apply fixes to {}: {e}",
+                        super::shown(dir),
+                        e = super::error(&e)
+                    );
                 }
             }
         }
@@ -142,7 +161,7 @@ fn run_validation_pass(
 
         if !diags.is_empty() {
             if dirs.len() > 1 {
-                eprintln!("{}:", dir.display());
+                eprintln!("{}:", super::shown(dir));
             }
             for d in &diags {
                 if dirs.len() > 1 {

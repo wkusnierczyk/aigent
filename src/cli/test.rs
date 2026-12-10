@@ -42,7 +42,11 @@ pub(crate) fn run(
 
     let (dirs, disc_warnings) = super::resolve_dirs(&skill_dirs, recursive);
     for w in &disc_warnings {
-        eprintln!("warning: {}: {}", w.path.display(), w.message);
+        eprintln!(
+            "warning: {}: {}",
+            super::shown(&w.path),
+            super::line(&w.message)
+        );
     }
     if dirs.is_empty() {
         if recursive {
@@ -83,12 +87,16 @@ pub(crate) fn run(
             }
             match aigent::generate_fixture(dir) {
                 Ok(yaml) => match write_new_fixture(dir, &yaml) {
-                    Ok(Some(path)) => eprintln!("Generated {}", path.display()),
+                    Ok(Some(path)) => eprintln!("Generated {}", super::shown(&path)),
                     Ok(None) => {}
                     Err(()) => any_error = true,
                 },
                 Err(e) => {
-                    eprintln!("aigent test: {}: {e}", dir.display());
+                    eprintln!(
+                        "aigent test: {}: {e}",
+                        super::shown(dir),
+                        e = super::error(&e)
+                    );
                     any_error = true;
                 }
             }
@@ -119,7 +127,7 @@ pub(crate) fn run(
                 match format {
                     super::Format::Text => {
                         if dirs.len() > 1 {
-                            eprintln!("{}:", dir.display());
+                            eprintln!("{}:", super::shown(dir));
                         }
                         eprint!("{}", aigent::format_test_suite(&result));
                     }
@@ -135,7 +143,11 @@ pub(crate) fn run(
                 total_failed += result.failed;
             }
             Err(e) => {
-                eprintln!("aigent test: {}: {e}", dir.display());
+                eprintln!(
+                    "aigent test: {}: {e}",
+                    super::shown(dir),
+                    e = super::error(&e)
+                );
                 any_error = true;
             }
         }
@@ -177,7 +189,11 @@ fn run_claude(
         match queries {
             Ok(queries) => skills.push((dir, queries)),
             Err(e) => {
-                eprintln!("aigent test: {}: {e}", dir.display());
+                eprintln!(
+                    "aigent test: {}: {e}",
+                    super::shown(&dir),
+                    e = super::error(&e)
+                );
                 ok = false;
             }
         }
@@ -190,7 +206,7 @@ fn run_claude(
         match format {
             super::Format::Text => {
                 if several {
-                    eprintln!("{}:", dir.display());
+                    eprintln!("{}:", super::shown(dir));
                 }
                 eprint!("{}", aigent::probe::format_report(&report));
             }
@@ -213,7 +229,11 @@ fn run_claude(
 
 fn run_import(dir: &Path, file: &Path) {
     let result = aigent::import_eval_set(dir, file).unwrap_or_else(|e| {
-        eprintln!("aigent test: {}: {e}", dir.display());
+        eprintln!(
+            "aigent test: {}: {e}",
+            super::shown(dir),
+            e = super::error(&e)
+        );
         std::process::exit(1);
     });
     for conflict in &result.conflicts {
@@ -227,7 +247,7 @@ fn run_import(dir: &Path, file: &Path) {
     if result.rewritten {
         eprintln!(
             "warning: {} was rewritten: all values are kept, comments and formatting are not",
-            result.path.display()
+            super::shown(&result.path)
         );
     }
     let action = match (result.created, result.added) {
@@ -237,7 +257,7 @@ fn run_import(dir: &Path, file: &Path) {
     };
     eprintln!(
         "{action} {}: {} added, {} already present, {} in conflict",
-        result.path.display(),
+        super::shown(&result.path),
         result.added,
         result.already_present,
         result.conflicts.len()
@@ -248,11 +268,18 @@ fn run_export(dir: &Path, file: &Path, force: bool) {
     let result = match aigent::export_eval_set(dir, file, force) {
         Ok(result) => result,
         Err(e @ aigent::AigentError::AlreadyExists { .. }) => {
-            eprintln!("aigent test: {e} (use --force to overwrite)");
+            eprintln!(
+                "aigent test: {e} (use --force to overwrite)",
+                e = super::error(&e)
+            );
             std::process::exit(1);
         }
         Err(e) => {
-            eprintln!("aigent test: {}: {e}", dir.display());
+            eprintln!(
+                "aigent test: {}: {e}",
+                super::shown(dir),
+                e = super::error(&e)
+            );
             std::process::exit(1);
         }
     };
@@ -270,7 +297,11 @@ fn run_export(dir: &Path, file: &Path, force: bool) {
             aigent::probe::one_line(&dropped.input)
         );
     }
-    eprintln!("Exported {} queries to {}", result.exported, file.display());
+    eprintln!(
+        "Exported {} queries to {}",
+        result.exported,
+        super::shown(file)
+    );
 }
 
 /// The provider for `--generate --llm`; exits when none is configured.
@@ -285,7 +316,7 @@ fn llm_provider() -> Box<dyn aigent::llm::LlmProvider> {
 fn has_fixture(dir: &Path) -> bool {
     let exists = dir.join("tests.yml").symlink_metadata().is_ok();
     if exists {
-        eprintln!("Skipping {} — tests.yml already exists", dir.display());
+        eprintln!("Skipping {} — tests.yml already exists", super::shown(dir));
     }
     exists
 }
@@ -299,11 +330,15 @@ fn write_new_fixture(dir: &Path, yaml: &str) -> Result<Option<PathBuf>, ()> {
     match written {
         Ok(()) => Ok(Some(path)),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            eprintln!("Skipping {} — tests.yml already exists", dir.display());
+            eprintln!("Skipping {} — tests.yml already exists", super::shown(dir));
             Ok(None)
         }
         Err(e) => {
-            eprintln!("aigent test: failed to write {}: {e}", path.display());
+            eprintln!(
+                "aigent test: failed to write {}: {e}",
+                super::shown(&path),
+                e = super::line(&e)
+            );
             Err(())
         }
     }
@@ -317,7 +352,11 @@ fn generate_with_llm(dir: &Path, provider: &dyn aigent::llm::LlmProvider) -> boo
     let yaml = match aigent::generate_fixture_llm(dir, provider) {
         Ok(yaml) => yaml,
         Err(e) => {
-            eprintln!("aigent test: {}: {e} (nothing was written)", dir.display());
+            eprintln!(
+                "aigent test: {}: {e} (nothing was written)",
+                super::shown(dir),
+                e = super::error(&e)
+            );
             return false;
         }
     };
@@ -325,7 +364,7 @@ fn generate_with_llm(dir: &Path, provider: &dyn aigent::llm::LlmProvider) -> boo
     match write_new_fixture(dir, &yaml) {
         Ok(Some(path)) => eprintln!(
             "Generated {} (drafted by a model: review the queries)",
-            path.display()
+            super::shown(&path)
         ),
         Ok(None) => {}
         Err(()) => return false,
