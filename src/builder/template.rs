@@ -39,6 +39,9 @@ pub fn template_files(template: SkillTemplate, dir_name: &str) -> HashMap<String
         name
     };
     let title = to_title_case(&name);
+    // The script gets the plain name; the frontmatter gets it as YAML reads a string.
+    let script_name = name.clone();
+    let name = yaml_string(&name);
 
     let mut files = HashMap::new();
 
@@ -69,7 +72,7 @@ pub fn template_files(template: SkillTemplate, dir_name: &str) -> HashMap<String
         }
         SkillTemplate::CodeSkill => {
             files.insert("SKILL.md".to_string(), code_skill_md(&name, &title));
-            files.insert("scripts/run.sh".to_string(), run_script(&name));
+            files.insert("scripts/run.sh".to_string(), run_script(&script_name));
         }
         SkillTemplate::ClaudeCode => {
             files.insert("SKILL.md".to_string(), claude_code_skill_md(&name, &title));
@@ -326,9 +329,46 @@ fn to_kebab_case(s: &str) -> String {
     result.trim_matches('-').to_string()
 }
 
+/// A kebab-case name as a YAML scalar that is read back as that string.
+///
+/// Names such as `2024`, `true` or `null` are other types in YAML unless quoted.
+fn yaml_string(name: &str) -> String {
+    match serde_yaml_ng::from_str::<serde_yaml_ng::Value>(name) {
+        Ok(serde_yaml_ng::Value::String(s)) if s == name => name.to_string(),
+        _ => format!("\"{name}\""),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_that_yaml_reads_as_other_types_are_quoted() {
+        for name in ["2024", "true", "null", "1e3", "0x1f"] {
+            let files = template_files(SkillTemplate::Minimal, name);
+            let content = files.get("SKILL.md").unwrap();
+            assert!(
+                content.contains(&format!("name: \"{name}\"\n")),
+                "{content}"
+            );
+            let (metadata, _) = crate::parser::parse_frontmatter(content).unwrap();
+            assert_eq!(metadata["name"], serde_yaml_ng::Value::from(name));
+        }
+    }
+
+    #[test]
+    fn ordinary_names_are_not_quoted() {
+        let files = template_files(SkillTemplate::CodeSkill, "my-skill");
+        assert!(files["SKILL.md"].contains("name: my-skill\n"));
+        assert!(files["scripts/run.sh"].contains("# my-skill — main script"));
+    }
+
+    #[test]
+    fn the_script_gets_the_plain_name() {
+        let files = template_files(SkillTemplate::CodeSkill, "2024");
+        assert!(files["scripts/run.sh"].contains("echo \"2024: not yet implemented\""));
+    }
 
     #[test]
     fn minimal_template_matches_legacy_output() {
