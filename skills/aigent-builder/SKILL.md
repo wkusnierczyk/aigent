@@ -7,7 +7,7 @@ description: >-
   creating new skills, generating SKILL.md files, or scaffolding skill
   directories.
 context: fork
-allowed-tools: Bash(aigent *), Bash(command -v *), Write, Read, Glob
+allowed-tools: Bash(aigent new *), Bash(aigent init *), Bash(aigent validate *), Bash(command -v *), Write, Read, Glob
 argument-hint: "[skill-description]"
 ---
 
