@@ -1,5 +1,33 @@
 # Changes
 
+## [0.10.0] — 2026-12-10
+
+Real triggers: `probe` and `test` can ask Claude itself whether it calls a skill. Word overlap stays the default and stays free.
+
+Model-backed trials:
+
+- `probe --engine claude` and `test --engine claude` install a copy of the skill, ask Claude each query through the `claude` CLI, and report how often it calls the skill. **This costs money or plan usage**: queries × runs trials, each at least one model call. aigent prints the number first; no setting or variable turns it on (#231)
+- Options `--runs`, `--threshold`, `--workers`, `--model` and `--timeout`; the JSON output of `test` has the shape that skill-creator's `improve_description.py` reads (#231)
+- The tools that the model asks for are denied. aigent refuses to start where managed settings would prevent that, and stops if a tool has run (#231)
+- Failed and timed-out trials are not counted as "not triggered", unlike in skill-creator's `run_eval.py` (#219, #231)
+- `--in-project <dir>` runs the trials among the skills of a project, and removes its copy at the end (#232)
+
+Trigger queries:
+
+- `test --generate --llm` drafts 8 to 10 trigger queries and 8 to 10 near-misses with the configured LLM provider. Review them before use (#224)
+- The hint on `lexical-unreliable` queries names `--engine claude` (#231)
+
+Documentation and plugin:
+
+- [aigent and skill-creator compared](docs/skill-creator.md), with a recommended pipeline and what each step costs (#236)
+- New bundled skill `aigent-tester`, which asks before anything that costs money (#236)
+- The `aigent-builder` skill pre-approves `aigent new`, `init` and `validate` only, instead of every `aigent` command, which would now include model-backed trials (#236)
+
+Library:
+
+- New: `probe` (`ClaudeProbe`, `ClaudeOptions`, `ProbeReport` and others), `generate_fixture_llm`, `LlmProvider::label`
+- **Breaking:** `AigentError` has the new variants `Probe` and `ProbeStopped` (#231)
+
 ## [0.9.0] — 2026-12-10
 
 Eval files: aigent checks and repairs the eval cases that `claude plugin eval` runs, shares trigger queries with skill-creator, and follows the plugin layout of Claude Code.
