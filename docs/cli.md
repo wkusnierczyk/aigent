@@ -931,7 +931,7 @@ the message of `claude`.
 
 - A copy of the skill is installed in a temporary directory, under the name
   `<name>-<8-hex>`, and `claude -p` runs there. `evals/`, `tests.yml`, the eval set,
-  `.git`, symbolic links and files over 1 MiB are not copied.
+  `.git`, `.claude`, `.gitignore`, symbolic links and files over 1 MiB are not copied.
 - Your own Claude Code setup applies as in any session: personal skills, plugins,
   hooks, MCP servers and settings. If the skill is also installed as a personal skill,
   that one is hidden during the trials. One from a plugin cannot be hidden; aigent

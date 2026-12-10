@@ -561,6 +561,9 @@ fn the_copy_goes_into_the_project_and_is_removed_again() {
         let content = format!("---\nname: {name}\ndescription: D\n---\n");
         setup.write(&format!("app/.claude/skills/{name}/SKILL.md"), &content);
     }
+    // These must not replace the files that aigent puts into the copy.
+    setup.write("trip-planner/.gitignore", "node_modules/\n");
+    setup.write("trip-planner/.aigent-probe", "x");
     let before = tree(&setup.path("app"));
     let (code, _, err) = setup.test(
         &[("stream=skill", true), ("stream=other-skill", false)],
@@ -583,6 +586,7 @@ fn the_copy_goes_into_the_project_and_is_removed_again() {
             ),
             "{call}"
         );
+        assert!(call.contains("gitignore: *\n"), "{call}");
         assert_eq!(name(call), name(&calls[0]));
     }
 }

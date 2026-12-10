@@ -134,11 +134,13 @@ fn log_call(dir: &Path, args: &[String], skill: &Path) {
         .collect();
     files.sort();
     let log = format!(
-        "args: {args:?}\ncwd: {}\nCLAUDECODE: {:?}\ninput: {}\nsettings: {}\nfiles: {files:?}\n{}",
+        "args: {args:?}\ncwd: {}\nCLAUDECODE: {:?}\ninput: {}\nsettings: {}\nfiles: {files:?}\n\
+         gitignore: {}\n{}",
         std::env::current_dir().unwrap().display(),
         std::env::var_os("CLAUDECODE"),
         input.len(),
         fs::read_to_string(&args[settings]).unwrap(),
+        fs::read_to_string(skill.join(".gitignore")).unwrap_or_default().trim(),
         fs::read_to_string(skill.join("SKILL.md")).unwrap(),
     );
     fs::write(dir.join(format!("call-{}", std::process::id())), log).unwrap();

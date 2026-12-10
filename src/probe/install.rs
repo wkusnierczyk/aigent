@@ -29,8 +29,16 @@ use crate::parser::{
 const MAX_NAME_LENGTH: usize = 64;
 
 /// Entries at the top of a skill that are not copied: the files that hold the queries with the
-/// expected answers, and the repository and the project settings if the skill is a project itself.
-const LEFT_OUT: [&str; 4] = ["evals", "tests.yml", ".git", ".claude"];
+/// expected answers, the repository and the project settings if the skill is a project itself, and
+/// what [`MarkedDir`] writes.
+const LEFT_OUT: [&str; 6] = [
+    "evals",
+    "tests.yml",
+    ".git",
+    ".claude",
+    ".gitignore",
+    MARKER,
+];
 
 /// File in a copy in a project that tells who made it. See the module docs.
 const MARKER: &str = ".aigent-probe";
