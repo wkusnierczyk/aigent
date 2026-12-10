@@ -35,8 +35,10 @@
 //! A skill that was downloaded brings its own files and, in `tests.yml` or an eval set, its own
 //! queries. Nothing of that may run or change the user's setup: the directories that Claude Code
 //! reads as configuration (`.claude`, `.claude-plugin`) are not copied, a query that starts with `/`
-//! is refused because `claude -p` takes it for a command ([`check_queries`]), and a run of more than
-//! [`ClaudeOptions::max_trials`] trials is refused, because the files decide that number.
+//! is refused because `claude -p` takes it for a command
+//! ([`check_queries`](crate::probe::check_queries)), and a run of more than
+//! [`ClaudeOptions::max_trials`](crate::probe::ClaudeOptions::max_trials) trials is refused,
+//! because the files decide that number.
 //!
 //! # A run that is stopped
 //!

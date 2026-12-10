@@ -10,7 +10,9 @@ pub(crate) fn run(skill_dirs: Vec<PathBuf>, output: PathBuf, name: Option<String
     match aigent::assemble_plugin(&dirs, &opts) {
         Ok(result) => {
             for w in &result.warnings {
-                eprintln!("warning: {}: {}", w.dir.display(), w.message);
+                // File names come from the skill: keep control characters off the terminal.
+                let path = aigent::probe::one_line(&w.dir.display().to_string());
+                eprintln!("warning: {path}: {}", w.message);
             }
             println!(
                 "Assembled {} skill(s) into {}",

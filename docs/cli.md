@@ -90,7 +90,7 @@ prints the report of the trials that had finished.
 
 | Command | Exit 0 | Exit 1 |
 |---------|--------|--------|
-| `build` | Plugin assembled successfully | Assembly error |
+| `build` | Plugin assembled with every requested skill | A skill cannot be built (missing, unreadable, a name unsafe as a folder name, a duplicate name), validation errors with `--validate`, or I/O error |
 | `check` | No errors | Errors found (warnings do not affect exit code) |
 | `doc` | Catalog generated | I/O error |
 | `format` | All files already formatted | Files were reformatted (with `--check`) or error |
@@ -130,9 +130,9 @@ Assemble skills into a Claude Code plugin.
 
 <table>
 <tr><th width="280">Flag</th><th>Description</th></tr>
-<tr><td><code>--name &lt;name&gt;</code></td><td>Override the plugin name (default: first skill name)</td></tr>
+<tr><td><code>--name &lt;name&gt;</code></td><td>Plugin name for a new manifest (default: first skill name); an existing manifest is kept as it is</td></tr>
 <tr><td><code>--output &lt;dir&gt;</code></td><td>Output directory for the assembled plugin (default: <code>./dist</code>)</td></tr>
-<tr><td><code>--validate</code></td><td>Run validation on assembled skills</td></tr>
+<tr><td><code>--validate</code></td><td>Validate the skills before they are put into the output; errors fail the build and are listed</td></tr>
 </table>
 
 ### `check` flags
@@ -331,6 +331,48 @@ dist/
     └── aigent-scorer/
         └── SKILL.md
 ```
+
+The folder of a skill is named after the `name` in its `SKILL.md`, so the build fails,
+before it writes anything, when:
+
+- a requested directory has no `SKILL.md`, or it cannot be parsed;
+- a name is not safe as a folder name: empty, with control characters, a path separator
+  or `:`, `.` or `..`, a leading or trailing dot or space, or a device name on Windows
+  (`con`, `nul`, `com1`, ...);
+- two skills have the same name, compared without case;
+- a skill would be built onto itself (`aigent build skills/foo --output .`), or lies inside
+  a folder the build would replace.
+
+A name that is safe but invalid by the specification (uppercase letters, a reserved word,
+too long) still builds, with a warning for each diagnostic; `--validate` makes it an error.
+
+The error lists every such skill with its path and the reason. With `--validate`, the skills
+are checked before they reach the output, and the error lists the diagnostics of each skill
+that fails.
+
+```
+$ aigent build skills/good skills/broken nope
+aigent build: build error: 2 of 3 skill(s) cannot be built, nothing was written:
+  skills/broken: parse error: content does not start with `---`
+  nope: no SKILL.md found
+```
+
+Building into a folder that already holds a plugin:
+
+- An existing `.claude-plugin/plugin.json` is kept as it is, with a warning (`--name` is
+  then not applied). Delete it to have a new one generated.
+- Each `skills/<name>/` that is built replaces the folder of that name as a whole, so files
+  removed from the skill do not stay in the plugin.
+- Other entries of `skills/`, for example a skill that was renamed since the last build, are
+  left in place, with a warning for each: they still ship with the plugin.
+
+What is not copied is reported as a warning on stderr: symbolic links, anything that is
+neither a file nor a directory, and hidden entries at the top of a skill. The expected ones
+there (`.git`, `.gitignore`, `.DS_Store` and a `target` directory) are left out without a
+warning. The
+output directory is skipped without a warning when it lies inside the skill, as with the
+defaults (`aigent build` in a skill directory builds `.` into `./dist`). A skill nested more
+than 10 directories deep fails the build, and the error names the path.
 
 ### `check` — Validate + semantic quality checks
 
@@ -1056,6 +1098,29 @@ files, and scripts that hooks run.
   checked, with a warning (P012): Claude Code ignores it there. A `hooks.json` in the root gives
   a warning too (H012).
 - The events of a hooks file must be under a top-level `hooks` key (H002).
+- A credential written into the manifest is an error (P008). A string is reported when
+  its key names a credential (`API_KEY`, `GITHUB_TOKEN`, `client_secret`, `password`,
+  `Authorization` and the like), when it starts like the token of a well-known provider,
+  or when it holds `key = "value"` text. A value with a reference such as `${API_KEY}` is
+  not reported, and the message gives the place, never the value:
+
+  ```json
+  "env": { "API_KEY": "not-a-real-key" }
+  ```
+
+  ```json
+  "env": { "API_KEY": "${API_KEY}" }
+  ```
+
+  The first form is reported, the second is not.
+- A field of the wrong type in the manifest is an error (P001) and ends the checks of
+  the typed fields, but not those of component paths, credentials and MCP server URLs.
+- `model` in an agent takes `sonnet`, `opus`, `haiku`, `fable`, `inherit` or a full model
+  ID such as `claude-opus-5-5`; in a command it takes the values of `/model` (also
+  `default`, `best`, `opusplan`, and a `[1m]` suffix) or `inherit`. Any other value is a
+  warning (A007, K003), not an error: it may be a model that aigent does not know yet.
+- Length limits (name, description and system prompt of an agent, description of a
+  command) count characters, not bytes.
 
 The [eval cases](#eval-case-checks) of each skill are checked with the skill, and the
 plugin's own suite is reported as `<evals>`. That suite is the plugin's `evals/` folder,

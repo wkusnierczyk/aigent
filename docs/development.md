@@ -42,6 +42,9 @@ cargo build --release               # Build (release)
 cargo test                          # Run all tests
 cargo test --test anthropics_skills -- --ignored  # Run integration tests (anthropics/skills)
 cargo clippy -- -D warnings         # Lint (warnings as errors)
+cargo clippy --all-targets --all-features -- -D warnings  # Lint tests and the `watch` feature too
+RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features  # Build the docs, broken links fail
+cargo package --locked              # Build the crate as `cargo publish` would upload it
 cargo fmt                           # Format code
 cargo fmt --check                   # Check formatting
 ```
@@ -165,10 +168,22 @@ three OSes (Linux, macOS, Windows).
 | Step | Command |
 | --- | --- |
 | Formatting | `cargo fmt --check` |
-| Linting | `cargo clippy -- -D warnings` |
+| Linting | `cargo clippy --all-targets -- -D warnings`, and again with `--all-features` |
 | Testing | `cargo test` |
-| Integration tests | `cargo test --test anthropics_skills -- --ignored` |
 | Release build | `cargo build --release` |
+
+Three more steps run on Linux only:
+
+| Step | Command |
+| --- | --- |
+| Tests with the `watch` feature | `cargo test --all-features` |
+| Docs, warnings as errors | `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features` |
+| Package | `cargo package --locked` |
+| Integration tests | `cargo test --test anthropics_skills -- --ignored` |
+
+`cargo package --locked` builds the crate from the files that `cargo publish` would upload,
+with `Cargo.lock` as committed, so a missing file or a stale lockfile shows up in a pull
+request and not at release time.
 
 Integration tests run aigent against the Apache 2.0-licensed skills of the
 [Anthropic skill collection](https://github.com/anthropics/skills)
@@ -230,6 +245,25 @@ summary only. Refresh the snapshot as described in `PIN` and close the issue.
 Scheduled workflows run only from the default branch: the workflow becomes active once the
 release that adds it reaches `main`.
 
+### Dependencies and actions
+
+- `.github/workflows/audit.yml` runs `cargo audit` weekly (Monday, 05:41 UTC) and on demand,
+  not on pull requests. It fails when a version in `Cargo.lock` has a known vulnerability;
+  the fix is usually `cargo update`, in a pull request of its own. Like the drift workflow,
+  it is active once it is on `main`.
+- `.github/dependabot.yml` asks Dependabot for weekly updates of the crates and of the
+  GitHub Actions. Dependabot opens its pull requests against `main`: retarget each one to
+  the current `dev-<version>` branch before merging.
+- Every action is pinned to a commit hash, with the version in a comment
+  (`uses: actions/checkout@<hash> # v4.4.0`); `tests/supply_chain.rs` fails on a tag. To pin
+  a new action, resolve its tag with `gh api repos/<owner>/<repo>/git/ref/tags/<tag>`
+  (for an annotated tag, follow it to the commit). `dtolnay/rust-toolchain` is pinned to a
+  commit of its `master` branch and takes `toolchain: stable` as an input.
+- `ureq` is held below 3.6 in `Cargo.toml`: later versions use `aws-lc-rs` for TLS, which
+  needs a C toolchain and CMake wherever the crate is built. Raising it needs a release
+  build of all five targets.
+- Vulnerability reports: see [`SECURITY.md`](../SECURITY.md).
+
 ### Development flow
 
 Work is organized by release:
@@ -278,7 +312,15 @@ Once the `v*` tag is pushed, the release workflow runs:
 
 | Step | Action |
 | --- | --- |
-| Test | Full test suite on Ubuntu |
+| Test | Compare the tag with the version in `Cargo.toml`, then the full test suite and `cargo package --locked` on Ubuntu |
 | Build | Cross-compile the five targets above |
-| Release | Create GitHub Release with changelog and binary assets |
+| Release | Create GitHub Release with changelog, binary assets and `checksums.txt` |
 | Publish | Publish to [crates.io](https://crates.io/crates/aigent) |
+| Homebrew | Update the formula in the tap |
+
+Each step waits for the one before it (Homebrew, like Publish, waits for Release). Publishing
+to crates.io cannot be undone, so it runs only after every platform build and the GitHub
+release succeeded; a tag that does not match `Cargo.toml` stops the workflow in its first job.
+
+`install.sh` installs only an archive whose SHA-256 matches `checksums.txt` of the release.
+It stops when the file or the entry is missing.

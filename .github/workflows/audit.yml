@@ -1,0 +1,46 @@
+name: Dependency audit
+
+# Weekly check of Cargo.lock against the RustSec advisory database. It does not run on pull
+# requests: a new advisory says nothing about the change under review, and would block it.
+# The run fails when a locked version has a known vulnerability; notices about unmaintained
+# crates are printed but do not fail it.
+#
+# Scheduled workflows run only from the default branch, so this one becomes active once the
+# release that adds it reaches main.
+
+on:
+  schedule:
+    - cron: "41 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dependency-audit
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  audit:
+    name: cargo audit
+    if: github.repository == 'wkusnierczyk/aigent'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --locked
+
+      - name: Audit Cargo.lock
+        run: cargo audit
