@@ -16,8 +16,14 @@ static KEBAB_CASE_RE: LazyLock<Regex> =
 /// Required frontmatter fields for agent files.
 const REQUIRED_FIELDS: &[&str] = &["name", "description", "model", "color"];
 
-/// Valid model values for agents.
-const VALID_MODELS: &[&str] = &["inherit", "sonnet", "opus", "haiku"];
+/// Model aliases that Claude Code accepts for agents, besides a full model ID.
+const VALID_MODELS: &[&str] = &["inherit", "sonnet", "opus", "haiku", "fable"];
+
+/// Whether `model` is a value that Claude Code documents for the `model` field of
+/// an agent: an alias, `inherit`, or a full model ID such as `claude-opus-5-5`.
+fn is_known_model(model: &str) -> bool {
+    VALID_MODELS.contains(&model) || super::is_model_id(model)
+}
 
 /// Valid color values for agents.
 const VALID_COLORS: &[&str] = &["blue", "cyan", "green", "yellow", "magenta", "red"];
@@ -113,7 +119,7 @@ pub fn validate_agent(path: &Path) -> Vec<Diagnostic> {
             }
 
             // A005: Name length 3–50 chars
-            let len = name.len();
+            let len = name.chars().count();
             if !(3..=50).contains(&len) {
                 diags.push(
                     Diagnostic::new(
@@ -130,7 +136,7 @@ pub fn validate_agent(path: &Path) -> Vec<Diagnostic> {
     // A006: Description length 10–5000 chars
     if let Some(desc_val) = metadata.get("description") {
         if let Some(desc) = desc_val.as_str() {
-            let len = desc.len();
+            let len = desc.chars().count();
             if !(10..=5000).contains(&len) {
                 diags.push(
                     Diagnostic::new(
@@ -144,18 +150,22 @@ pub fn validate_agent(path: &Path) -> Vec<Diagnostic> {
         }
     }
 
-    // A007: Model must be one of valid values
+    // A007: Model should be a value that Claude Code documents. A warning, not an
+    // error: the list of models grows, and other providers have IDs of their own.
     if let Some(model_val) = metadata.get("model") {
         if let Some(model) = model_val.as_str() {
-            if !VALID_MODELS.contains(&model) {
+            if !is_known_model(model) {
                 diags.push(
                     Diagnostic::new(
-                        Severity::Error,
+                        Severity::Warning,
                         A007,
-                        format!("`model` is not valid: \"{model}\""),
+                        format!("`model` is not a known value: \"{model}\""),
                     )
                     .with_field("model")
-                    .with_suggestion(format!("Valid models: {}", VALID_MODELS.join(", "))),
+                    .with_suggestion(format!(
+                        "Known models: {}, or a full model ID such as claude-opus-5-5",
+                        VALID_MODELS.join(", ")
+                    )),
                 );
             }
         }
@@ -180,7 +190,8 @@ pub fn validate_agent(path: &Path) -> Vec<Diagnostic> {
 
     // A009/A010: System prompt (body) checks
     let body_trimmed = body.trim();
-    if body_trimmed.is_empty() || body_trimmed.len() < 20 {
+    let body_len = body_trimmed.chars().count();
+    if body_len < 20 {
         diags.push(
             Diagnostic::new(
                 Severity::Error,
@@ -190,21 +201,18 @@ pub fn validate_agent(path: &Path) -> Vec<Diagnostic> {
                     if body_trimmed.is_empty() {
                         "missing".to_string()
                     } else {
-                        format!("too short ({} chars)", body_trimmed.len())
+                        format!("too short ({body_len} chars)")
                     }
                 ),
             )
             .with_suggestion("Add a detailed system prompt describing the agent's behavior"),
         );
-    } else if body_trimmed.len() > 10_000 {
+    } else if body_len > 10_000 {
         diags.push(
             Diagnostic::new(
                 Severity::Warning,
                 A010,
-                format!(
-                    "system prompt is {} chars (recommended max 10,000)",
-                    body_trimmed.len()
-                ),
+                format!("system prompt is {body_len} chars (recommended max 10,000)"),
             )
             .with_suggestion("Consider splitting into shorter sections or using reference files"),
         );
@@ -308,12 +316,56 @@ mod tests {
     }
 
     #[test]
-    fn invalid_model_a007() {
+    fn unknown_model_is_a_warning_a007() {
         let (_dir, path) = write_agent(
             "---\nname: test-agent\ndescription: A test agent for validation\nmodel: gpt-4\ncolor: blue\n---\nThis is a system prompt for the agent that is long enough.",
         );
         let diags = validate_agent(&path);
-        assert!(diags.iter().any(|d| d.code == A007));
+        let a007: Vec<_> = diags.iter().filter(|d| d.code == A007).collect();
+        assert_eq!(a007.len(), 1, "{diags:?}");
+        assert!(a007[0].is_warning(), "{a007:?}");
+        assert!(!diags.iter().any(Diagnostic::is_error), "{diags:?}");
+    }
+
+    #[test]
+    fn documented_models_no_a007() {
+        for model in [
+            "sonnet",
+            "opus",
+            "haiku",
+            "fable",
+            "inherit",
+            "claude-opus-5-5",
+        ] {
+            let (_dir, path) = write_agent(&format!(
+                "---\nname: test-agent\ndescription: A test agent for validation\nmodel: {model}\ncolor: blue\n---\nThis is a system prompt for the agent that is long enough."
+            ));
+            let diags = validate_agent(&path);
+            assert!(!diags.iter().any(|d| d.code == A007), "{model}: {diags:?}");
+        }
+    }
+
+    #[test]
+    fn lengths_count_characters_not_bytes() {
+        // 2,940 Cyrillic letters are 5,880 bytes; 30 are 60 bytes.
+        let description = "\u{43e}".repeat(2940);
+        let name = "\u{43e}".repeat(30);
+        let body = "\u{43e}".repeat(6000);
+        let (_dir, path) = write_agent(&format!(
+            "---\nname: {name}\ndescription: {description}\nmodel: sonnet\ncolor: blue\n---\n{body}\n"
+        ));
+        let diags = validate_agent(&path);
+        for code in [A005, A006, A010] {
+            assert!(!diags.iter().any(|d| d.code == code), "{code}: {diags:?}");
+        }
+        // 12 letters are 24 bytes: still too short for a system prompt.
+        let (_dir, path) = write_agent(&format!(
+            "---\nname: test-agent\ndescription: A test agent for validation\nmodel: sonnet\ncolor: blue\n---\n{}\n",
+            "\u{43e}".repeat(12)
+        ));
+        let diags = validate_agent(&path);
+        let a009 = diags.iter().find(|d| d.code == A009).expect("A009");
+        assert!(a009.message.contains("12 chars"), "{a009:?}");
     }
 
     #[test]

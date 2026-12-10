@@ -214,7 +214,7 @@ mod tests {
     fn the_files_are_the_main_one_and_the_drop_ins() {
         let dir = tempfile::tempdir().unwrap();
         let main = dir.path().join("managed-settings.json");
-        assert_eq!(files_in(dir.path()).unwrap(), [main.clone()]);
+        assert_eq!(files_in(dir.path()).unwrap(), [main.as_path()]);
         let drop_ins = dir.path().join("managed-settings.d");
         std::fs::create_dir(&drop_ins).unwrap();
         for name in ["10-a.json", "notes.txt"] {
