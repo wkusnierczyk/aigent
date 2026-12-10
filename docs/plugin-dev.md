@@ -232,7 +232,7 @@ the same platform as plugin-dev:
 | `aigent-validator` skill | `skills/aigent-validator/SKILL.md` | Teaches Claude to validate via `aigent validate` |
 | `aigent-scorer` skill | `skills/aigent-scorer/SKILL.md` | Teaches Claude to score via `aigent score` |
 | `aigent-builder` skill | `skills/aigent-builder/SKILL.md` | Teaches Claude to create via `aigent new` |
-| PostToolUse hook | `hooks/hooks.json` | Auto-validates SKILL.md on every Write/Edit, and the eval cases (`validate --evals`) when the edited file is under a skill's `evals/` folder |
+| PostToolUse hook | `hooks/hooks.json` | Auto-validates SKILL.md on every Write/Edit and shows errors to Claude, and the eval cases (`validate --evals`) when the edited file is under a skill's `evals/` folder |
 
 When both plugins are installed, Claude Code has plugin-dev's guidance skills
 *and* aigent's CLI-backed skills. The hook gives aigent continuous automated
@@ -244,6 +244,13 @@ The hook finds the skill by walking up from the edited file to the folder that h
 A plugin's top-level `evals/` folder has no `SKILL.md` above it, so the hook does nothing there:
 run `aigent validate-plugin` for the plugin's own suite. The hook also does nothing when `jq` or
 `aigent` is not installed.
+
+When `aigent validate` exits 1 (validation errors), the hook prints its output to stderr and
+exits 2. For `PostToolUse`, exit code 2 shows stderr to Claude (the tool already ran), so Claude
+learns of the error and can fix the file; output of a hook that exits 0 never reaches Claude
+([hooks reference](https://code.claude.com/docs/en/hooks.md)). A clean result, warnings only,
+any other exit status of `aigent` (a crash, a usage error), a missing `jq` or `aigent`, bad
+input and unrelated files exit 0 and print nothing.
 
 Each aigent skill includes a "Without aigent CLI" fallback that teaches Claude
 the rules directly, so the skills remain useful even if the `aigent` binary
