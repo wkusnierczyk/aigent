@@ -382,6 +382,23 @@ mod tests {
             .contains("below minimum"));
     }
 
+    /// A downloaded skill may hold anything under the name `tests.yml`.
+    #[cfg(unix)]
+    #[test]
+    fn tests_yml_that_is_a_device_is_refused() {
+        let parent = tempdir().unwrap();
+        let dir = parent.path().join("endless");
+        fs::create_dir(&dir).unwrap();
+        fs::write(
+            dir.join("SKILL.md"),
+            "---\nname: endless\ndescription: Does things\n---\nBody.\n",
+        )
+        .unwrap();
+        std::os::unix::fs::symlink("/dev/zero", dir.join("tests.yml")).unwrap();
+        let err = run_test_suite(&dir).unwrap_err();
+        assert!(err.to_string().contains("not a regular file"), "{err}");
+    }
+
     #[test]
     fn missing_tests_yml_returns_error() {
         let parent = tempdir().unwrap();

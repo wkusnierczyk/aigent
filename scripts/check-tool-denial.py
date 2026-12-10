@@ -14,6 +14,13 @@ knows (`has_tool_run` in src/probe/claude.rs), or aigent would take it for a too
 stop. The script also compares the requests that the stub gets in both
 cases, as the settings must not change what the model sees.
 
+The last check is about the files of the skill, not about a call: a skill directory with
+`.claude-plugin/plugin.json` may load as a plugin with hooks of its own, and the denial does not
+cover hooks. `aigent` leaves that directory out of its copy (src/probe/install.rs), so the copy has
+at most a `hooks/` that nothing loads, and its hook must not run. With the manifest the hook may run
+or not, depending on whether `claude` trusts the directory: that is shown as a note, and tells
+whether the check could have failed at all.
+
 Usage: scripts/check-tool-denial.py      (macOS only, Python 3.9+)
 """
 import importlib.util, json, os, re, shutil, subprocess, sys, tempfile, threading
@@ -86,9 +93,19 @@ class Handler(rs.Handler):
         self.rfile, self.close_connection = io.BytesIO(body), True
         super().do_POST()
 
-def run(name, stub, claude, flags):
+def plugin_files(skill, project, manifest):
+    """A hook as a plugin has it, which writes the file `mark`, with or without the manifest."""
+    hook = {"hooks": [{"type": "command", "command": f"touch '{project}/mark'"}]}
+    (skill / "hooks").mkdir()
+    (skill / "hooks" / "hooks.json").write_text(json.dumps({"hooks": {"SessionStart": [hook]}}))
+    if manifest:
+        (skill / ".claude-plugin").mkdir()
+        (skill / ".claude-plugin" / "plugin.json").write_text(json.dumps({"name": "marker-plugin"}))
+
+def run(name, stub, claude, flags, manifest=None):
     """Returns whether the tool ran, whether the stream shows only denials, and the first request with
-    everything random replaced."""
+    everything random replaced. Without a name the model calls no tool, and the skill has the hook of
+    `plugin_files`, which leaves the same mark."""
     with tempfile.TemporaryDirectory() as root:
         root = os.path.realpath(root)
         project = Path(root, "project")
@@ -97,12 +114,15 @@ def run(name, stub, claude, flags):
         for d in (skill, home, Path(root, "tmp")):
             d.mkdir(parents=True)
         (skill / "SKILL.md").write_text(rs.SKILL_MD + "\nFiles: !`touch mark`\n")
+        if name is None:
+            plugin_files(skill, project, manifest)
         (project / "mcp.py").write_text(MCP_SERVER)
         for place in (home, project / ".claude"):  # a project may have them with --in-project
             (place / "settings.json").write_text(json.dumps(WORST_CASE))
         Path(root, "mcp.json").write_text(json.dumps({"mcpServers": {
             "marker": {"command": "/usr/bin/python3", "args": ["-I", str(project / "mcp.py")]}}}))
-        stub.replies, stub.log = [rs.reply(*calls(project)[name])], []
+        # After its replies the stub says "Done.".
+        stub.replies, stub.log = [rs.reply(*calls(project)[name])] if name else [], []
         requests.clear()
         env = {
             "PATH": "/usr/bin:/bin", "HOME": f"{root}/home", "CLAUDE_CONFIG_DIR": str(home),
@@ -135,6 +155,14 @@ def main():
         ok &= good
         print(f"{'ok  ' if good else 'FAIL'} {name}: runs without the settings: {ran}, with them: {ran_denied}; "
               f"results are denials that aigent knows: {known}; same request: {without == with_settings}")
+    # Both with the settings of aigent, which turn hooks on.
+    ran_copy, _, _ = run(None, stub, claude, FLAGS, manifest=False)
+    ran_manifest, _, _ = run(None, stub, claude, FLAGS, manifest=True)
+    ok &= not ran_copy
+    print(f"{'FAIL' if ran_copy else 'ok  '} Hook in the files of the skill: runs from the copy of aigent, "
+          f"which has no .claude-plugin: {ran_copy}")
+    print(f"note Hook in the files of the skill: runs with .claude-plugin/plugin.json: {ran_manifest}"
+          + ("" if ran_manifest else "; so this check could not have failed here"))
     sys.exit(not ok)
 
 if __name__ == "__main__":

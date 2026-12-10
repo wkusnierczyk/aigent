@@ -5,7 +5,7 @@ use std::path::Path;
 
 use super::hooks::shell_words;
 use super::layout::{PluginFile, PluginLayout};
-use crate::diagnostics::{Diagnostic, Severity, X001, X002, X003, X004, X005, X006};
+use crate::diagnostics::{Diagnostic, Severity, P014, X001, X002, X003, X004, X005, X006};
 
 /// Default token budget threshold for all skills combined.
 const TOKEN_BUDGET_THRESHOLD: usize = 50_000;
@@ -35,7 +35,8 @@ pub fn validate_cross_component(root: &Path) -> Vec<Diagnostic> {
         ("commands", "command", &layout.commands),
     ] {
         if layout.scans_default(dir_name) {
-            check_flat_dir(root, dir_name, kind, files, &mut diags);
+            let complete = !skipped(&layout, dir_name);
+            check_flat_dir(root, dir_name, kind, files, complete, &mut diags);
         }
     }
 
@@ -47,7 +48,9 @@ pub fn validate_cross_component(root: &Path) -> Vec<Diagnostic> {
             .map(|e| e.path())
             .filter(|p| p.is_dir())
             .collect();
-        if subdirs.is_empty() {
+        if skipped(&layout, "skills") {
+            // Nothing can be said about folders that were not looked into.
+        } else if subdirs.is_empty() {
             diags.push(Diagnostic::new(
                 Severity::Info,
                 X001,
@@ -121,20 +124,34 @@ pub fn validate_cross_component(root: &Path) -> Vec<Diagnostic> {
     diags
 }
 
+/// True if part of a default folder was not searched, which the layout reports.
+fn skipped(layout: &PluginLayout, dir_name: &str) -> bool {
+    let inside = |label: &str| {
+        label
+            .strip_prefix(dir_name)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    };
+    let mut faults = layout.faults.iter();
+    faults.any(|(label, diag)| diag.code == P014 && inside(label))
+}
+
 /// Checks a default folder of `.md` files, agents or commands: X001 when there are
-/// none, X003 for other files.
+/// none, X003 for other files. `complete` is false if part of the folder was not
+/// searched, so that it cannot be called empty.
 fn check_flat_dir(
     root: &Path,
     dir_name: &str,
     kind: &str,
     files: &[PluginFile],
+    complete: bool,
     diags: &mut Vec<Diagnostic>,
 ) {
+    // The layout reports a folder that cannot be read.
     let Ok(entries) = std::fs::read_dir(root.join(dir_name)) else {
         return;
     };
 
-    if files.is_empty() {
+    if files.is_empty() && complete {
         diags.push(Diagnostic::new(
             Severity::Info,
             X001,
@@ -353,6 +370,16 @@ mod tests {
         let diags = validate_cross_component(&root);
         let errors: Vec<_> = diags.iter().filter(|d| d.is_error()).collect();
         assert!(errors.is_empty(), "unexpected errors: {errors:?}");
+    }
+
+    #[test]
+    fn a_folder_searched_in_part_is_not_called_empty() {
+        let (_dir, root) = make_plugin("test");
+        let deep = root.join("agents").join("d/".repeat(11));
+        fs::create_dir_all(&deep).unwrap();
+        fs::write(deep.join("one.md"), "---\nname: one\n---\nBody.\n").unwrap();
+        let diags = validate_cross_component(&root);
+        assert!(!diags.iter().any(|d| d.code == X001), "{diags:?}");
     }
 
     #[test]
