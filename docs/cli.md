@@ -357,6 +357,14 @@ $ aigent doc skills --recursive
 
 ---
 
+## aigent-tester
+> Tests whether a skill's description matches the queries it should serve, with
+> the tests.yml fixtures next to the skill, and exchanges those queries with
+> skill-creator trigger eval sets. ...
+**Location**: `skills/aigent-tester/SKILL.md`
+
+---
+
 ## aigent-validator
 > Validates AI agent skill definitions (SKILL.md files) against the
 > Anthropic agent skill specification. ...

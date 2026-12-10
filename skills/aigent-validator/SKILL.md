@@ -45,6 +45,10 @@ eval run does. When the plugin's hook is active, it runs this command after
 you edit a file under a skill's `evals/` folder. `aigent check` and
 `aigent validate-plugin` check the cases too.
 
+Validation reads files only. To measure whether Claude really triggers a skill, `aigent test
+--engine claude` asks the model and costs money or plan usage: use the aigent-tester skill,
+which asks the user first.
+
 ## Without aigent CLI
 
 If `aigent` is not available, validate manually by reading the SKILL.md

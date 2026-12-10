@@ -561,3 +561,42 @@ fn hook_reports_eval_diagnostics_of_the_real_binary() {
     let (_, text) = env.run(&hook_input("Edit", &dir.join("SKILL.md")));
     assert!(!text.contains("grader"), "{text}");
 }
+
+// ── Tester skill ─────────────────────────────────────────────────
+
+#[test]
+fn tester_skill_name_matches_directory() {
+    let props = aigent::read_properties(Path::new("skills/aigent-tester")).unwrap();
+    assert_eq!(props.name, "aigent-tester");
+}
+
+/// A Bash rule's `*` matches any text, so a rule for `aigent test` would also approve
+/// `--engine claude` and `--llm`, which cost money or plan usage.
+#[test]
+fn tester_skill_does_not_pre_approve_aigent_test() {
+    let content = fs::read_to_string("skills/aigent-tester/SKILL.md").unwrap();
+    let props = aigent::read_properties(Path::new("skills/aigent-tester")).unwrap();
+    assert!(
+        props
+            .allowed_tools
+            .as_deref()
+            .unwrap_or_default()
+            .split([' ', ','])
+            .all(|rule| !rule.contains("aigent test") && !rule.contains("aigent probe")),
+        "allowed-tools must not cover aigent test: {:?}",
+        props.allowed_tools
+    );
+    assert!(
+        content.contains("Ask the user first")
+            && content.contains("--engine claude")
+            && content.contains("--llm")
+            && content.contains("queries × runs"),
+        "the skill must tell Claude to ask before a costly run, with the call count"
+    );
+}
+
+#[test]
+fn validator_skill_points_to_tester_for_engine_claude() {
+    let content = fs::read_to_string("skills/aigent-validator/SKILL.md").unwrap();
+    assert!(content.contains("--engine claude") && content.contains("aigent-tester"));
+}
