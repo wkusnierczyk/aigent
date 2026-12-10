@@ -6,9 +6,7 @@
 //! an error, never a best guess.
 
 use std::ops::Range;
-use std::sync::LazyLock;
 
-use regex::Regex;
 use serde_yaml_ng::Value;
 
 use crate::errors::{AigentError, Result};
@@ -17,11 +15,20 @@ use crate::parser::parse_frontmatter;
 /// Line width for a description written as a folded block (`>-`).
 const FOLD_WIDTH: usize = 78;
 
-/// The `description` key at the start of a line, up to and including the colon.
-static DESCRIPTION_KEY_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"^(?:description|"description"|'description')[ \t]*:(?:[ \t\r\n]|$)"#)
-        .expect("description key regex must compile")
-});
+/// Whether `line` starts with the top-level key `key`, plain or quoted, and its colon.
+fn starts_with_key(line: &str, key: &str) -> bool {
+    let after_key = ['"', '\'']
+        .iter()
+        .find_map(|quote| {
+            line.strip_prefix(*quote)?
+                .strip_prefix(key)?
+                .strip_prefix(*quote)
+        })
+        .or_else(|| line.strip_prefix(key));
+    after_key
+        .and_then(|rest| rest.trim_start_matches([' ', '\t']).strip_prefix(':'))
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', '\t', '\r', '\n']))
+}
 
 /// Where a field's value sits in the text.
 struct ValueSpan {
@@ -46,7 +53,22 @@ struct ValueSpan {
 /// in a form that cannot be edited safely (an anchor, a tag, a flow mapping), or
 /// if parsing the result shows any change other than the new description.
 pub fn replace_description(content: &str, description: &str) -> Result<String> {
-    let span = description_span(content)?;
+    replace_field(content, "description", description)
+}
+
+/// Replace the string value of a top-level field in `SKILL.md` text.
+///
+/// The general form of [`replace_description`]: every byte outside the value
+/// stays as it is, and the result is checked by parsing it again.
+///
+/// # Errors
+///
+/// As [`replace_description`]: an error if the frontmatter cannot be parsed, if
+/// the field is missing or written in a form that cannot be edited safely, or if
+/// the result would differ in anything but that field.
+pub fn replace_field(content: &str, key: &str, value: &str) -> Result<String> {
+    let description = value;
+    let span = value_span(content, key)?;
     let eol = line_ending(content);
 
     let mut candidates: Vec<(String, String)> = Vec::new();
@@ -66,11 +88,14 @@ pub fn replace_description(content: &str, description: &str) -> Result<String> {
             &content[span.token.end..span.block.start],
             &content[span.block.end..]
         );
-        if only_field_changed(content, &updated, "description", description)? {
+        if only_field_changed(content, &updated, key, description)? {
             return Ok(updated);
         }
     }
-    Err(cannot_edit("the result would change more than that field"))
+    Err(cannot_edit(
+        key,
+        "the result would change more than that field",
+    ))
 }
 
 /// Add a field with a plain string value at the end of the frontmatter.
@@ -96,9 +121,9 @@ pub fn append_field(content: &str, key: &str, value: &str) -> Result<String> {
     }
 }
 
-fn cannot_edit(why: &str) -> AigentError {
+fn cannot_edit(key: &str, why: &str) -> AigentError {
     AigentError::Parse {
-        message: format!("cannot edit the `description` field safely: {why}"),
+        message: format!("cannot edit the `{key}` field safely: {why}"),
     }
 }
 
@@ -110,8 +135,8 @@ fn line_ending(content: &str) -> &'static str {
     }
 }
 
-/// Byte range of the YAML between the `---` lines.
-fn frontmatter_range(content: &str) -> Result<Range<usize>> {
+/// Byte range of the YAML between the `---` lines, found as the parser finds it.
+pub(crate) fn frontmatter_range(content: &str) -> Result<Range<usize>> {
     let mut start = None;
     let mut pos = 0;
     for line in content.split_inclusive('\n') {
@@ -136,13 +161,14 @@ fn only_field_changed(old: &str, new: &str, key: &str, value: &str) -> Result<bo
     Ok(matches!(parse_frontmatter(new), Ok((map, b)) if map == expected && b == body))
 }
 
-/// Locate the value of the top-level `description` field.
-fn description_span(content: &str) -> Result<ValueSpan> {
+/// Locate the value of the top-level field `key`.
+fn value_span(content: &str, key: &str) -> Result<ValueSpan> {
+    let cannot_edit = |why: &str| cannot_edit(key, why);
     let front = frontmatter_range(content)?;
     let mut value_from = None;
     let mut pos = front.start;
     for line in content[front.clone()].split_inclusive('\n') {
-        if DESCRIPTION_KEY_RE.is_match(line) {
+        if starts_with_key(line, key) {
             if value_from.is_some() {
                 return Err(cannot_edit("more than one line starts with that key"));
             }
@@ -152,7 +178,7 @@ fn description_span(content: &str) -> Result<ValueSpan> {
     }
     let from = value_from.ok_or_else(|| cannot_edit("no line starts with that key"))?;
     let text = &content[..front.end];
-    let start = skip_to_value(text, from)?;
+    let start = skip_to_value(text, from).ok_or_else(|| cannot_edit("it has no value"))?;
 
     let one_token = |end: usize| ValueSpan {
         token: start..end,
@@ -172,7 +198,7 @@ fn description_span(content: &str) -> Result<ValueSpan> {
 }
 
 /// Skip spaces, line breaks and comments between the colon and the value.
-fn skip_to_value(text: &str, from: usize) -> Result<usize> {
+fn skip_to_value(text: &str, from: usize) -> Option<usize> {
     let bytes = text.as_bytes();
     let mut i = from;
     while i < bytes.len() {
@@ -180,10 +206,10 @@ fn skip_to_value(text: &str, from: usize) -> Result<usize> {
             b' ' | b'\t' | b'\r' | b'\n' => i += 1,
             _ if bytes[i - 1] == b'\n' => break, // Column 0: the next field.
             b'#' => i = line_end(text, i),
-            _ => return Ok(i),
+            _ => return Some(i),
         }
     }
-    Err(cannot_edit("it has no value"))
+    None
 }
 
 /// End of the line that holds `from`, without its line ending.
