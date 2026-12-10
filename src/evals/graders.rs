@@ -138,6 +138,11 @@ impl<'a> Checker<'a> {
                     if file.cut_short {
                         self.cut_short(&label, "graders");
                     }
+                    // A name in the header replaces the one from the file.
+                    let name = fields
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .map_or(name, String::from);
                     graders.push(Grader {
                         label,
                         name: Some(name),
@@ -315,8 +320,13 @@ impl<'a> Checker<'a> {
             }
         }
 
-        let judged = [grader.text("criteria"), grader.text("pattern")];
-        if judged.iter().flatten().any(|t| t.contains(BLANK_GRADER)) {
+        // The other types do not read the text below the header.
+        let filled_in = match kind {
+            "llm" | "baseline" => grader.text("criteria"),
+            "regex" => grader.text("pattern"),
+            _ => None,
+        };
+        if filled_in.is_some_and(|text| text.contains(BLANK_GRADER)) {
             self.blank_template(label, "graders", "the grader");
         }
     }

@@ -290,7 +290,7 @@ pub const X005: &str = "X005";
 /// Duplicate component names across types.
 pub const X006: &str = "X006";
 
-// ── Eval case codes (T001–T021) ─────────────────────────────────────────
+// ── Eval case codes (T001–T022) ─────────────────────────────────────────
 //
 // Error: the case does not load, never runs or can only score 0. Warning: it
 // loads, but something in it is ignored or changed. Info: no effect on the CLI.
@@ -338,6 +338,8 @@ pub const T019: &str = "T019";
 pub const T020: &str = "T020";
 /// Symlink, which is not followed and so not checked.
 pub const T021: &str = "T021";
+/// Suite shows no sign of being written for `claude plugin eval`, so it is not checked.
+pub const T022: &str = "T022";
 
 /// Validation target profile for controlling which fields are considered known.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -465,7 +467,7 @@ mod tests {
             H002, H003, H004, H005, H006, H007, H008, H009, H010, H011, A001, A002, A003, A004,
             A005, A006, A007, A008, A009, A010, K001, K002, K003, K004, K005, K006, K007, X001,
             X002, X003, X004, X005, X006, T001, T002, T003, T004, T005, T006, T007, T008, T009,
-            T010, T011, T012, T013, T014, T015, T016, T017, T018, T019, T020, T021,
+            T010, T011, T012, T013, T014, T015, T016, T017, T018, T019, T020, T021, T022,
         ];
         let mut seen = std::collections::HashSet::new();
         for code in &codes {

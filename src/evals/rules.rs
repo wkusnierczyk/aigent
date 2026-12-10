@@ -11,7 +11,7 @@ use crate::diagnostics::{
     Diagnostic, Severity, T001, T002, T003, T004, T005, T006, T010, T011, T013, T014, T016, T018,
     T020,
 };
-use crate::fs_util::is_symlink;
+use crate::fs_util::{is_regular_file, is_symlink};
 
 /// What a value must be.
 #[derive(Debug, Clone, Copy)]
@@ -102,6 +102,22 @@ const BLANK_PROMPT: &str = "TODO: describe what the agent should do";
 /// True for a setting that `case.yaml` has under `execution:`.
 pub(super) fn is_run_setting(key: &str) -> bool {
     SETTINGS.iter().any(|s| s.run && s.key == key)
+}
+
+/// True if `prompt.md` has a settings block, even one that is faulty or misplaced.
+pub(super) fn has_settings_block(prompt: &CaseFile) -> bool {
+    match &prompt.header {
+        CaseHeader::Fields(_) => true,
+        // Without content the file itself could not be read.
+        CaseHeader::Invalid(_) => !prompt.content.is_empty(),
+        CaseHeader::Missing => has_late_settings(prompt),
+        CaseHeader::Symlink => false,
+    }
+}
+
+fn has_late_settings(prompt: &CaseFile) -> bool {
+    let keys: Vec<&str> = SETTINGS.iter().map(|s| s.key).collect();
+    has_late_block(&prompt.content, &keys, EVAL_ONLY_KEYS)
 }
 
 /// Runs every rule on one case.
@@ -260,11 +276,10 @@ impl<'a> Checker<'a> {
                 return;
             }
             CaseHeader::Missing => {
-                let keys: Vec<&str> = SETTINGS.iter().map(|s| s.key).collect();
                 let set_in_config = self.config_unknown()
                     || execution
                         .is_some_and(|e| SETTINGS.iter().any(|s| s.run && e.contains_key(s.key)));
-                if has_late_block(&prompt.content, &keys, EVAL_ONLY_KEYS) {
+                if has_late_settings(prompt) {
                     self.warn(
                         T014,
                         "prompt.md",
@@ -667,25 +682,9 @@ impl<'a> Checker<'a> {
             self.must_exist("case.yaml", "history_file", path);
         }
         for path in add_dirs {
-            self.must_exist("case.yaml", "add_dirs", path);
+            self.add_dir(path);
         }
-        let plugins = case.setting("plugins").and_then(Value::as_sequence);
-        for path in plugins.into_iter().flatten().filter_map(Value::as_str) {
-            // A plugin is normally outside the case folder.
-            if matches!(case.dir.join(path).try_exists(), Ok(false)) {
-                let file = if case.prompt_setting("plugins").is_some() {
-                    "prompt.md"
-                } else {
-                    "case.yaml"
-                };
-                self.error(
-                    T018,
-                    file,
-                    "plugins",
-                    format!("the `plugins` entry `{path}` does not exist"),
-                );
-            }
-        }
+        self.plugins();
 
         let names_inputs = |prompt: &str| {
             prompt
@@ -700,6 +699,74 @@ impl<'a> Checker<'a> {
                 "prompt",
                 "by skill-creator's convention the prompt of a case with input files ends with \
                  an `Input files:` line",
+            );
+        }
+    }
+
+    /// T018: a folder that Claude may read during a run.
+    fn add_dir(&mut self, path: &str) {
+        let parts = inner_parts(path);
+        let first = parts.as_ref().map(|parts| parts.first().copied());
+        let is_case = first == Some(None);
+        let is_graders =
+            first == Some(Some("graders".as_ref())) && parts.is_some_and(|parts| parts.len() == 1);
+        let is_mocks = first == Some(Some("mocks".as_ref()));
+        if is_case || is_graders || is_mocks {
+            let what = if is_case {
+                "is the case folder itself"
+            } else {
+                "is kept from Claude"
+            };
+            self.error(
+                T018,
+                "case.yaml",
+                "add_dirs",
+                format!("`{path}` in `context.add_dirs` {what}; only fixture folders are allowed"),
+            );
+        } else if matches!(resolve(&self.case.dir, path), Place::Found)
+            && !self.case.dir.join(path).is_dir()
+        {
+            self.error(
+                T018,
+                "case.yaml",
+                "add_dirs",
+                format!("`{path}` in `context.add_dirs` is not a folder"),
+            );
+        } else {
+            self.must_exist("case.yaml", "add_dirs", path);
+        }
+    }
+
+    /// T018: the plugins under test. They are normally outside the case folder, but
+    /// the CLI loads only those inside the plugin that the case belongs to. Nothing
+    /// outside it is looked up here, as a case could otherwise be used to find out
+    /// what exists on the machine.
+    fn plugins(&mut self) {
+        let case = self.case;
+        let file = if case.prompt_setting("plugins").is_some() {
+            "prompt.md"
+        } else {
+            "case.yaml"
+        };
+        let entries = case.setting("plugins").and_then(Value::as_sequence);
+        for path in entries.into_iter().flatten().filter_map(Value::as_str) {
+            let fault = if path.starts_with("//") || path.starts_with("\\\\") {
+                "is a network path, which the CLI refuses"
+            } else if path.contains(':') || Path::new(path).has_root() {
+                // Absolute, so possibly the plugin by its full path.
+                continue;
+            } else {
+                match resolve_plugin(case, path) {
+                    Place::Missing => "does not exist",
+                    Place::Outside => "is outside the plugin that the case belongs to",
+                    Place::Found | Place::Unknown => continue,
+                }
+            };
+            self.error(
+                T018,
+                file,
+                "plugins",
+                format!("the `plugins` entry `{path}` {fault}"),
             );
         }
     }
@@ -835,6 +902,30 @@ fn resolve(dir: &Path, path: &str) -> Place {
         }
     }
     Place::Found
+}
+
+/// Resolves a `plugins` entry, without looking outside the plugin that the case is in.
+fn resolve_plugin(case: &EvalCase, path: &str) -> Place {
+    let Ok(dir) = case.dir.canonicalize() else {
+        return Place::Unknown;
+    };
+    let is_plugin = |dir: &&Path| {
+        is_regular_file(&dir.join(".claude-plugin").join("plugin.json"))
+            || is_regular_file(&dir.join("plugin.json"))
+    };
+    let plugin = dir.ancestors().skip(1).find(is_plugin);
+    // Without a manifest, the folder that holds evals/.
+    let above = case.label.split('/').count();
+    let Some(root) = plugin.or_else(|| dir.ancestors().nth(above)) else {
+        return Place::Unknown;
+    };
+    let Ok(inside) = dir.strip_prefix(root) else {
+        return Place::Unknown;
+    };
+    match resolve(root, &inside.join(path).to_string_lossy()) {
+        Place::Outside if plugin.is_none() => Place::Unknown,
+        place => place,
+    }
 }
 
 /// True if a folder in `add_dirs` makes the input files readable.

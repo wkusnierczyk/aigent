@@ -51,7 +51,8 @@ Full Rust API documentation with examples is published at
 | `run_test_suite(&Path) -> Result<TestSuiteResult>` | `test_runner` | Run fixture-based test suite |
 | `generate_fixture(&Path) -> Result<String>` | `test_runner` | Generate template `tests.yml` from skill metadata |
 | `validate_structure(&Path) -> Vec<Diagnostic>` | `structure` | Validate directory structure |
-| `validate_cases(&Path) -> Vec<Diagnostic>` | `evals` | Validate every eval case under a skill's or plugin's `evals/` (T001 to T021) |
+| `validate_cases(&Path) -> Vec<Diagnostic>` | `evals` | Validate every eval case under a skill's or plugin's `evals/` (T001 to T022) |
+| `check_cases(&Path) -> Vec<Diagnostic>` | `evals` | The same, but a suite that seems to belong to another tool gives a single Info (T022) |
 | `validate_plugin_cases(&Path) -> Vec<Diagnostic>` | `evals` | Validate a plugin's own eval suite, in `evals/` or the folder its manifest names |
 | `discover_cases(&Path) -> Vec<PathBuf>` | `evals` | List the eval case folders under `evals/` |
 | `parse_case(&Path) -> Result<EvalCase>` | `evals` | Read one eval case folder |

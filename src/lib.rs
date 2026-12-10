@@ -59,6 +59,8 @@ pub mod test_runner;
 pub mod tester;
 /// Skill directory and metadata validator.
 pub mod validator;
+/// Limits on untrusted YAML, checked before it is parsed.
+pub(crate) mod yaml_guard;
 
 // Re-export key types at crate root for convenience.
 pub use assembler::{assemble_plugin, AssembleOptions, AssembleResult, AssembleWarning};
@@ -68,7 +70,8 @@ pub use diagnostics::{Diagnostic, Severity, ValidationTarget};
 #[doc(inline)]
 pub use errors::{AigentError, Result};
 pub use evals::{
-    discover_cases, parse_case, validate_case, validate_cases, validate_plugin_cases, EvalCase,
+    check_cases, discover_cases, parse_case, validate_case, validate_cases, validate_plugin_cases,
+    EvalCase,
 };
 pub use fixer::apply_fixes;
 pub use formatter::{diff_skill, format_content, format_skill, FormatResult};

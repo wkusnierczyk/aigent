@@ -2676,6 +2676,27 @@ fn check_always_checks_evals() {
 }
 
 #[test]
+fn check_accepts_a_suite_of_another_tool() {
+    let (_parent, dir) = make_skill_dir("adding-orders", EVAL_SKILL);
+    let case = dir.join("evals").join("summarize");
+    fs::create_dir_all(&case).unwrap();
+    fs::write(case.join("prompt.md"), "Summarize {{text}}\n").unwrap();
+    aigent()
+        .arg("check")
+        .arg(&dir)
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("info: evals: not checked"))
+        .stderr(predicate::str::contains("summarize").not());
+    aigent()
+        .args(["validate", "--evals"])
+        .arg(&dir)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("evals/summarize: no grader"));
+}
+
+#[test]
 fn validate_plugin_checks_evals_of_skills_and_plugin() {
     let (_dir, path) = make_plugin_dir(
         r#"{ "name": "my-plugin", "description": "A test plugin", "version": "1.0.0" }"#,

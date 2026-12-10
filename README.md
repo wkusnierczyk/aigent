@@ -357,7 +357,7 @@ Features in `aigent` that go beyond the specification and reference implementati
 | Skill upgrade | Detect and apply best-practice upgrades with `--full` mode (validate + lint + fix + upgrade) |
 | Unified check command | `check` = validate + semantic lint; `--no-validate` for lint-only |
 | Directory structure validation | Check for missing references, script permissions, nesting depth |
-| Eval case validation | Check the `evals/` folders that `claude plugin eval` runs, with [codes T001 to T021](docs/cli.md#eval-case-checks), before a run costs anything |
+| Eval case validation | Check the `evals/` folders that `claude plugin eval` runs, with [codes T001 to T022](docs/cli.md#eval-case-checks), before a run costs anything |
 | Cross-skill conflict detection | Name collisions, description similarity, token budget analysis |
 | Documentation generation | Markdown skill catalog with diff-aware output |
 | Watch mode | Continuous validation on filesystem changes (optional `notify` feature) |

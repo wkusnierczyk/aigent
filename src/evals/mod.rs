@@ -6,10 +6,12 @@
 //! layout and adds a few conventions of its own (folder names, an `Input files:`
 //! line).
 //!
-//! The diagnostics use codes T001 to T021. Their severity follows what
+//! The diagnostics use codes T001 to T022. Their severity follows what
 //! `claude plugin eval` (checked against Claude Code 2.1.332) does with the case:
 //!
-//! - **Error**: the case does not load, never runs, or can only score 0;
+//! - **Error**: the case does not load, never runs, or can only score 0. This includes
+//!   a missing scaffold script, which the CLI needs only with `--scaffold`, and a
+//!   grader that always fails, such as a `baseline` one without its file;
 //! - **Warning**: the case loads, but something in it is ignored or changed;
 //! - **Info**: no effect on the CLI.
 //!
@@ -27,7 +29,7 @@ use std::path::{Component, Path, PathBuf};
 
 use serde_yaml_ng::{Mapping, Value};
 
-use crate::diagnostics::{Diagnostic, Severity, T002, T015, T021};
+use crate::diagnostics::{Diagnostic, Severity, T002, T015, T021, T022};
 use crate::errors::{AigentError, Result};
 use crate::fs_util::{is_regular_dir, is_regular_file, is_symlink, read_regular_file_lossy};
 
@@ -117,6 +119,14 @@ impl EvalCase {
             .find(|text| !text.is_empty())
     }
 
+    /// True if something in the case belongs to the format of `claude plugin eval`.
+    fn is_marked(&self) -> bool {
+        self.config.is_some()
+            || self.graders_dir != GradersDir::Absent
+            || self.prompt.as_ref().is_some_and(rules::has_settings_block)
+            || !self.ignored.is_empty()
+    }
+
     fn has_prompt_body(&self) -> bool {
         self.prompt.as_ref().is_some_and(|p| !p.body.is_empty())
     }
@@ -193,7 +203,7 @@ fn read_case(dir: &Path, label: String) -> Result<EvalCase> {
     for name in &listing.dirs {
         if !matches!(
             name.as_str(),
-            "files" | "graders" | "mocks" | "node_modules" | "results"
+            ".claude" | ".git" | "files" | "graders" | "mocks" | "node_modules" | "results"
         ) {
             find_nested(&dir.join(name), name, 1, &mut case.ignored);
         }
@@ -335,6 +345,8 @@ impl Listing {
 struct Suite {
     cases: Vec<(PathBuf, String)>,
     diags: Vec<Diagnostic>,
+    /// Folders with a reserved name that hold a case, so that it never runs.
+    reserved: Vec<PathBuf>,
 }
 
 impl Suite {
@@ -346,9 +358,10 @@ impl Suite {
         let name = label.rsplit('/').next().unwrap_or(label);
         if depth > 0 {
             match name {
+                ".claude" | ".git" => return,
                 "results" | "node_modules" => {
                     if listing.is_case() {
-                        self.reserved(label, name, "the CLI skips it in silence");
+                        self.reserved(dir, label, name, "the CLI skips it in silence");
                     }
                     return;
                 }
@@ -360,6 +373,7 @@ impl Suite {
                             .any(|d| Listing::read(&dir.join(d)).has("case.yaml"));
                     if holds_case {
                         self.reserved(
+                            dir,
                             label,
                             name,
                             "the case is not run, and its files are read as mock responders, \
@@ -403,7 +417,24 @@ impl Suite {
         }
     }
 
-    fn reserved(&mut self, label: &str, name: &str, effect: &str) {
+    /// True if there are prompts here, but nothing that shows they were written for
+    /// `claude plugin eval`.
+    fn is_foreign(&self, cases: &[EvalCase]) -> bool {
+        // Cases in reserved folders are not among `cases`.
+        let marked = |dir: &PathBuf| {
+            let listing = Listing::read(dir);
+            !listing.has("prompt.md")
+                || read_case(dir, String::new()).is_ok_and(|case| case.is_marked())
+        };
+        !(cases.is_empty() && self.reserved.is_empty())
+            && !cases.iter().any(EvalCase::is_marked)
+            && !self.reserved.iter().any(marked)
+            // A folder with graders but no prompt, or a misnamed case.yaml.
+            && !self.diags.iter().any(|d| d.code == T015)
+    }
+
+    fn reserved(&mut self, dir: &Path, label: &str, name: &str, effect: &str) {
+        self.reserved.push(dir.to_path_buf());
         self.diags.push(
             Diagnostic::new(
                 Severity::Error,
@@ -437,7 +468,8 @@ fn not_followed(label: &str) -> Diagnostic {
 /// Lists the eval case folders of a skill (or plugin root): every folder under its
 /// `evals/`, at any depth, that holds a `prompt.md` or a `case.yaml`.
 ///
-/// Skips `evals/files/`, and `results/`, `mocks/` and `node_modules/` at any depth.
+/// Skips `evals/files/`, and `results/`, `mocks/`, `node_modules/`, `.claude/` and
+/// `.git/` at any depth.
 /// A case is not searched for further cases.
 #[must_use]
 pub fn discover_cases(dir: &Path) -> Vec<PathBuf> {
@@ -446,7 +478,7 @@ pub fn discover_cases(dir: &Path) -> Vec<PathBuf> {
     suite.cases.into_iter().map(|(dir, _)| dir).collect()
 }
 
-/// Validates one eval case (T001 to T021, except the rules about the suite as a
+/// Validates one eval case (T001 to T022, except the rules about the suite as a
 /// whole).
 #[must_use]
 pub fn validate_case(case: &EvalCase) -> Vec<Diagnostic> {
@@ -455,14 +487,29 @@ pub fn validate_case(case: &EvalCase) -> Vec<Diagnostic> {
 
 /// Validates every eval case under `<dir>/evals/`, where `dir` is a skill folder or
 /// a plugin root. Returns nothing when there is no `evals/` folder.
+///
+/// This takes the suite to be one for `claude plugin eval`. Use [`check_cases`] when
+/// that is not known.
 #[must_use]
 pub fn validate_cases(dir: &Path) -> Vec<Diagnostic> {
-    validate_suite(dir, EVALS_DIR)
+    validate_suite(dir, EVALS_DIR, Origin::Known)
+}
+
+/// Like [`validate_cases`], for callers that were not asked to check eval cases.
+///
+/// Other tools also keep `prompt.md` files in an `evals/` folder. When no case has a
+/// settings block, a `graders/` folder or a `case.yaml`, the result is a single
+/// [`T022`] (Info) instead of errors about a format that the suite does not use.
+#[must_use]
+pub fn check_cases(dir: &Path) -> Vec<Diagnostic> {
+    validate_suite(dir, EVALS_DIR, Origin::Guessed)
 }
 
 /// Validates the eval cases of a plugin's own suite: `evals/`, or the folder that
 /// `experimental.evals` in its `plugin.json` names. The suites of the plugin's
-/// skills are separate; use [`validate_cases`] for each skill.
+/// skills are separate; use [`check_cases`] for each skill.
+///
+/// A suite of another tool gives a single Info, as with [`check_cases`].
 #[must_use]
 pub fn validate_plugin_cases(plugin_dir: &Path) -> Vec<Diagnostic> {
     let renamed = [".claude-plugin/plugin.json", "plugin.json"]
@@ -472,43 +519,115 @@ pub fn validate_plugin_cases(plugin_dir: &Path) -> Vec<Diagnostic> {
         .and_then(|path| read_regular_file_lossy(&path).ok())
         .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
         .and_then(|json| {
-            Some(
-                json.get("experimental")?
-                    .get("evals")?
-                    .as_str()?
-                    .to_string(),
-            )
-        })
-        // The CLI falls back to evals/ for a path that is not made of plain names.
-        .map(|path| path.trim_end_matches('/').to_string())
-        .filter(|path| {
-            !path.is_empty()
-                && Path::new(path)
-                    .components()
-                    .all(|c| matches!(c, Component::Normal(_)))
+            let value = json.get("experimental")?.get("evals")?;
+            // Of a list, the CLI takes the first entry.
+            value
+                .as_str()
+                .or_else(|| value.get(0)?.as_str())
+                .and_then(suite_folder)
         });
-    validate_suite(plugin_dir, renamed.as_deref().unwrap_or(EVALS_DIR))
+    let evals = renamed.as_deref().unwrap_or(EVALS_DIR);
+    validate_suite(plugin_dir, evals, Origin::Guessed)
 }
 
-fn validate_suite(dir: &Path, evals: &str) -> Vec<Diagnostic> {
-    let evals_dir = dir.join(evals);
+/// The folder that a value of `experimental.evals` names, with `/` between its
+/// parts. `None` for a value that the CLI ignores, so that it uses `evals/`.
+fn suite_folder(value: &str) -> Option<String> {
+    // Claude Code loads these as components of the plugin.
+    const COMPONENTS: &[&str] = &[
+        "agents",
+        "bin",
+        "commands",
+        "hooks",
+        "monitors",
+        "output-styles",
+        "skills",
+        "themes",
+        "workflows",
+    ];
+    // Discovery skips these.
+    const SKIPPED: &[&str] = &["mocks", "node_modules", "results"];
+
+    let value = value.trim().replace('\\', "/");
+    if value.starts_with('/') {
+        return None;
+    }
+    let mut parts: Vec<&str> = Vec::new();
+    for part in value.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            _ => parts.push(part),
+        }
+    }
+    let is_plain = |part: &str| {
+        part.starts_with(|c: char| c.is_ascii_alphanumeric())
+            && part
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "._-@+".contains(c))
+    };
+    let first = parts.first()?.to_lowercase();
+    let usable = parts.iter().all(|part| is_plain(part))
+        && !COMPONENTS.contains(&first.as_str())
+        && !parts
+            .iter()
+            .any(|part| SKIPPED.contains(&part.to_lowercase().as_str()));
+    usable.then(|| parts.join("/"))
+}
+
+/// Whether a suite is known to be one for `claude plugin eval`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    /// The caller was asked to check it as such.
+    Known,
+    /// It is only in the place where such suites are.
+    Guessed,
+}
+
+fn validate_suite(dir: &Path, evals: &str, origin: Origin) -> Vec<Diagnostic> {
+    let mut evals_dir = dir.to_path_buf();
+    for part in evals.split('/') {
+        evals_dir.push(part);
+        if is_symlink(&evals_dir) {
+            return if evals_dir.is_dir() {
+                vec![not_followed(evals)]
+            } else {
+                Vec::new()
+            };
+        }
+    }
     if !is_regular_dir(&evals_dir) {
         return Vec::new();
     }
     let mut suite = Suite::default();
     suite.scan(&evals_dir, evals, 0);
+    let cases: Vec<EvalCase> = suite
+        .cases
+        .iter()
+        .filter_map(|(dir, label)| read_case(dir, label.clone()).ok())
+        .collect();
+    if origin == Origin::Guessed && suite.is_foreign(&cases) {
+        return vec![Diagnostic::new(
+            Severity::Info,
+            T022,
+            format!(
+                "{evals}: not checked, because it does not look like a suite for \
+                 `claude plugin eval`: no case has a settings block, a graders/ folder or a \
+                 case.yaml"
+            ),
+        )
+        .with_suggestion("Run `aigent validate --evals` to check it anyway")];
+    }
 
     let mut diags = suite.diags;
-    let mut folders = BTreeSet::new();
-    for (case_dir, label) in suite.cases {
-        if let Ok(case) = read_case(&case_dir, label) {
-            folders.insert(case.folder_name());
-            diags.extend(validate_case(&case));
-        }
-    }
+    let folders: BTreeSet<String> = cases.iter().map(EvalCase::folder_name).collect();
+    diags.extend(cases.iter().flat_map(validate_case));
     diags.extend(legacy::check(dir, &evals_dir, evals, &folders));
     diags
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -798,8 +917,15 @@ mod tests {
     #[test]
     fn paths_of_a_case() {
         for (yaml, expected) in [
-            ("add_dirs: [graders]", None),
-            ("add_dirs: [graders/../graders/.]", None),
+            ("add_dirs: [sums]", None),
+            ("add_dirs: [sums/../sums/.]", None),
+            ("add_dirs: [.]", Some("T018E")),
+            ("add_dirs: ['']", Some("T018E")),
+            ("add_dirs: [sums/..]", Some("T018E")),
+            ("add_dirs: [graders/]", Some("T018E")),
+            ("add_dirs: [mocks]", Some("T018E")),
+            ("add_dirs: [mocks/server]", Some("T018E")),
+            ("add_dirs: [sums/a.csv]", Some("T018E")),
             ("add_dirs: [nope]", Some("T018E")),
             ("add_dirs: [../c]", Some("T018E")),
             ("history_file: /etc/hosts", Some("T018E")),
@@ -807,7 +933,14 @@ mod tests {
             ("scaffold_script: run.sh", Some("T010E")),
             ("scaffold_script: graders/a.md", None),
         ] {
-            let found = with_config(&format!("context:\n  {yaml}"));
+            let config = format!("schema_version: '1.1'\nname: c\ncontext:\n  {yaml}\n");
+            let found = suite(&[
+                ("c/prompt.md", PROMPT),
+                ("c/graders/a.md", GRADER),
+                ("c/case.yaml", &config),
+                ("c/sums/a.csv", "1\n"),
+                ("c/mocks/server/tool.md", "ok\n"),
+            ]);
             assert_eq!(found, Vec::from_iter(expected), "{yaml}");
         }
     }
@@ -901,6 +1034,46 @@ mod tests {
     }
 
     #[test]
+    fn template_line_counts_only_where_it_is_read() {
+        let todo = "TODO: describe what a successful response looks like";
+        for (header, expected) in [
+            ("type: tool_used\ntool: Skill", None),
+            ("type: tool_order\nbefore: a\nafter: b", None),
+            ("type: file_exists\npath: a", None),
+            ("type: regex\npattern: '30'", None),
+            ("type: llm\ncriteria: The reply says 30.", None),
+            ("type: regex", Some("T020E")),
+            ("type: llm", Some("T020E")),
+            ("type: baseline\nbaseline_file: prompt.md", Some("T020E")),
+        ] {
+            let found = with_grader(&format!("---\n{header}\n---\n{todo}\n"));
+            assert_eq!(found, Vec::from_iter(expected), "{header}");
+        }
+    }
+
+    #[test]
+    fn name_in_a_grader_replaces_the_file_name() {
+        let named = |names: &[(&str, &str)]| {
+            let graders: Vec<(String, String)> = names
+                .iter()
+                .map(|(file, name)| {
+                    let text = format!("---\ntype: llm\n{name}\n---\nYes\n");
+                    (format!("c/graders/{file}.md"), text)
+                })
+                .collect();
+            let mut files = vec![("c/prompt.md", PROMPT)];
+            files.extend(graders.iter().map(|(f, t)| (f.as_str(), t.as_str())));
+            suite(&files)
+        };
+        assert_eq!(
+            named(&[("a", ""), ("b", "name: c"), ("c", "name: d")]),
+            CLEAN
+        );
+        assert_eq!(named(&[("a", "name: x"), ("b", "name: x")]), ["T017E"]);
+        assert_eq!(named(&[("a", ""), ("b", "name: a")]), ["T017E"]);
+    }
+
+    #[test]
     fn ignored_graders() {
         let with = |path: &str, text: &str| {
             suite(&[
@@ -952,18 +1125,155 @@ mod tests {
     #[test]
     fn plugin_manifest_can_rename_the_folder() {
         let root = tempdir().unwrap();
-        write(&root, &[("c/prompt.md", PROMPT), ("../qa/d/case.yml", "")]);
+        write(
+            &root,
+            &[
+                ("c/case.yml", ""),
+                ("../qa/d/case.yml", ""),
+                ("../qa/sub/e/case.yml", ""),
+                ("../skills/s/evals/f/case.yml", ""),
+                ("../Results/g/case.yml", ""),
+            ],
+        );
         fs::create_dir(root.path().join(".claude-plugin")).unwrap();
-        let rename = |to: &str| {
-            let json = format!("{{\"experimental\": {{\"evals\": \"{to}\"}}}}");
+        let suite = |value: &str| {
+            let json = format!("{{\"experimental\": {{\"evals\": {value}}}}}");
             fs::write(root.path().join(".claude-plugin/plugin.json"), json).unwrap();
             let diags = validate_plugin_cases(root.path());
-            diags.into_iter().map(|d| d.message).collect::<Vec<_>>()
+            diags
+                .iter()
+                .map(|d| d.message.split(": ").next().unwrap().to_string())
+                .collect::<Vec<_>>()
         };
-        assert!(rename("qa")[0].starts_with("qa/d/case.yml: "));
-        assert!(rename("qa/")[0].starts_with("qa/d/case.yml: "));
-        assert!(rename("../qa")[0].starts_with("evals/c: "));
-        assert!(rename("missing").is_empty());
+        let qa = ["qa/d/case.yml", "qa/sub/e/case.yml"];
+        for value in [
+            r#""qa""#,
+            r#"" ./qa/ ""#,
+            r#""qa/./""#,
+            r#""x/../qa""#,
+            r#"["qa", "evals"]"#,
+        ] {
+            assert_eq!(suite(value), qa, "{value}");
+        }
+        for value in [r#""qa//sub""#, r#""qa\\sub""#] {
+            assert_eq!(suite(value), ["qa/sub/e/case.yml"], "{value}");
+        }
+        // The CLI ignores these and uses evals/.
+        for value in [
+            r#""../qa""#,
+            r#""/qa""#,
+            r#""C:/qa""#,
+            r#""""#,
+            r#"".""#,
+            r#"".hidden""#,
+            r#""my qa""#,
+            r#""skills/s/evals""#,
+            r#""Results""#,
+            r#""qa/mocks""#,
+            "3",
+            "[]",
+        ] {
+            assert_eq!(suite(value), ["evals/c/case.yml"], "{value}");
+        }
+        assert!(suite(r#""missing""#).is_empty());
+    }
+
+    #[test]
+    fn suites_of_other_tools() {
+        let check = |files: &[(&str, &str)]| {
+            let root = tempdir().unwrap();
+            write(&root, files);
+            let checked = codes(&check_cases(root.path()));
+            (checked, codes(&validate_cases(root.path())))
+        };
+        let prompt = "Summarize {{text}}\n";
+        for path in ["a/prompt.md", "results/prompt.md"] {
+            let files = [(path, prompt), ("a/data.csv", "1\n"), ("evals.json", "{}")];
+            let (checked, validated) = check(&files);
+            assert_eq!(checked, ["T022I"], "{path}");
+            assert!(validated.iter().any(|c| c.ends_with('E')), "{path}");
+        }
+        // Any mark of the format, in any case, makes it a suite to check.
+        for mark in [
+            ("b/prompt.md", PROMPT),
+            ("b/prompt.md", "---\nmax_turns: [\n---\nAdd.\n"),
+            ("b/prompt.md", "\n---\nmax_turns: 5\n---\nAdd.\n"),
+            ("b/case.yaml", "name: b\n"),
+            ("b/case.yml", "name: b\n"),
+            ("a/graders/a.md", GRADER),
+            ("b/graders/a.md", GRADER),
+            ("results/prompt.md", PROMPT),
+        ] {
+            let (checked, validated) = check(&[("a/prompt.md", prompt), mark]);
+            assert_eq!(checked, validated, "{mark:?}");
+            assert!(!checked.contains(&"T022I".to_string()), "{mark:?}");
+        }
+        assert_eq!(check(&[("evals.json", "{}")]).0, ["T012I"]);
+        assert_eq!(check(&[("guide.md", "# Evals\n")]).0, CLEAN);
+    }
+
+    #[test]
+    fn folders_of_other_programs_are_skipped() {
+        for dir in [".claude", ".git", "group/.claude"] {
+            assert_eq!(suite(&[(&format!("{dir}/c/prompt.md"), "x")]), CLEAN);
+        }
+        // The CLI does look into other dot-folders.
+        assert_eq!(suite(&[(".qa/c/prompt.md", PROMPT)]), ["T007E"]);
+    }
+
+    #[test]
+    fn plugins_under_test() {
+        let plugins = |entry: &str, manifest: bool| {
+            let root = tempdir().unwrap();
+            let prompt = format!("---\nplugins: ['{entry}']\n---\nAdd.\n");
+            write(
+                &root,
+                &[
+                    ("../p/evals/c/prompt.md", &prompt),
+                    ("../p/evals/c/graders/a.md", GRADER),
+                    ("../other/a.txt", ""),
+                ],
+            );
+            if manifest {
+                fs::write(root.path().join("p").join("plugin.json"), "{}").unwrap();
+            }
+            codes(&validate_cases(&root.path().join("p")))
+        };
+        for entry in ["../..", "../../evals", "../../x/.."] {
+            assert_eq!(plugins(entry, true), CLEAN, "{entry}");
+        }
+        for entry in ["../../x", "//server/x", r"\\server\x"] {
+            assert_eq!(plugins(entry, true), ["T018E"], "{entry}");
+            assert_eq!(plugins(entry, false), ["T018E"], "{entry}");
+        }
+        // Outside the plugin the answer does not depend on what is there.
+        for entry in ["../../../other", "../../../missing"] {
+            assert_eq!(plugins(entry, true), ["T018E"], "{entry}");
+            assert_eq!(plugins(entry, false), CLEAN, "{entry}");
+        }
+        for entry in ["/", "/missing/x", "C:/missing", r"C:\missing"] {
+            assert_eq!(plugins(entry, true), CLEAN, "{entry}");
+        }
+    }
+
+    #[test]
+    fn costly_yaml_is_not_parsed() {
+        let deep = "[".repeat(300_000);
+        assert_eq!(with_settings(&format!("tags: {deep}")), ["T003E"]);
+        assert_eq!(with_config(&format!("tags: {deep}")), ["T006E"]);
+        assert_eq!(
+            with_grader(&format!("---\ntype: {deep}\n---\nYes\n")),
+            ["T008E"]
+        );
+        let aliases = format!(
+            "tags: &t [{}]\nrows: [{}]",
+            "a,".repeat(5000),
+            "*t,".repeat(5000)
+        );
+        assert_eq!(with_settings(&aliases), ["T003E"]);
+        // A block that is not at the top is tried too.
+        let late = format!("\n---\nmax_turns: {deep}\n---\nAdd.\n");
+        assert_eq!(with_prompt(&late), ["T003W"]);
     }
 
     #[cfg(unix)]
@@ -1012,6 +1322,15 @@ mod tests {
 
         let other = tempdir().unwrap();
         symlink(&evals, other.path().join("evals")).unwrap();
-        assert!(validate_cases(other.path()).is_empty());
+        // Wherever the link is on the way to the suite.
+        let json = r#"{"experimental": {"evals": "evals/real"}}"#;
+        fs::write(other.path().join("plugin.json"), json).unwrap();
+        for diags in [
+            validate_cases(other.path()),
+            check_cases(other.path()),
+            validate_plugin_cases(other.path()),
+        ] {
+            assert_eq!(codes(&diags), ["T021I"]);
+        }
     }
 }
