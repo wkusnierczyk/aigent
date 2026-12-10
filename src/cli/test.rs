@@ -231,7 +231,14 @@ fn generate_with_llm(dir: &Path, provider: &dyn aigent::builder::llm::LlmProvide
             return false;
         }
     };
-    if let Err(e) = std::fs::write(&fixture_path, yaml) {
+    // The call takes a while: keep a tests.yml that appeared meanwhile.
+    let written = std::fs::File::create_new(&fixture_path)
+        .and_then(|mut file| std::io::Write::write_all(&mut file, yaml.as_bytes()));
+    if let Err(e) = written {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            eprintln!("Skipping {} — tests.yml already exists", dir.display());
+            return true;
+        }
         eprintln!(
             "aigent test: failed to write {}: {e}",
             fixture_path.display()
