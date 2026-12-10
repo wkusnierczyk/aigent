@@ -39,7 +39,7 @@ pub(crate) fn run(skill_dirs: Vec<PathBuf>, query: String, format: super::Format
                         "name": result.name,
                         "query": result.query,
                         "description": result.description,
-                        "activation": format!("{:?}", result.query_match),
+                        "lexical_match": format!("{:?}", result.query_match),
                         "score": result.score,
                         "estimated_tokens": result.estimated_tokens,
                         "validation_errors": result.diagnostics.iter()

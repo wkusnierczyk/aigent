@@ -131,7 +131,7 @@ aigent score my-skill/
 # Format a SKILL.md (canonical key order, clean whitespace)
 aigent format my-skill/
 
-# Probe skill activation against a query
+# Measure the lexical match between a skill and a query
 aigent probe my-skill/ --query "process PDF files"
 
 # Run fixture-based test suite
@@ -254,14 +254,17 @@ independently falls back to deterministic on LLM failure.
 
 ### Available models
 
-Default models as of 2026-02-20:
+The default model of each provider is a documented constant in the code
+(`DEFAULT_MODEL` in `src/builder/providers/`, one file per provider), kept
+current there rather than repeated here. Set the override variable to use
+another model.
 
 | Provider | Environment Variable | Default Model | Override Variable |
 |----------|---------------------|---------------|-------------------|
-| Anthropic | `ANTHROPIC_API_KEY` | `claude-sonnet-4-20250514` | `ANTHROPIC_MODEL` |
-| OpenAI | `OPENAI_API_KEY` | `gpt-4o` | `OPENAI_MODEL` |
-| Google | `GOOGLE_API_KEY` | `gemini-2.0-flash` | `GOOGLE_MODEL` |
-| Ollama | `OLLAMA_HOST` | `llama3.2` | `OLLAMA_MODEL` |
+| Anthropic | `ANTHROPIC_API_KEY` | `DEFAULT_MODEL` in [`anthropic.rs`](src/builder/providers/anthropic.rs) | `ANTHROPIC_MODEL` |
+| OpenAI | `OPENAI_API_KEY` | `DEFAULT_MODEL` in [`openai.rs`](src/builder/providers/openai.rs) | `OPENAI_MODEL` |
+| Google | `GOOGLE_API_KEY` | `DEFAULT_MODEL` in [`google.rs`](src/builder/providers/google.rs) | `GOOGLE_MODEL` |
+| Ollama | `OLLAMA_HOST` | `DEFAULT_MODEL` in [`ollama.rs`](src/builder/providers/ollama.rs) | `OLLAMA_MODEL` |
 
 OpenAI-compatible endpoints (vLLM, LM Studio, etc.) are supported via
 `OPENAI_API_BASE` or `OPENAI_BASE_URL`.
@@ -308,7 +311,7 @@ go beyond both the specification and the reference implementation.
 
 `aigent` is integration-tested against the
 [Anthropic skill collection](https://github.com/anthropics/skills)
-(12 Apache 2.0-licensed skills).
+(18 Apache 2.0-licensed skills).
 
 ### `aigent` vs. `plugin-dev`
 
@@ -348,7 +351,7 @@ Features in `aigent` that go beyond the specification and reference implementati
 | Auto-fix | Automatic correction of fixable issues (e.g., name casing) |
 | Skill builder | Generate skills from natural language (deterministic + multi-provider LLM) |
 | Interactive build | Step-by-step confirmation mode for skill generation |
-| Skill tester (probe) | Simulate skill activation with weighted scoring formula (0.5×description + 0.3×trigger + 0.2×name) |
+| Skill tester (probe) | Lexical match score between a query and a skill (0.5×description + 0.3×trigger + 0.2×name); a text-similarity measure, not a model trigger prediction |
 | Fixture-based testing | Run test suites from `tests.yml` with expected match/no-match and minimum score thresholds |
 | Trigger eval sets | Run skill-creator's trigger eval JSON directly, or import it into and export it from `tests.yml` |
 | `SKILL.md` formatter | Canonical YAML key ordering, consistent whitespace, idempotent formatting |
@@ -404,7 +407,7 @@ See [docs/development.md](docs/development.md).
 
 ```
 aigent: Rust AI Agent Skills Tool
-├─ version:    0.7.1
+├─ version:    0.8.0
 ├─ author:     Wacław Kuśnierczyk
 ├─ developer:  mailto:waclaw.kusnierczyk@gmail.com
 ├─ source:     https://github.com/wkusnierczyk/aigent

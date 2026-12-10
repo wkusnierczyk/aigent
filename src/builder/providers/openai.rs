@@ -5,8 +5,11 @@ use serde::{Deserialize, Serialize};
 use crate::builder::llm::LlmProvider;
 use crate::errors::{AigentError, Result};
 
-/// Default model for OpenAI.
-const DEFAULT_MODEL: &str = "gpt-4o";
+/// Default model for OpenAI (the general-purpose, everyday-work tier).
+///
+/// Override at run time with `OPENAI_MODEL`. Docs and README point here
+/// rather than repeating the ID.
+pub const DEFAULT_MODEL: &str = "gpt-6.2-sol";
 
 /// Default API base URL.
 const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
@@ -25,7 +28,7 @@ impl OpenAiProvider {
     /// Create a new OpenAI provider from environment variables.
     ///
     /// Reads `OPENAI_API_KEY` (required), `OPENAI_MODEL` (optional, defaults
-    /// to `gpt-4o`), and `OPENAI_API_BASE` or `OPENAI_BASE_URL` (optional,
+    /// to [`DEFAULT_MODEL`]), and `OPENAI_API_BASE` or `OPENAI_BASE_URL` (optional,
     /// defaults to `https://api.openai.com/v1`).
     pub fn from_env() -> Option<Self> {
         let api_key = env::var("OPENAI_API_KEY").ok()?;
@@ -37,10 +40,7 @@ impl OpenAiProvider {
             .ok()
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| DEFAULT_BASE_URL.to_string());
-        let model = env::var("OPENAI_MODEL")
-            .ok()
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| DEFAULT_MODEL.to_string());
+        let model = super::model_or_default(env::var("OPENAI_MODEL").ok(), DEFAULT_MODEL);
         Some(Self {
             api_key,
             base_url,
