@@ -124,6 +124,27 @@ fn builder_skill_has_allowed_tools() {
     );
 }
 
+/// The builder pre-approves only what costs nothing and changes nothing by itself:
+/// `aigent new` can call a paid provider unless `--no-llm` is given, and `Write`
+/// covers any file.
+#[test]
+fn builder_skill_pre_approves_no_paid_call_and_no_write() {
+    let props = aigent::read_properties(Path::new("skills/aigent-builder")).unwrap();
+    let allowed = props.allowed_tools.expect("allowed-tools");
+    let rules: Vec<&str> = allowed.split(',').map(str::trim).collect();
+    assert!(rules.contains(&"Bash(aigent --no-llm new *)"), "{rules:?}");
+    for rule in &rules {
+        assert!(
+            !rule.starts_with("Bash(aigent new") && !rule.starts_with("Bash(aigent *"),
+            "{rule} pre-approves a call that can cost money"
+        );
+        assert!(
+            !["Write", "Edit", "Bash"].contains(rule),
+            "{rule} is too broad"
+        );
+    }
+}
+
 #[test]
 fn validator_skill_has_allowed_tools() {
     let props = aigent::read_properties(Path::new("skills/aigent-validator")).unwrap();
@@ -328,6 +349,7 @@ fn builder_skill_valid_with_claude_code_target() {
 // ── Hook command: runs the real command string of hooks.json ────────
 
 /// The shell command of the PostToolUse hook.
+#[cfg(unix)]
 fn hook_command() -> String {
     let content = fs::read_to_string("hooks/hooks.json").unwrap();
     let json: serde_json::Value = serde_json::from_str(&content).unwrap();
@@ -621,23 +643,60 @@ fn hook_shows_validation_errors_to_claude() {
 
 #[cfg(unix)]
 #[test]
-fn hook_exits_0_for_other_statuses_of_aigent() {
+fn hook_is_silent_when_aigent_finds_nothing() {
     let Some(env) = HookEnv::new(true, Some(false)) else {
         return;
     };
     let dir = hook_skill(env.root.path(), "my-skill");
-    // 0 clean or warnings only, 2 usage error, 101 panic, 127 not runnable, 137 killed.
-    for status in [0, 2, 101, 127, 137] {
+    // 0: clean, or warnings only.
+    env.set_status(0);
+    for file in ["SKILL.md", "evals/case/prompt.md"] {
+        let (code, stdout, stderr) = env.run_full(&hook_input("Edit", &dir.join(file)));
+        assert_eq!(
+            (code, stdout.as_str(), stderr.as_str()),
+            (0, "", ""),
+            "{file}"
+        );
+    }
+}
+
+/// A failure of `aigent` itself is not a finding (exit 0, nothing for Claude on
+/// stderr), but the user is told in one line that the file was not checked.
+#[cfg(unix)]
+#[test]
+fn hook_tells_the_user_when_aigent_fails() {
+    let Some(env) = HookEnv::new(true, Some(false)) else {
+        return;
+    };
+    let dir = hook_skill(env.root.path(), "my 'skill\" $(touch pwned)");
+    // 2 usage error (an aigent without `--evals`, say), 101 panic, 127 not runnable, 137 killed.
+    for status in [2, 101, 127, 137] {
         env.set_status(status);
-        for file in ["SKILL.md", "evals/case/prompt.md"] {
-            let (code, stdout, stderr) = env.run_full(&hook_input("Edit", &dir.join(file)));
-            assert_eq!(
-                (code, stdout.as_str(), stderr.as_str()),
-                (0, "", ""),
-                "{status} {file}"
-            );
+        for (file, command) in [
+            ("SKILL.md", "aigent validate"),
+            ("evals/case/prompt.md", "aigent validate"),
+        ] {
+            let path = dir.join(file);
+            let (code, stdout, stderr) = env.run_full(&hook_input("Edit", &path));
+            assert_eq!((code, stderr.as_str()), (0, ""), "{status} {file}");
+            assert_eq!(stdout.lines().count(), 1, "{stdout}");
+            let json: serde_json::Value = serde_json::from_str(&stdout)
+                .unwrap_or_else(|e| panic!("{status} {file}: not JSON ({e}): {stdout}"));
+            let message = json["systemMessage"].as_str().expect("systemMessage");
+            assert!(!message.contains('\n'), "{message}");
+            for part in [
+                command,
+                &format!("status {status}"),
+                &*path.to_string_lossy(),
+                "was not checked",
+                "stub-out",
+            ] {
+                assert!(message.contains(part), "{part}: {message}");
+            }
+            assert!(!message.contains("stub-err"), "first line only: {message}");
         }
     }
+    assert!(!env.root.path().join("pwned").exists());
 }
 
 #[cfg(unix)]
@@ -835,4 +894,177 @@ fn tester_skill_asks_before_costly_runs() {
 fn validator_skill_points_to_tester_for_engine_claude() {
     let content = fs::read_to_string("skills/aigent-validator/SKILL.md").unwrap();
     assert!(content.contains("--engine claude") && content.contains("aigent-tester"));
+}
+
+// ── validate-plugin: credentials, models, lengths, order ────────────
+
+/// A plugin in a scratch folder with `manifest` and the given `(path, content)` files.
+fn scratch_plugin(manifest: &serde_json::Value, files: &[(&str, &str)]) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir_all(root.join(".claude-plugin")).unwrap();
+    fs::write(
+        root.join(".claude-plugin/plugin.json"),
+        manifest.to_string(),
+    )
+    .unwrap();
+    for (path, content) in files {
+        let file = root.join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, content).unwrap();
+    }
+    dir
+}
+
+/// Run `validate-plugin --format json`; returns (success, [(path, code, severity)]).
+fn plugin_findings(dir: &Path) -> (bool, Vec<(String, String, String)>) {
+    let output = aigent()
+        .args(["validate-plugin", "--format", "json"])
+        .arg(dir)
+        .output()
+        .unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|e| {
+        panic!(
+            "not JSON ({e}): {}",
+            String::from_utf8_lossy(&output.stderr)
+        )
+    });
+    let mut findings = Vec::new();
+    for entry in json.as_array().unwrap() {
+        for diag in entry["diagnostics"].as_array().into_iter().flatten() {
+            findings.push((
+                entry["path"].as_str().unwrap_or_default().to_string(),
+                diag["code"].as_str().unwrap_or_default().to_string(),
+                diag["severity"].as_str().unwrap_or_default().to_string(),
+            ));
+        }
+    }
+    (output.status.success(), findings)
+}
+
+fn complete_manifest() -> serde_json::Value {
+    serde_json::json!({
+        "name": "scratch",
+        "description": "A scratch plugin",
+        "version": "1.0.0",
+        "author": "Nobody",
+        "homepage": "https://example.com",
+        "license": "MIT"
+    })
+}
+
+#[test]
+fn validate_plugin_reports_a_credential_under_env() {
+    let mut manifest = complete_manifest();
+    // Invented values: no provider issues tokens of this form.
+    manifest["mcpServers"] = serde_json::json!({
+        "x": { "command": "server", "env": { "API_KEY": "invented-value" } },
+        "y": { "command": "server", "env": { "API_KEY": "${API_KEY}" } }
+    });
+    let dir = scratch_plugin(&manifest, &[]);
+    let (ok, findings) = plugin_findings(dir.path());
+    assert!(!ok, "{findings:?}");
+    let p008: Vec<_> = findings.iter().filter(|f| f.1 == "P008").collect();
+    assert_eq!(p008.len(), 1, "{findings:?}");
+}
+
+#[test]
+fn validate_plugin_shows_paths_and_credentials_despite_a_type_error() {
+    let mut manifest = complete_manifest();
+    manifest["keywords"] = "a".into();
+    manifest["commands"] = "../../x".into();
+    manifest["mcpServers"] =
+        serde_json::json!({ "x": { "env": { "GITHUB_TOKEN": "invented-value" } } });
+    let dir = scratch_plugin(&manifest, &[]);
+    let (ok, findings) = plugin_findings(dir.path());
+    assert!(!ok);
+    let codes: Vec<&str> = findings.iter().map(|f| f.1.as_str()).collect();
+    for code in ["P001", "P008", "P011"] {
+        assert!(codes.contains(&code), "{code}: {findings:?}");
+    }
+}
+
+#[test]
+fn validate_plugin_accepts_documented_models_and_warns_about_others() {
+    let agent = |model: &str| {
+        format!(
+            "---\nname: code-reviewer\ndescription: Reviews code for bugs and quality issues\n\
+             model: {model}\ncolor: blue\n---\nYou are a code reviewer. Report bugs with the line they are on.\n"
+        )
+    };
+    let command = |model: &str| {
+        format!("---\ndescription: Run the tests\nmodel: {model}\n---\nRun the test suite.\n")
+    };
+    let dir = scratch_plugin(
+        &complete_manifest(),
+        &[
+            ("agents/code-reviewer.md", &agent("claude-opus-5-5")),
+            (
+                "agents/fable-reviewer.md",
+                &agent("fable").replace("code-reviewer", "fable-reviewer"),
+            ),
+            ("commands/run-tests.md", &command("claude-opus-5-5")),
+            ("commands/run-all.md", &command("inherit")),
+        ],
+    );
+    let (ok, findings) = plugin_findings(dir.path());
+    assert!(ok, "{findings:?}");
+    assert!(
+        !findings.iter().any(|f| f.1 == "A007" || f.1 == "K003"),
+        "{findings:?}"
+    );
+
+    let dir = scratch_plugin(
+        &complete_manifest(),
+        &[
+            ("agents/code-reviewer.md", &agent("gpt-4")),
+            ("commands/run-tests.md", &command("gpt-4")),
+        ],
+    );
+    let (ok, findings) = plugin_findings(dir.path());
+    assert!(ok, "an unknown model is a warning: {findings:?}");
+    for code in ["A007", "K003"] {
+        assert!(
+            findings.iter().any(|f| f.1 == code && f.2 == "warning"),
+            "{code}: {findings:?}"
+        );
+    }
+}
+
+#[test]
+fn validate_plugin_counts_characters_in_a_description() {
+    // 2,940 Cyrillic letters: 5,880 bytes, within the limit of 5,000 characters.
+    let agent = format!(
+        "---\nname: code-reviewer\ndescription: {}\nmodel: sonnet\ncolor: blue\n---\n\
+         You are a code reviewer. Report bugs with the line they are on.\n",
+        "\u{43e}".repeat(2940)
+    );
+    let dir = scratch_plugin(&complete_manifest(), &[("agents/code-reviewer.md", &agent)]);
+    let (ok, findings) = plugin_findings(dir.path());
+    assert!(ok, "{findings:?}");
+    assert!(!findings.iter().any(|f| f.1 == "A006"), "{findings:?}");
+}
+
+#[test]
+fn validate_plugin_output_is_the_same_on_every_run() {
+    let mut files = Vec::new();
+    for i in 0..12 {
+        files.push((format!("agents/name-{i:02}.md"), "---\n---\nBody.\n"));
+        files.push((format!("commands/name-{i:02}.md"), "Body.\n"));
+    }
+    let files: Vec<(&str, &str)> = files.iter().map(|(p, c)| (p.as_str(), *c)).collect();
+    let dir = scratch_plugin(&complete_manifest(), &files);
+    let run = || {
+        aigent()
+            .args(["validate-plugin", "--format", "json"])
+            .arg(dir.path())
+            .output()
+            .unwrap()
+            .stdout
+    };
+    let first = run();
+    assert!(String::from_utf8_lossy(&first).contains("X006"));
+    for _ in 0..5 {
+        assert_eq!(run(), first);
+    }
 }

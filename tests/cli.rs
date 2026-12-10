@@ -1925,6 +1925,8 @@ fn format_alias_works() {
 
 // ── M12: watch mode (no-feature build) ───────────────────────────
 
+// With the feature the command watches until it is interrupted, so this runs without it only.
+#[cfg(not(feature = "watch"))]
 #[test]
 fn watch_flag_without_feature_exits_with_message() {
     let (_parent, dir) = make_skill_dir(
@@ -2515,7 +2517,7 @@ fn validate_plugin_discovers_agents() {
         .assert()
         .failure()
         .stderr(predicate::str::contains("agents/bad.md"))
-        .stderr(predicate::str::contains("`model` is not valid"));
+        .stderr(predicate::str::contains("`model` is not a known value"));
 }
 
 #[test]
