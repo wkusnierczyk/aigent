@@ -421,6 +421,26 @@ Normalizes `SKILL.md` files with canonical YAML key ordering, consistent
 whitespace, and clean formatting. The operation is idempotent — running
 it twice produces no further changes.
 
+What changes:
+
+- The top-level keys of the frontmatter are put in canonical order; each key keeps
+  its value, its comments and its quoting.
+- Trailing whitespace is removed, line endings become LF, runs of three or more blank
+  lines in the body become two, and the file ends with one newline.
+- Two or more trailing spaces after text in the body (a Markdown hard line break)
+  become exactly two, and fenced code blocks are left as they are.
+
+The result is checked before it is written: it must parse to the same frontmatter,
+hold every frontmatter line of the original, and have the same body after the cleanup
+above. Where reordering the keys or removing trailing whitespace would break that (for
+example a value that continues at column 0, or a block scalar with trailing spaces),
+that step is left out. A file whose frontmatter does not parse is not formatted: the
+command reports it and exits 1.
+
+A file is replaced as a whole, through a temporary file beside it, and only if it
+still holds the text that was read. A file that cannot be written is reported, and
+the other files are still formatted.
+
 ```
 $ aigent format my-skill/
 Formatted my-skill/
@@ -946,8 +966,12 @@ With `--format json`, the output has the same shape as without `--llm`, plus:
 | U007 suggestion | `split` | List of `{"file", "content"}`: the proposed files and what moves there |
 | top level | `llm` | `provider` (with model), `text_cut` (boolean), `discarded_description` (the reason, or `null`) |
 
-With `--llm`, JSON is printed also when there are no suggestions, and `applied` says
-whether the file was written.
+In JSON, `applied` says whether the file was written. With `--llm`, JSON is printed
+also when there are no suggestions.
+
+`--apply` adds the `compatibility` field (U001) and changes nothing else: line endings
+and the body stay as they are. Where the field cannot be added safely (a frontmatter
+in flow style, or indented as a whole), nothing is written and the command fails.
 
 ### `validate` — Check skill directories for specification conformance
 
@@ -964,6 +988,12 @@ of a plugin.
 $ aigent validate my-skill/
 (no output — skill is valid)
 ```
+
+`--apply-fixes` fixes a name that is too long, has uppercase letters or repeated
+hyphens (E002, E003, E006), and removes XML/HTML tags from the description (E012).
+Each fix is computed from the parsed value and changes that value only: comments,
+line endings and the body stay as they are. Where a field cannot be edited safely (an
+anchor, a tag, a frontmatter in flow style), nothing is written and a warning says why.
 
 With `--structure` for directory layout checks:
 
