@@ -2586,6 +2586,231 @@ fn test_strength_weak_passes_for_matching_query() {
         .success();
 }
 
+// ── Eval case validation ────────────────────────────────────────────
+
+const EVAL_SKILL: &str =
+    "---\nname: adding-orders\ndescription: Adds up orders. Use when a user asks for a total.\n---\nBody.\n";
+
+/// Copy a fixture's `evals/` folder into `dir`.
+fn add_evals(dir: &std::path::Path, fixture: &str) {
+    fn copy(from: &std::path::Path, to: &std::path::Path) {
+        fs::create_dir_all(to).unwrap();
+        for entry in fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let target = to.join(entry.file_name());
+            if entry.path().is_dir() {
+                copy(&entry.path(), &target);
+            } else {
+                fs::copy(entry.path(), target).unwrap();
+            }
+        }
+    }
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/evals");
+    copy(&fixtures.join(fixture).join("evals"), &dir.join("evals"));
+}
+
+#[test]
+fn validate_checks_evals_only_when_asked() {
+    let (_parent, dir) = make_skill_dir("adding-orders", EVAL_SKILL);
+    add_evals(&dir, "t004-unknown-key");
+    aigent()
+        .args(["validate", dir.to_str().unwrap()])
+        .assert()
+        .success()
+        .stderr(predicate::str::is_match(OK_LINE).unwrap());
+    aigent()
+        .args(["validate", dir.to_str().unwrap(), "--evals"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "evals/orders-total/prompt.md: unknown key `max_turn`",
+        ));
+}
+
+#[test]
+fn validate_evals_clean_suite() {
+    let (_parent, dir) = make_skill_dir("adding-orders", EVAL_SKILL);
+    for _ in 0..2 {
+        // The first pass has no evals/ folder at all.
+        aigent()
+            .args(["validate", dir.to_str().unwrap(), "--evals"])
+            .assert()
+            .success()
+            .stderr(predicate::str::is_match(OK_LINE).unwrap());
+        add_evals(&dir, "clean");
+    }
+}
+
+#[test]
+fn validate_evals_json_has_the_codes() {
+    let (_parent, dir) = make_skill_dir("adding-orders", EVAL_SKILL);
+    add_evals(&dir, "t013-ignored-key");
+    let output = aigent()
+        .args(["validate", "--evals", "--format", "json"])
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "a warning must not fail the run");
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let diag = &json[0]["diagnostics"][0];
+    assert_eq!(diag["code"], "T013");
+    assert_eq!(diag["severity"], "warning");
+    assert_eq!(diag["field"], "case.yaml");
+    assert_eq!(diag["suggestion"], "Move `max_turns` under `execution:`");
+}
+
+#[test]
+fn check_always_checks_evals() {
+    let (_parent, dir) = make_skill_dir("adding-orders", EVAL_SKILL);
+    let check = |args: &[&str]| {
+        aigent()
+            .arg("check")
+            .arg(&dir)
+            .args(args)
+            .assert()
+            .try_success()
+            .is_ok()
+    };
+    assert!(check(&[]));
+    add_evals(&dir, "t007-no-grader");
+    assert!(!check(&[]));
+    assert!(!check(&["--no-validate"]));
+}
+
+/// The drift job reads `check --recursive --format json`: eval codes are in it.
+#[test]
+fn check_recursive_json_has_the_eval_codes() {
+    let (parent, dir) = make_skill_dir("adding-orders", EVAL_SKILL);
+    add_evals(&dir, "t007-no-grader");
+    let output = aigent()
+        .args(["check", "--recursive", "--format", "json"])
+        .arg(parent.path())
+        .output()
+        .unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let codes: Vec<&str> = json[0]["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|d| d["code"].as_str())
+        .collect();
+    assert!(codes.contains(&"T007"), "{codes:?}");
+}
+
+#[test]
+fn check_accepts_a_suite_of_another_tool() {
+    let (_parent, dir) = make_skill_dir("adding-orders", EVAL_SKILL);
+    let case = dir.join("evals").join("summarize");
+    fs::create_dir_all(&case).unwrap();
+    fs::write(case.join("prompt.md"), "Summarize {{text}}\n").unwrap();
+    aigent()
+        .arg("check")
+        .arg(&dir)
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("info: evals: not checked"))
+        .stderr(predicate::str::contains("summarize").not());
+    aigent()
+        .args(["validate", "--evals"])
+        .arg(&dir)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("evals/summarize: no grader"));
+}
+
+#[test]
+fn validate_plugin_checks_evals_of_skills_and_plugin() {
+    let (_dir, path) = make_plugin_dir(
+        r#"{ "name": "my-plugin", "description": "A test plugin", "version": "1.0.0" }"#,
+    );
+    let skill = path.join("skills").join("adding-orders");
+    fs::create_dir_all(&skill).unwrap();
+    fs::write(skill.join("SKILL.md"), EVAL_SKILL).unwrap();
+    add_evals(&skill, "t019-regex");
+    add_evals(&path, "t005-empty-prompt");
+    let output = aigent()
+        .args(["validate-plugin", "--format", "json"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let codes = |label: &str| -> Vec<&str> {
+        json.as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["path"] == label)
+            .flat_map(|e| e["diagnostics"].as_array().unwrap())
+            .filter_map(|d| d["code"].as_str())
+            .filter(|c| c.starts_with('T'))
+            .collect()
+    };
+    assert_eq!(codes("skills/adding-orders"), ["T019"]);
+    assert_eq!(codes("<evals>"), ["T005"]);
+}
+
+#[test]
+fn validate_fixes_evals_only_when_asked() {
+    let (_parent, dir) = make_skill_dir("adding-orders", EVAL_SKILL);
+    add_evals(&dir, "t010-files-not-staged");
+    let case = dir.join("evals/orders-total");
+    let validate = |args: &[&str]| {
+        aigent()
+            .arg("validate")
+            .arg(&dir)
+            .args(args)
+            .assert()
+            .success()
+    };
+    validate(&["--apply-fixes"]);
+    validate(&["--evals"]).stderr(predicate::str::contains("evals/orders-total/files: "));
+    assert!(!case.join("case.yaml").exists() && !case.join("place-files.sh").exists());
+
+    validate(&["--evals", "--apply-fixes"]).stderr(
+        predicate::str::contains("Applied 2 fix(es) to eval cases in ")
+            .and(predicate::str::contains(
+                "  evals/orders-total/place-files.sh: added",
+            ))
+            .and(predicate::str::contains("evals/orders-total/files: ").not()),
+    );
+    assert!(case.join("case.yaml").exists() && case.join("place-files.sh").exists());
+    validate(&["--evals", "--apply-fixes"]).stderr(predicate::str::is_match(OK_LINE).unwrap());
+}
+
+#[test]
+fn check_fixes_the_evals_that_it_checks() {
+    for extra in [&[][..], &["--no-validate"]] {
+        let (_parent, dir) = make_skill_dir("adding-orders", EVAL_SKILL);
+        add_evals(&dir, "t006-unquoted-version");
+        let check = |args: &[&str]| aigent().arg("check").arg(&dir).args(args).assert();
+        check(extra).failure();
+        check(&[&["--apply-fixes"], extra].concat())
+            .success()
+            .stderr(predicate::str::contains(
+                "evals/orders-total/case.yaml: quoted `schema_version`",
+            ));
+        check(extra).success();
+    }
+}
+
+#[test]
+fn apply_fixes_leaves_a_suite_of_another_tool_alone() {
+    let (_parent, dir) = make_skill_dir("adding-orders", EVAL_SKILL);
+    let case = dir.join("evals").join("summarize");
+    fs::create_dir_all(case.join("files")).unwrap();
+    fs::write(case.join("prompt.md"), "Summarize {{text}}\n").unwrap();
+    fs::write(case.join("files").join("a.txt"), "x\n").unwrap();
+    let run = |args: &[&str]| aigent().args(args).arg(&dir).assert();
+    let note = "note: evals: left alone, because it does not look like a suite for";
+    run(&["check", "--apply-fixes"])
+        .success()
+        .stderr(predicate::str::contains(note));
+    run(&["validate", "--evals", "--apply-fixes"])
+        .failure()
+        .stderr(predicate::str::contains(note).and(predicate::str::contains("Applied").not()));
+    assert_eq!(fs::read_dir(&case).unwrap().count(), 2);
+}
+
 // ── Trigger eval sets (#186) ───────────────────────────────────────
 
 /// Copy the trigger-evals fixture skill into a temp dir. Returns the skill
@@ -3023,4 +3248,51 @@ fn llm_generate_keeps_an_existing_tests_yml() {
         fs::read_to_string(dir.join("tests.yml")).unwrap(),
         "queries: []\n"
     );
+}
+
+// ── Costly YAML (#222) ──────────────────────────────────────────────
+
+#[test]
+fn deeply_nested_yaml_is_reported_not_parsed() {
+    let deep = "[".repeat(300_000);
+    let (_parent, dir) = make_skill_dir(
+        "deep-skill",
+        &format!("---\nname: deep-skill\ndescription: {deep}\n---\nBody.\n"),
+    );
+    for command in ["validate", "check", "score"] {
+        aigent().arg(command).arg(&dir).assert().failure();
+    }
+    let output = aigent()
+        .args(["validate", "--format", "json"])
+        .arg(&dir)
+        .output()
+        .unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json[0]["diagnostics"][0]["code"], "E000");
+
+    let (_dir, plugin) = make_plugin_dir(r#"{ "name": "my-plugin" }"#);
+    for (folder, code) in [("agents", "A001"), ("commands", "K001")] {
+        fs::create_dir(plugin.join(folder)).unwrap();
+        let text = format!("---\ndescription: {deep}\n---\nBody.\n");
+        fs::write(plugin.join(folder).join("deep.md"), text).unwrap();
+        aigent()
+            .args(["validate-plugin", "--format", "json"])
+            .arg(&plugin)
+            .assert()
+            .failure()
+            .stdout(predicate::str::contains(code))
+            .stdout(
+                predicate::str::contains("too many brackets")
+                    .or(predicate::str::contains("larger than 256 KiB")),
+            );
+    }
+
+    let (_parent, dir) = make_skill_dir("good-skill", EVAL_SKILL);
+    fs::write(dir.join("tests.yml"), format!("queries: {deep}\n")).unwrap();
+    aigent()
+        .arg("test")
+        .arg(&dir)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("too many brackets"));
 }

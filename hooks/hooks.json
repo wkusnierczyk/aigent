@@ -1,5 +1,5 @@
 {
-  "description": "Auto-validate SKILL.md files after Write/Edit operations",
+  "description": "Auto-validate SKILL.md files, and the eval cases under a skill's evals/ folder, after Write/Edit operations",
   "hooks": {
     "PostToolUse": [
       {
@@ -7,7 +7,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "command -v jq >/dev/null 2>&1 || exit 0; file=\"$(jq -r '.tool_input.file_path // empty')\" && [ -n \"$file\" ] && echo \"$file\" | grep -q 'SKILL\\.md$' && command -v aigent >/dev/null 2>&1 && aigent validate \"$(dirname \"$file\")\" 2>&1 || true"
+            "command": "command -v jq >/dev/null 2>&1 || exit 0\ncommand -v aigent >/dev/null 2>&1 || exit 0\nfile=\"$(jq -r '.tool_input.file_path // empty' 2>/dev/null)\" || exit 0\n[ -n \"$file\" ] || exit 0\ncase \"$file\" in\n  SKILL.md|*/SKILL.md)\n    aigent validate -- \"$(dirname -- \"$file\")\" 2>&1\n    ;;\n  *)\n    dir=\"$(dirname -- \"$file\")\"\n    while [ \"$dir\" != \"$(dirname -- \"$dir\")\" ]; do\n      if [ -f \"$dir/SKILL.md\" ]; then\n        case \"${file#\"$dir\"/}\" in\n          evals/*) aigent validate --evals -- \"$dir\" 2>&1 ;;\n        esac\n        exit 0\n      fi\n      dir=\"$(dirname -- \"$dir\")\"\n    done\n    ;;\nesac\nexit 0"
           }
         ]
       }

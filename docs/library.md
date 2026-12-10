@@ -8,6 +8,12 @@ use std::path::Path;
 // Validate a skill directory
 let errors = aigent::validate(Path::new("my-skill"));
 
+// Check the skill's eval cases (the `claude plugin eval` layout)
+let eval_diags = aigent::validate_cases(Path::new("my-skill"));
+
+// Fix the eval case faults that have one right answer
+let fixes = aigent::fix_cases(Path::new("my-skill"));
+
 // Read skill properties
 let props = aigent::read_properties(Path::new("my-skill")).unwrap();
 
