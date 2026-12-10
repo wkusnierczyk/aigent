@@ -729,6 +729,9 @@ Exported 8 queries to trigger-evals.json
 
 An existing file is not overwritten unless `--force` is given.
 
+aigent reads files of at most 1 MiB. If the result of `--import` or `--export` would be
+larger, nothing is written and the command fails.
+
 ### `upgrade` — Detect and apply best-practice improvements
 
 Checks for recommended-but-optional fields and patterns. Suggestions are

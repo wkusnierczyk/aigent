@@ -10,6 +10,13 @@ use crate::models::SkillProperties;
 /// Maximum file size for SKILL.md and related files (1 MiB).
 const MAX_FILE_SIZE: u64 = 1_048_576;
 
+/// Returns `true` if a file of `len` bytes is too large for [`read_file_checked`].
+///
+/// Code that writes a file for aigent to read later checks this first.
+pub(crate) fn exceeds_size_limit(len: u64) -> bool {
+    len > MAX_FILE_SIZE
+}
+
 /// Reads a file with a size check, returning an error if the file exceeds 1 MiB.
 ///
 /// This prevents memory exhaustion from maliciously large files.
@@ -17,7 +24,7 @@ pub(crate) fn read_file_checked(path: &Path) -> Result<String> {
     let metadata = std::fs::metadata(path).map_err(|e| AigentError::Parse {
         message: format!("cannot read {}: {e}", path.display()),
     })?;
-    if metadata.len() > MAX_FILE_SIZE {
+    if exceeds_size_limit(metadata.len()) {
         return Err(AigentError::Parse {
             message: format!("file exceeds 1 MiB size limit: {}", path.display()),
         });

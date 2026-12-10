@@ -14,7 +14,7 @@ use serde_yaml_ng::Value;
 
 use crate::errors::{AigentError, Result};
 use crate::fs_util::is_regular_file;
-use crate::parser::{read_file_checked, read_properties};
+use crate::parser::{exceeds_size_limit, read_file_checked, read_properties};
 use crate::test_runner::{
     fixture_path, parse_queries, read_queries, render_fixture, run_queries, MatchStrength,
     TestSuiteResult, TriggerQuery,
@@ -123,7 +123,8 @@ pub fn run_eval_set(skill_dir: &Path, eval_set: &Path) -> Result<TestSuiteResult
 ///
 /// Returns an error if the eval set, `SKILL.md` or an existing `tests.yml`
 /// cannot be read or parsed, or if `tests.yml` is not a regular file or cannot
-/// be written.
+/// be written. Also returns an error, and leaves `tests.yml` as it was, if the
+/// result would be one that aigent refuses to read, such as a file over 1 MiB.
 pub fn import_eval_set(skill_dir: &Path, eval_set: &Path) -> Result<ImportResult> {
     let imported = read_eval_set(eval_set)?;
     let props = read_properties(skill_dir)?;
@@ -158,11 +159,16 @@ pub fn import_eval_set(skill_dir: &Path, eval_set: &Path) -> Result<ImportResult
     match content {
         Some(content) => {
             let (updated, rewritten) = append_queries(&content, &new)?;
+            check_readable(&result.path, &updated)?;
+            parse_queries(&updated)?;
             std::fs::write(&result.path, updated)?;
             result.rewritten = rewritten;
         }
         None => {
-            write_new(&result.path, &render_fixture(&props.name, &new)?)?;
+            let fixture = render_fixture(&props.name, &new)?;
+            check_readable(&result.path, &fixture)?;
+            parse_queries(&fixture)?;
+            write_new(&result.path, &fixture)?;
             result.created = true;
         }
     }
@@ -177,8 +183,9 @@ pub fn import_eval_set(skill_dir: &Path, eval_set: &Path) -> Result<ImportResult
 /// # Errors
 ///
 /// Returns [`AigentError::AlreadyExists`] if `eval_set` exists and `overwrite`
-/// is false, and other errors if `tests.yml` cannot be read or parsed or the
-/// eval set cannot be written.
+/// is false, and other errors if `tests.yml` cannot be read or parsed, the eval
+/// set cannot be written, or it would be over the 1 MiB that aigent reads. An
+/// existing file is left as it was in all these cases but a failed write.
 pub fn export_eval_set(skill_dir: &Path, eval_set: &Path, overwrite: bool) -> Result<ExportResult> {
     let queries = read_queries(skill_dir)?;
 
@@ -202,6 +209,7 @@ pub fn export_eval_set(skill_dir: &Path, eval_set: &Path, overwrite: bool) -> Re
         message: format!("failed to write eval set: {e}"),
     })?;
     json.push('\n');
+    check_readable(eval_set, &json)?;
 
     if overwrite {
         std::fs::write(eval_set, json)?;
@@ -249,6 +257,19 @@ fn merge(
         }
     }
     new
+}
+
+/// Refuse content that [`read_file_checked`] would not read back.
+fn check_readable(path: &Path, content: &str) -> Result<()> {
+    if exceeds_size_limit(content.len() as u64) {
+        return Err(AigentError::Parse {
+            message: format!(
+                "not written, because it would exceed the 1 MiB size limit: {}",
+                path.display()
+            ),
+        });
+    }
+    Ok(())
 }
 
 /// Create a file, failing with `AlreadyExists` if the path is taken.
@@ -512,6 +533,43 @@ mod tests {
         assert_eq!(fs::read_to_string(&target).unwrap(), "queries: []\n");
     }
 
+    /// An eval set that is below the limit, with queries of 100 bytes.
+    fn large_set(dir: &Path, prefix: &str) -> PathBuf {
+        let entries: Vec<EvalSetEntry> = (0..7000)
+            .map(|i| EvalSetEntry {
+                query: format!("{prefix}{i:0>99}"),
+                should_trigger: true,
+            })
+            .collect();
+        write_set(dir, &serde_json::to_string(&entries).unwrap())
+    }
+
+    #[test]
+    fn import_does_not_write_a_file_too_large_to_read() {
+        let (parent, dir) = make_skill(None);
+        let path = dir.join("tests.yml");
+        import_eval_set(&dir, &large_set(parent.path(), "a")).unwrap();
+        let before = fs::read(&path).unwrap();
+
+        let error = import_eval_set(&dir, &large_set(parent.path(), "b")).unwrap_err();
+        assert!(error.to_string().contains("1 MiB"), "{error}");
+        assert!(fs::read(&path).unwrap() == before, "the file was changed");
+        assert_eq!(read_queries(&dir).unwrap().len(), 7000);
+    }
+
+    #[test]
+    fn import_does_not_create_a_file_too_large_to_read() {
+        let (parent, dir) = make_skill(None);
+        // YAML indents each line of a text.
+        let lines = r"x\n".repeat(250_000);
+        let json = format!(r#"[{{"query": "{lines}", "should_trigger": true}}]"#);
+        let set = write_set(parent.path(), &json);
+        assert!(!exceeds_size_limit(fs::metadata(&set).unwrap().len()));
+        let error = import_eval_set(&dir, &set).unwrap_err();
+        assert!(error.to_string().contains("1 MiB"), "{error}");
+        assert!(!dir.join("tests.yml").exists());
+    }
+
     // ── appending to tests.yml ───────────────────────────────────────
 
     #[test]
@@ -633,6 +691,21 @@ mod tests {
                 {"query": "c", "should_trigger": true},
             ])
         );
+    }
+
+    #[test]
+    fn export_does_not_write_a_file_too_large_to_read() {
+        // Pretty JSON takes more room than YAML.
+        let item = "- {input: a, should_match: true}\n";
+        let (parent, dir) = make_skill(Some(&format!("queries:\n{}", item.repeat(20_000))));
+        let existing = write_set(parent.path(), "keep");
+        let missing = parent.path().join("missing.json");
+        for (path, overwrite) in [(&existing, true), (&missing, false)] {
+            let error = export_eval_set(&dir, path, overwrite).unwrap_err();
+            assert!(error.to_string().contains("1 MiB"), "{error}");
+        }
+        assert_eq!(fs::read_to_string(&existing).unwrap(), "keep");
+        assert!(!missing.exists());
     }
 
     #[test]
