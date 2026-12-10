@@ -89,7 +89,7 @@ what "success" means for each command. A wrong command line gives 2, and a run w
 
 | Command | Exit 0 | Exit 1 |
 |---------|--------|--------|
-| `build` | Plugin assembled with every requested skill | A skill cannot be built (missing, unreadable, unusable or duplicate name), validation errors with `--validate`, or I/O error |
+| `build` | Plugin assembled with every requested skill | A skill cannot be built (missing, unreadable, a name unsafe as a folder name, a duplicate name), validation errors with `--validate`, or I/O error |
 | `check` | No errors | Errors found (warnings do not affect exit code) |
 | `doc` | Catalog generated | I/O error |
 | `format` | All files already formatted | Files were reformatted (with `--check`) or error |
@@ -331,11 +331,15 @@ The folder of a skill is named after the `name` in its `SKILL.md`, so the build 
 before it writes anything, when:
 
 - a requested directory has no `SKILL.md`, or it cannot be parsed;
-- a name does not pass the name rules of `validate` (lowercase letters, digits and single
-  hyphens), or is a device name on Windows (`con`, `nul`, `com1`, ...);
-- two skills have the same name;
+- a name is not safe as a folder name: empty, with control characters, a path separator
+  or `:`, `.` or `..`, a leading or trailing dot or space, or a device name on Windows
+  (`con`, `nul`, `com1`, ...);
+- two skills have the same name, compared without case;
 - a skill would be built onto itself (`aigent build skills/foo --output .`), or lies inside
   a folder the build would replace.
+
+A name that is safe but invalid by the specification (uppercase letters, a reserved word,
+too long) still builds, with a warning for each diagnostic; `--validate` makes it an error.
 
 The error lists every such skill with its path and the reason. With `--validate`, the skills
 are checked before they reach the output, and the error lists the diagnostics of each skill
@@ -358,7 +362,9 @@ Building into a folder that already holds a plugin:
   left in place, with a warning for each: they still ship with the plugin.
 
 What is not copied is reported as a warning on stderr: symbolic links, anything that is
-neither a file nor a directory, and hidden entries and `target` at the top of a skill. The
+neither a file nor a directory, and hidden entries at the top of a skill. The expected ones
+there (`.git`, `.gitignore`, `.DS_Store` and a `target` directory) are left out without a
+warning. The
 output directory is skipped without a warning when it lies inside the skill, as with the
 defaults (`aigent build` in a skill directory builds `.` into `./dist`). A skill nested more
 than 10 directories deep fails the build, and the error names the path.

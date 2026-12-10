@@ -86,8 +86,11 @@ struct Skill {
 /// - each `skills/<name>/` that is built replaces the folder of that name as a whole;
 /// - other entries of `skills/` are left in place, with a warning for each.
 ///
-/// Entries of a skill that are not copied (symbolic links, hidden entries and `target` at the
-/// top of the skill, anything that is neither a file nor a directory) are reported as warnings.
+/// Entries of a skill that are not copied (symbolic links, hidden entries at the top of the
+/// skill, anything that is neither a file nor a directory) are reported as warnings, except
+/// `.git`, `.gitignore`, `.DS_Store` and a `target` directory at the top of the skill, which
+/// are left out without one. A name that is safe but invalid by the specification gives a
+/// warning for each diagnostic.
 /// The output directory itself is skipped when it lies inside a skill.
 ///
 /// # Errors
@@ -95,7 +98,8 @@ struct Skill {
 /// Returns an error, before anything is written, if:
 /// - no skill directory is given;
 /// - a directory has no `SKILL.md`, or it cannot be read;
-/// - a skill name does not pass name validation (it becomes a folder name);
+/// - a skill name is not safe as a folder name (empty, control characters, a path separator,
+///   `:`, a leading or trailing dot or space, a Windows device name);
 /// - two skills have the same name, compared without case;
 /// - a skill would be built onto itself, or lies inside a folder the build would replace.
 ///
@@ -109,7 +113,7 @@ pub fn assemble_plugin(skill_dirs: &[&Path], opts: &AssembleOptions) -> Result<A
         return Err(build_error("no skill directories provided"));
     }
 
-    let skills = collect_skills(skill_dirs)?;
+    let (skills, mut warnings) = collect_skills(skill_dirs)?;
     let out = &opts.output_dir;
     let skills_dir = out.join("skills");
     refuse_overlap(&skills, &skills_dir)?;
@@ -117,7 +121,6 @@ pub fn assemble_plugin(skill_dirs: &[&Path], opts: &AssembleOptions) -> Result<A
     std::fs::create_dir_all(&skills_dir).map_err(|e| io_error("create", &skills_dir, &e))?;
     let staging = create_staging_dir(&skills_dir)?;
 
-    let mut warnings: Vec<AssembleWarning> = Vec::new();
     let built = stage_and_install(&skills, opts, &skills_dir, &staging, &mut warnings);
     // The staging folder is ours: remove it whether the build worked or not.
     let _ = std::fs::remove_dir_all(&staging);
@@ -187,8 +190,9 @@ fn io_error(action: &str, path: &Path, error: &std::io::Error) -> AigentError {
 
 /// Reads every requested skill. Any that cannot be built is an error that names all of them:
 /// a plugin with a skill missing must not look like a success.
-fn collect_skills(skill_dirs: &[&Path]) -> Result<Vec<Skill>> {
+fn collect_skills(skill_dirs: &[&Path]) -> Result<(Vec<Skill>, Vec<AssembleWarning>)> {
     let mut skills: Vec<Skill> = Vec::new();
+    let mut warnings: Vec<AssembleWarning> = Vec::new();
     let mut problems: Vec<String> = Vec::new();
     // Folder names are compared without case, as on macOS and Windows.
     let mut seen: HashMap<String, PathBuf> = HashMap::new();
@@ -212,11 +216,20 @@ fn collect_skills(skill_dirs: &[&Path]) -> Result<Vec<Skill>> {
             continue;
         }
         seen.insert(key, dir.to_path_buf());
+        // A name that is only invalid by the specification still builds; say what is wrong.
+        warnings.extend(
+            name_diagnostics(&skill.name)
+                .into_iter()
+                .map(|message| AssembleWarning {
+                    dir: dir.to_path_buf(),
+                    message: one_line(&message),
+                }),
+        );
         skills.push(skill);
     }
 
     if problems.is_empty() {
-        return Ok(skills);
+        return Ok((skills, warnings));
     }
     let lines: Vec<String> = problems
         .iter()
@@ -236,12 +249,10 @@ fn read_skill(dir: &Path) -> std::result::Result<Skill, String> {
         return Err("no SKILL.md found".into());
     };
     let props = read_properties(dir).map_err(|e| e.to_string())?;
-    let problems = name_problems(&props.name);
-    if !problems.is_empty() {
+    if let Some(reason) = unsafe_name_reason(&props.name) {
         return Err(format!(
-            "skill name '{}' cannot be used as a folder name: {}",
-            props.name,
-            problems.join("; ")
+            "skill name '{}' cannot be used as a folder name: {reason}",
+            props.name
         ));
     }
     Ok(Skill {
@@ -251,28 +262,53 @@ fn read_skill(dir: &Path) -> std::result::Result<Skill, String> {
     })
 }
 
-/// Why a skill name cannot be used as a folder name; empty when it can.
+/// Why a skill name cannot be used as a folder name; `None` when it can.
 ///
-/// The name must pass the validator's name rules (lowercase letters, digits and single
-/// hyphens, at most 64 characters), which leave no room for separators, drive prefixes or
-/// control characters. Names that Windows reserves for devices are refused as well.
-fn name_problems(name: &str) -> Vec<String> {
+/// This is about safety only, on every platform the plugin may be built or installed on: the
+/// name must stay one folder inside `skills/`. Whether the name follows the specification is
+/// a matter for the validator (see [`name_diagnostics`]).
+fn unsafe_name_reason(name: &str) -> Option<&'static str> {
+    if name.is_empty() {
+        return Some("it is empty");
+    }
+    if name.chars().any(char::is_control) {
+        return Some("it contains control characters");
+    }
+    if name.contains(['/', '\\']) {
+        return Some("it contains a path separator");
+    }
+    if name.contains(':') {
+        return Some("it contains ':'");
+    }
+    if name == "." || name == ".." {
+        return Some("it is a relative path, not a name");
+    }
+    if name.starts_with(['.', ' ']) || name.ends_with(['.', ' ']) {
+        return Some("it starts or ends with a dot or a space");
+    }
+    if is_windows_device_name(name) {
+        return Some("it is reserved for a device on Windows");
+    }
+    None
+}
+
+/// What the validator has against the name by the specification (uppercase letters, a
+/// reserved word, the length and so on). These do not stop a build without `validate`.
+fn name_diagnostics(name: &str) -> Vec<String> {
     let mut metadata = HashMap::new();
     metadata.insert("name".to_string(), Value::String(name.to_string()));
-    let mut problems: Vec<String> = crate::validator::validate_metadata(&metadata, None)
+    crate::validator::validate_metadata(&metadata, None)
         .into_iter()
         .filter(|d| d.is_error() && d.field == Some("name"))
         .map(|d| d.message)
-        .collect();
-    if is_windows_device_name(name) {
-        problems.push("name is reserved for a device on Windows".into());
-    }
-    problems
+        .collect()
 }
 
-/// `con`, `prn`, `aux`, `nul`, `com1` to `com9` and `lpt1` to `lpt9`, in any case.
+/// `con`, `prn`, `aux`, `nul`, `com1` to `com9` and `lpt1` to `lpt9`, in any case, also with
+/// an extension (`nul.txt` is the device too).
 fn is_windows_device_name(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
+    let stem = name.split('.').next().unwrap_or(name).trim_end_matches(' ');
+    let lower = stem.to_ascii_lowercase();
     if matches!(lower.as_str(), "con" | "prn" | "aux" | "nul") {
         return true;
     }
@@ -443,7 +479,7 @@ impl Copier {
     /// Copy non-SKILL.md files from source dir to destination dir.
     ///
     /// Copies reference files, scripts, etc. that the skill may depend on.
-    /// Leaves out hidden entries and the `target/` directory, with a warning.
+    /// Leaves out hidden entries (with a warning, but for the usual ones) and `target/`.
     fn copy_skill_files(&mut self, src: &Path, dest: &Path) -> Result<()> {
         for entry in std::fs::read_dir(src).map_err(|e| io_error("read", src, &e))? {
             let entry = entry.map_err(|e| io_error("read", src, &e))?;
@@ -458,12 +494,14 @@ impl Copier {
             if self.is_output(&src_path) {
                 continue;
             }
-            if name_str.starts_with('.') {
-                self.not_copied(src_path, "hidden entry");
+            // Expected next to a skill and never a part of it: left out without a word.
+            if matches!(name_str.as_ref(), ".git" | ".gitignore" | ".DS_Store")
+                || (name_str == "target" && is_regular_dir(&src_path))
+            {
                 continue;
             }
-            if name_str == "target" {
-                self.not_copied(src_path, "build directory");
+            if name_str.starts_with('.') {
+                self.not_copied(src_path, "hidden entry");
                 continue;
             }
             self.copy_entry(&src_path, &dest.join(&name), 0)?;
@@ -949,7 +987,7 @@ mod tests {
     }
 
     #[test]
-    fn name_problems_refuses_what_is_unsafe_as_a_folder_name() {
+    fn unsafe_names_are_refused_as_folder_names() {
         for name in [
             "../etc/passwd",
             "foo/bar",
@@ -959,21 +997,121 @@ mod tests {
             "",
             "C:evil",
             "a\u{1b}[2Jb",
-            "a b",
-            "Foo",
-            "skill_with_underscores",
+            "a\nb",
+            ".hidden",
+            "dot.",
+            " space",
+            "space ",
             "nul",
             "com1",
             "LPT9",
+            "nul.txt",
         ] {
-            assert!(
-                !name_problems(name).is_empty(),
-                "{name:?} should be refused"
-            );
+            assert!(unsafe_name_reason(name).is_some(), "{name:?} is unsafe");
         }
-        for name in ["my-skill", "a", "com0", "comet", "console"] {
-            assert!(name_problems(name).is_empty(), "{name:?} should pass");
+        for name in [
+            "my-skill",
+            "a",
+            "com0",
+            "comet",
+            "console",
+            "Foo",
+            "a b",
+            "claude-helper",
+            "skill_with_underscores",
+            "a..b",
+        ] {
+            assert!(unsafe_name_reason(name).is_none(), "{name:?} is safe");
         }
+    }
+
+    #[test]
+    fn assemble_builds_a_name_that_is_only_invalid_by_the_specification() {
+        let parent = tempdir().unwrap();
+        let skill = make_skill(
+            parent.path(),
+            "src",
+            "---\nname: Claude_Helper\ndescription: Does things\n---\nBody.\n",
+        );
+        let out = parent.path().join("output");
+        let mut opts = AssembleOptions {
+            output_dir: out.clone(),
+            name: None,
+            validate: false,
+        };
+        let result = assemble_plugin(&[skill.as_path()], &opts).unwrap();
+        assert!(out.join("skills/Claude_Helper/SKILL.md").is_file());
+        let messages: Vec<&str> = result.warnings.iter().map(|w| w.message.as_str()).collect();
+        assert!(
+            messages.iter().any(|m| m.contains("uppercase")),
+            "{messages:?}"
+        );
+        assert!(result.warnings.iter().all(|w| w.dir == skill));
+
+        // With validation the same skill fails, and the earlier build stays.
+        opts.validate = true;
+        let err = assemble_plugin(&[skill.as_path()], &opts)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("uppercase"), "{err}");
+        assert!(out.join("skills/Claude_Helper/SKILL.md").is_file());
+    }
+
+    #[test]
+    fn assemble_refuses_names_that_differ_only_in_case() {
+        let parent = tempdir().unwrap();
+        let lower = make_skill(
+            parent.path(),
+            "one",
+            "---\nname: helper\ndescription: Mine\n---\nBody.\n",
+        );
+        let upper = make_skill(
+            parent.path(),
+            "two",
+            "---\nname: Helper\ndescription: Theirs\n---\nBody.\n",
+        );
+        let out = parent.path().join("output");
+        let opts = AssembleOptions {
+            output_dir: out.clone(),
+            name: None,
+            validate: false,
+        };
+        let err = assemble_plugin(&[lower.as_path(), upper.as_path()], &opts)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("same name"), "{err}");
+        assert!(!out.exists());
+    }
+
+    #[test]
+    fn expected_entries_are_left_out_without_a_warning() {
+        let parent = tempdir().unwrap();
+        let skill = make_skill(
+            parent.path(),
+            "my-skill",
+            "---\nname: my-skill\ndescription: Does things\n---\nBody.\n",
+        );
+        fs::create_dir(skill.join(".git")).unwrap();
+        fs::write(skill.join(".git/HEAD"), "x").unwrap();
+        fs::write(skill.join(".gitignore"), "x").unwrap();
+        fs::write(skill.join(".DS_Store"), "x").unwrap();
+        fs::create_dir(skill.join("target")).unwrap();
+        fs::write(skill.join("target/out"), "x").unwrap();
+        fs::write(skill.join(".env"), "x").unwrap();
+        let out = parent.path().join("output");
+        let opts = AssembleOptions {
+            output_dir: out.clone(),
+            name: None,
+            validate: false,
+        };
+        let result = assemble_plugin(&[skill.as_path()], &opts).unwrap();
+        let entries: Vec<_> = fs::read_dir(out.join("skills/my-skill"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(entries, ["SKILL.md"]);
+        assert_eq!(result.warnings.len(), 1, "{:?}", result.warnings);
+        assert_eq!(result.warnings[0].dir, skill.join(".env"));
     }
 
     fn copier() -> Copier {

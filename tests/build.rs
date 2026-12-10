@@ -177,8 +177,7 @@ fn build_warns_about_skills_left_from_an_earlier_build() {
 fn build_refuses_two_skills_with_the_same_name() {
     let root = tempdir().unwrap();
     let mine = make_skill(root.path(), "mine", "helper");
-    // The same name in another Unicode form (a full-width first letter).
-    let theirs = make_skill(root.path(), "theirs", "\u{ff48}elper");
+    let theirs = make_skill(root.path(), "theirs", "Helper");
     let out = root.path().join("out");
 
     aigent()
@@ -194,10 +193,10 @@ fn build_refuses_two_skills_with_the_same_name() {
 }
 
 #[test]
-fn build_refuses_a_name_that_fails_name_validation() {
+fn build_refuses_a_name_that_is_unsafe_as_a_folder_name() {
     let root = tempdir().unwrap();
     let out = root.path().join("out");
-    for (i, name) in ["\"a\\e[2Jb\"", "\"C:evil\"", "Foo", "a b"]
+    for (i, name) in ["\"a\\e[2Jb\"", "\"C:evil\"", "\".hidden\"", "nul"]
         .iter()
         .enumerate()
     {
@@ -208,10 +207,37 @@ fn build_refuses_a_name_that_fails_name_validation() {
             .assert()
             .failure()
             .stderr(predicate::str::contains(format!("s{i}")))
-            .stderr(predicate::str::contains("name"))
+            .stderr(predicate::str::contains("folder name"))
             .stderr(predicate::str::contains('\u{1b}').not());
     }
     assert!(!out.exists());
+}
+
+#[test]
+fn build_accepts_a_name_that_is_only_invalid_by_the_specification() {
+    let root = tempdir().unwrap();
+    let skill = make_skill(root.path(), "src", "claude-Helper");
+    let out = root.path().join("out");
+    let build = || {
+        let mut cmd = aigent();
+        cmd.args(["build", skill.to_str().unwrap(), "--output"])
+            .arg(&out);
+        cmd
+    };
+
+    build()
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("warning:"))
+        .stderr(predicate::str::contains("uppercase"))
+        .stderr(predicate::str::contains("reserved word"));
+    assert!(out.join("skills/claude-Helper/SKILL.md").is_file());
+
+    build()
+        .arg("--validate")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("uppercase"));
 }
 
 // ── Nothing is left out without a word ──────────────────────────────
@@ -286,6 +312,10 @@ fn build_warns_for_each_entry_it_does_not_copy() {
     let root = tempdir().unwrap();
     let skill = make_skill(root.path(), "foo", "foo");
     fs::write(skill.join(".hidden"), "x").unwrap();
+    fs::write(skill.join(".gitignore"), "x").unwrap();
+    fs::write(skill.join(".DS_Store"), "x").unwrap();
+    fs::create_dir(skill.join(".git")).unwrap();
+    fs::create_dir(skill.join("target")).unwrap();
     fs::write(skill.join("kept.md"), "x").unwrap();
     #[cfg(unix)]
     std::os::unix::fs::symlink(skill.join("kept.md"), skill.join("link.md")).unwrap();
@@ -297,7 +327,10 @@ fn build_warns_for_each_entry_it_does_not_copy() {
         .assert()
         .success()
         .stderr(predicate::str::contains(".hidden"))
-        .stderr(predicate::str::contains("not copied"));
+        .stderr(predicate::str::contains("not copied"))
+        .stderr(predicate::str::contains(".git").not())
+        .stderr(predicate::str::contains(".DS_Store").not())
+        .stderr(predicate::str::contains("target").not());
     #[cfg(unix)]
     assert.stderr(predicate::str::contains("link.md"));
     #[cfg(not(unix))]
@@ -305,5 +338,9 @@ fn build_warns_for_each_entry_it_does_not_copy() {
 
     assert!(out.join("skills/foo/kept.md").is_file());
     assert!(!out.join("skills/foo/.hidden").exists());
+    assert!(!out.join("skills/foo/.git").exists());
+    assert!(!out.join("skills/foo/.gitignore").exists());
+    assert!(!out.join("skills/foo/.DS_Store").exists());
+    assert!(!out.join("skills/foo/target").exists());
     assert!(!out.join("skills/foo/link.md").exists());
 }
