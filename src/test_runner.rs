@@ -4,7 +4,7 @@
 //! outcomes. The test runner evaluates each query using the probe infrastructure
 //! and compares against expectations.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::errors::{AigentError, Result};
 use crate::parser::read_file_checked;
@@ -69,26 +69,68 @@ impl MatchStrength {
     }
 }
 
-/// A test fixture parsed from tests.yml.
-#[derive(Debug, serde::Deserialize)]
-struct TestFixture {
+/// The contents of `tests.yml`.
+#[derive(Debug, serde::Deserialize, serde::Serialize)]
+struct TestFixture<Q> {
     /// The list of test queries.
-    queries: Vec<TestQuery>,
+    queries: Q,
 }
 
-/// A single test query from the fixture.
-#[derive(Debug, serde::Deserialize)]
-struct TestQuery {
+/// A query with its expected outcome, whichever file it came from.
+///
+/// This is the one query type behind both `tests.yml` and skill-creator
+/// trigger eval sets (see [`crate::trigger_set`]).
+#[derive(Debug, Clone, PartialEq, serde::Deserialize, serde::Serialize)]
+pub(crate) struct TriggerQuery {
     /// The query string.
-    input: String,
+    pub(crate) input: String,
     /// Whether the query should activate the skill.
-    should_match: bool,
+    pub(crate) should_match: bool,
     /// Optional minimum score threshold (takes precedence over `strength`).
-    #[serde(default)]
-    min_score: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) min_score: Option<f64>,
     /// Optional expected match strength (human-friendly alternative to `min_score`).
-    #[serde(default)]
-    strength: Option<MatchStrength>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) strength: Option<MatchStrength>,
+}
+
+/// Path of a skill's `tests.yml`.
+pub(crate) fn fixture_path(skill_dir: &Path) -> PathBuf {
+    skill_dir.join("tests.yml")
+}
+
+/// Parse the content of a `tests.yml` file.
+pub(crate) fn parse_queries(content: &str) -> Result<Vec<TriggerQuery>> {
+    let fixture: TestFixture<Vec<TriggerQuery>> =
+        serde_yaml_ng::from_str(content).map_err(|e| AigentError::Parse {
+            message: format!("invalid tests.yml: {e}"),
+        })?;
+    Ok(fixture.queries)
+}
+
+/// Read the queries from a skill's `tests.yml`.
+pub(crate) fn read_queries(skill_dir: &Path) -> Result<Vec<TriggerQuery>> {
+    let path = fixture_path(skill_dir);
+    if !path.exists() {
+        return Err(AigentError::Parse {
+            message: format!(
+                "no tests.yml found in {}. Use --generate to create one.",
+                skill_dir.display()
+            ),
+        });
+    }
+    parse_queries(&read_file_checked(&path)?)
+}
+
+/// Render a new `tests.yml` with a header comment.
+pub(crate) fn render_fixture(name: &str, queries: &[TriggerQuery]) -> Result<String> {
+    let yaml =
+        serde_yaml_ng::to_string(&TestFixture { queries }).map_err(|e| AigentError::Parse {
+            message: format!("failed to generate tests.yml: {e}"),
+        })?;
+    Ok(format!(
+        "# Test fixture for {name}\n# Run with: aigent test {name}/\n{yaml}"
+    ))
 }
 
 /// Run a test suite for a skill directory.
@@ -101,27 +143,16 @@ struct TestQuery {
 /// Returns an error if `tests.yml` cannot be found or parsed, or if the
 /// skill directory is invalid.
 pub fn run_test_suite(skill_dir: &Path) -> Result<TestSuiteResult> {
-    let fixture_path = skill_dir.join("tests.yml");
-    if !fixture_path.exists() {
-        return Err(AigentError::Parse {
-            message: format!(
-                "no tests.yml found in {}. Use --generate to create one.",
-                skill_dir.display()
-            ),
-        });
-    }
+    run_queries(skill_dir, &read_queries(skill_dir)?)
+}
 
-    let content = read_file_checked(&fixture_path)?;
-    let fixture: TestFixture =
-        serde_yaml_ng::from_str(&content).map_err(|e| AigentError::Parse {
-            message: format!("invalid tests.yml: {e}"),
-        })?;
-
+/// Run queries through the probe and compare the results with expectations.
+pub(crate) fn run_queries(skill_dir: &Path, queries: &[TriggerQuery]) -> Result<TestSuiteResult> {
     let mut results = Vec::new();
     let mut passed = 0;
     let mut failed = 0;
 
-    for query in &fixture.queries {
+    for query in queries {
         let probe_result = tester::test_skill(skill_dir, &query.input)?;
 
         let actual_match = !matches!(probe_result.query_match, tester::QueryMatch::None);
@@ -174,25 +205,6 @@ pub fn run_test_suite(skill_dir: &Path) -> Result<TestSuiteResult> {
     })
 }
 
-/// Serializable test fixture for generating `tests.yml` via serde.
-#[derive(Debug, serde::Serialize)]
-struct GeneratedFixture {
-    /// The list of test queries.
-    queries: Vec<GeneratedQuery>,
-}
-
-/// A single test query in a generated fixture.
-#[derive(Debug, serde::Serialize)]
-struct GeneratedQuery {
-    /// The query string.
-    input: String,
-    /// Whether the query should activate the skill.
-    should_match: bool,
-    /// Expected match strength.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    strength: Option<MatchStrength>,
-}
-
 /// Generate a starter tests.yml from skill metadata.
 ///
 /// Creates a basic fixture with a positive query derived from the skill
@@ -210,29 +222,21 @@ pub fn generate_fixture(skill_dir: &Path) -> Result<String> {
         .trim()
         .to_lowercase();
 
-    let fixture = GeneratedFixture {
-        queries: vec![
-            GeneratedQuery {
-                input: positive,
-                should_match: true,
-                strength: Some(MatchStrength::Strong),
-            },
-            GeneratedQuery {
-                input: "something completely unrelated to this skill".to_string(),
-                should_match: false,
-                strength: None,
-            },
-        ],
-    };
-
-    let yaml = serde_yaml_ng::to_string(&fixture).map_err(|e| AigentError::Parse {
-        message: format!("failed to generate tests.yml: {e}"),
-    })?;
-
-    Ok(format!(
-        "# Test fixture for {name}\n# Run with: aigent test {name}/\n{yaml}",
-        name = props.name,
-    ))
+    let queries = [
+        TriggerQuery {
+            input: positive,
+            should_match: true,
+            min_score: None,
+            strength: Some(MatchStrength::Strong),
+        },
+        TriggerQuery {
+            input: "something completely unrelated to this skill".to_string(),
+            should_match: false,
+            min_score: None,
+            strength: None,
+        },
+    ];
+    render_fixture(&props.name, &queries)
 }
 
 /// Format test suite results as human-readable text.
@@ -351,8 +355,7 @@ mod tests {
         assert!(yaml.contains("should_match: true"));
         assert!(yaml.contains("should_match: false"));
         // Verify it parses as valid YAML.
-        let fixture: TestFixture = serde_yaml_ng::from_str(&yaml).unwrap();
-        assert_eq!(fixture.queries.len(), 2);
+        assert_eq!(parse_queries(&yaml).unwrap().len(), 2);
     }
 
     // ── MatchStrength tests ─────────────────────────────────────────
@@ -443,8 +446,8 @@ mod tests {
     #[test]
     fn strength_deserializes_from_yaml() {
         let yaml = "queries:\n  - input: test\n    should_match: true\n    strength: weak\n";
-        let fixture: TestFixture = serde_yaml_ng::from_str(yaml).unwrap();
-        assert_eq!(fixture.queries[0].strength, Some(MatchStrength::Weak));
+        let queries = parse_queries(yaml).unwrap();
+        assert_eq!(queries[0].strength, Some(MatchStrength::Weak));
     }
 
     // ── format_text ───────────────────────────────────────────────────
