@@ -528,7 +528,14 @@ fn build_with_provider(
         .map_err(|e| build_error(format!("failed to serialize frontmatter: {e}")))?;
     let content = format!("---\n{yaml}---\n{body}");
 
-    // 8. Validate the text before anything is written.
+    // 8. Validate the text before anything is written. The size limit is the one
+    //    that reading a skill applies: a larger file could not be loaded again.
+    if content.len() as u64 > crate::parser::MAX_FILE_SIZE {
+        return Err(build_error(format!(
+            "generated skill failed validation:\nSKILL.md would exceed the 1 MiB size limit ({} bytes)",
+            content.len()
+        )));
+    }
     let errors: Vec<String> = validate_content(&content, &output_dir, ValidationTarget::Standard)
         .iter()
         .filter(|d| d.is_error())
@@ -1428,6 +1435,19 @@ mod tests {
         };
         let err = build_skill(&spec).unwrap_err().to_string();
         assert!(err.contains("failed validation"), "{err}");
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn build_refuses_a_skill_md_over_the_size_limit() {
+        let parent = tempdir().unwrap();
+        let dir = parent.path().join("pdf-tool");
+        let spec = SkillSpec {
+            purpose: "Process PDF files ".repeat(70_000),
+            ..spec_in(&dir)
+        };
+        let err = build_skill(&spec).unwrap_err().to_string();
+        assert!(err.contains("size limit"), "{}", &err[..err.len().min(200)]);
         assert!(!dir.exists());
     }
 
