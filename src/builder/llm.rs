@@ -93,44 +93,68 @@ pub fn llm_generate_body(
     Ok(body)
 }
 
+/// The number of backticks a line starts with (after indentation), and the rest of it.
+fn fence_run(line: &str) -> (usize, &str) {
+    let line = line.trim();
+    let rest = line.trim_start_matches('`');
+    (line.len() - rest.len(), rest)
+}
+
 /// Remove a Markdown fence that a model put around the whole body.
 ///
-/// Only a fence without a language, or with `markdown` or `md`, counts as a wrapper,
-/// and only when the code blocks inside it are complete; otherwise the text is taken
-/// as a body that starts and ends with a code block of its own.
+/// The text is kept as it is unless the fence is clearly a wrapper:
+///
+/// - A fence labelled `markdown` or `md` is one when the code blocks inside it are
+///   complete.
+/// - A fence without a label is one only when no line inside it is a fence of the
+///   same or a greater length, as Markdown requires of a block that holds other
+///   blocks. Otherwise the text may be a body that starts and ends with code blocks
+///   of its own.
+///
+/// A fence with any other label is a code block of the body.
 fn strip_body_fence(text: &str) -> &str {
     let trimmed = text.trim();
     let Some((first, rest)) = trimmed.split_once('\n') else {
         return trimmed;
     };
-    let Some(info) = first.trim().strip_prefix("```") else {
-        return trimmed;
-    };
-    if !matches!(
-        info.trim().to_ascii_lowercase().as_str(),
-        "" | "markdown" | "md"
-    ) {
+    let (open_len, info) = fence_run(first);
+    if open_len < 3 {
         return trimmed;
     }
-    let Some(inner) = rest.strip_suffix("```") else {
-        return trimmed;
+    let labelled = match info.trim().to_ascii_lowercase().as_str() {
+        "" => false,
+        "markdown" | "md" => true,
+        _ => return trimmed,
     };
-    if !(inner.is_empty() || inner.ends_with('\n')) {
+    // The last line must be a closing fence: backticks only, at least as many.
+    let (inner, last) = match rest.rsplit_once('\n') {
+        Some((inner, last)) => (inner, last),
+        None => ("", rest),
+    };
+    let (close_len, after) = fence_run(last);
+    if close_len < open_len || !after.is_empty() {
         return trimmed;
     }
-    // Inside a wrapper, every block that opens also closes. A fence with a language
-    // can only open a block, so one met inside a block is part of its text.
-    let mut open = false;
-    for line in inner.lines() {
-        if let Some(info) = line.trim().strip_prefix("```") {
+    if labelled {
+        // Inside a wrapper, every block that opens also closes. A fence with a
+        // language can only open a block, so one met inside a block is part of it.
+        let mut open = false;
+        for line in inner.lines() {
+            let (run, info) = fence_run(line);
+            if run < 3 {
+                continue;
+            }
             if !open {
                 open = true;
-            } else if info.trim_matches('`').trim().is_empty() {
+            } else if info.is_empty() {
                 open = false;
             }
         }
-    }
-    if open {
+        if open {
+            return trimmed;
+        }
+    } else if inner.lines().any(|line| fence_run(line).0 >= open_len) {
+        // Two blocks of the body, or a wrapper: it cannot be told, so nothing is cut.
         return trimmed;
     }
     inner.trim()
@@ -254,6 +278,45 @@ mod tests {
             "# T\n\n```bash\nrun\n```",
             "```bash\nrun\n```\n\ntext\n\n```bash\nrun\n```",
             "```\nrun\n```\ntext\n```sh\nrun\n```\nmore\n```\nx\n```",
+        ] {
+            let provider = MockProvider::new(raw);
+            let body = llm_generate_body(&provider, "p", "n", "d").unwrap();
+            assert_eq!(body, raw, "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn body_that_starts_and_ends_with_unlabelled_code_blocks_is_kept() {
+        for raw in [
+            "```\nfirst\n```\n\nSome text.\n\n```\nlast\n```",
+            "```\nfirst\n```\ntext\n```bash\nrun\n```\ntext\n```\nlast\n```",
+            "````\nfirst\n````\ntext\n`````\nlast\n`````",
+        ] {
+            let provider = MockProvider::new(raw);
+            let body = llm_generate_body(&provider, "p", "n", "d").unwrap();
+            assert_eq!(body, raw, "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn unlabelled_wrapper_with_a_longer_fence_is_removed() {
+        for raw in [
+            "````\n# T\n\n```bash\nrun\n```\n````",
+            "````\n# T\n\n```\nrun\n```\n\ntext\n\n```\nrun\n```\n`````",
+        ] {
+            let provider = MockProvider::new(raw);
+            let body = llm_generate_body(&provider, "p", "n", "d").unwrap();
+            assert!(body.starts_with("# T\n\n```"), "{raw:?}: {body:?}");
+            assert!(body.ends_with("run\n```"), "{raw:?}: {body:?}");
+        }
+    }
+
+    #[test]
+    fn a_fence_that_is_not_closed_is_kept() {
+        for raw in [
+            "```markdown\n# T\n\ntext",
+            "````\n# T\n```",
+            "```\n# T\n``` trailing",
         ] {
             let provider = MockProvider::new(raw);
             let body = llm_generate_body(&provider, "p", "n", "d").unwrap();
