@@ -26,12 +26,18 @@ Full Rust API documentation with examples is published at
 | `ImportConflict` | `trigger_set` | Query whose expectation differs between the eval set and `tests.yml` |
 | `ExportResult` | `trigger_set` | Outcome of writing `tests.yml` out as an eval set (count, dropped constraints) |
 | `DroppedConstraint` | `trigger_set` | `min_score` / `strength` of a query that an eval set cannot hold |
+| `ClaudeProbe` | `probe` | Model-backed trigger probe; each trial is a billed model call |
+| `ClaudeOptions` | `probe` | Its settings (runs, threshold, workers, model, timeout, program, cancel flag) |
+| `ProbeQuery` | `probe` | Query with its expectation, if any |
+| `ProbeReport` | `probe` | Results of a probe in the shape of `run_eval.py`, with model ID and CLI version |
+| `QueryReport` | `probe` | Trigger rate of one query, with timed-out and failed trials and the other tools called |
+| `ProbeSummary` | `probe` | Number of queries passed, failed and undecided |
 | `FormatResult` | `formatter` | `SKILL.md` formatting result (changed flag, formatted content) |
 | `AssembleOptions` | `assembler` | Options for skill-to-plugin assembly (output dir, name, validate) |
 | `AssembleResult` | `assembler` | Assembly output (plugin directory, skill count) |
 | `SkillEntry` | `prompt` | Collected skill entry for prompt generation (name, description, location) |
 | `PluginManifest` | `plugin` | Parsed `plugin.json` manifest with path override accessors |
-| `AigentError` | `errors` | Error enum: `Parse`, `Validation`, `Build`, `AlreadyExists`, `Io`, `Yaml` |
+| `AigentError` | `errors` | Error enum: `Parse`, `Validation`, `Build`, `AlreadyExists`, `Io`, `Yaml`, `Probe` |
 | `Result<T>` | `errors` | Convenience alias for `std::result::Result<T, AigentError>` |
 
 ## Functions
@@ -56,6 +62,14 @@ Full Rust API documentation with examples is published at
 | `run_eval_set(&Path, &Path) -> Result<TestSuiteResult>` | `trigger_set` | Run a skill-creator trigger eval set against a skill |
 | `import_eval_set(&Path, &Path) -> Result<ImportResult>` | `trigger_set` | Merge a trigger eval set into a skill's `tests.yml` |
 | `export_eval_set(&Path, &Path, bool) -> Result<ExportResult>` | `trigger_set` | Write a skill's `tests.yml` out as a trigger eval set |
+| `ClaudeProbe::new(ClaudeOptions) -> Result<ClaudeProbe>` | `probe` | Check the options and find the `claude` CLI (no model call) |
+| `ClaudeProbe::run(&Path, &[ProbeQuery], Option<&Path>) -> Result<ProbeReport>` | `probe` | Ask Claude each query; costs money or plan usage, and varies between runs |
+| `trigger_queries(&Path) -> Result<Vec<ProbeQuery>>` | `probe` | Read the queries of a skill's `tests.yml` |
+| `eval_set_queries(&Path) -> Result<Vec<ProbeQuery>>` | `probe` | Read the queries of a trigger eval set |
+| `check_skill(&Path) -> Result<()>` | `probe` | Check that a skill can be probed (no model call) |
+| `format_report(&ProbeReport) -> String` | `probe` | Format a probe with expectations as text |
+| `format_rate(&ProbeReport) -> String` | `probe` | Format a probe of one query as text |
+| `catch_interrupt() -> &'static AtomicBool` | `probe` | For programs: make Ctrl-C set a flag that stops a probe |
 | `validate_structure(&Path) -> Vec<Diagnostic>` | `structure` | Validate directory structure |
 | `detect_conflicts(&[SkillEntry]) -> Vec<Diagnostic>` | `conflict` | Detect cross-skill conflicts |
 | `apply_fixes(&Path, &[Diagnostic]) -> Result<usize>` | `fixer` | Apply automatic fixes |

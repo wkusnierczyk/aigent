@@ -48,11 +48,8 @@ pub struct TestCaseResult {
 const LEXICAL_UNRELIABLE: &str = "lexical-unreliable";
 
 /// What to do about lexical-unreliable queries, shown after the results.
-///
-/// No model-backed engine exists yet. When one lands (`--engine`, #190), name
-/// its flag here and in the `test` section of `docs/cli.md`.
-const LEXICAL_UNRELIABLE_HINT: &str =
-    "word overlap cannot judge these queries; check these with a model-backed run";
+const LEXICAL_UNRELIABLE_HINT: &str = "word overlap cannot judge these queries; \
+     --engine claude asks the model (costs money or plan usage)";
 
 /// Whether the lexical result for a query is one that word overlap is known
 /// not to predict a model's choice for.

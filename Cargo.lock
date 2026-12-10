@@ -23,6 +23,7 @@ version = "0.8.0"
 dependencies = [
  "assert_cmd",
  "clap",
+ "libc",
  "notify",
  "predicates",
  "regex",
@@ -35,6 +36,7 @@ dependencies = [
  "thiserror",
  "unicode-normalization",
  "ureq",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

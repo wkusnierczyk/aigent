@@ -45,8 +45,8 @@ pub mod models;
 pub mod parser;
 /// Plugin ecosystem validation: manifest, hooks, agents, commands.
 pub mod plugin;
-/// Model-backed trigger probe.
-pub(crate) mod probe;
+/// Model-backed trigger probe: asks Claude each query. Costs money or plan usage.
+pub mod probe;
 /// Multi-format prompt generation for LLM injection.
 pub mod prompt;
 /// Quality scoring for skill best-practices compliance.

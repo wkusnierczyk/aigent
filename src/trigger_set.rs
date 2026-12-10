@@ -215,7 +215,7 @@ pub fn export_eval_set(skill_dir: &Path, eval_set: &Path, overwrite: bool) -> Re
 }
 
 /// Read a trigger eval set file.
-fn read_eval_set(path: &Path) -> Result<Vec<TriggerQuery>> {
+pub(crate) fn read_eval_set(path: &Path) -> Result<Vec<TriggerQuery>> {
     let content = read_file_checked(path)?;
     let entries: Vec<EvalSetEntry> =
         serde_json::from_str(&content).map_err(|e| AigentError::Parse {

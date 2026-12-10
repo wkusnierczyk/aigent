@@ -26,7 +26,7 @@ src/
 ├── tester.rs       # Skill activation probing
 ├── test_runner.rs  # Fixture-based test runner
 ├── trigger_set.rs  # skill-creator trigger eval sets (run, import, export)
-├── probe/          # Model-backed trigger probe: claude.rs reads `claude -p` event streams
+├── probe/          # Model-backed trigger probe: claude.rs (event streams), install.rs, process.rs
 ├── prompt.rs       # XML prompt generation
 ├── assembler.rs    # Skill assembly into plugins
 ├── builder/        # Skill builder: deterministic, llm, template, providers/ (anthropic, google, ollama, openai)

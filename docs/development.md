@@ -70,8 +70,10 @@ src/
 ├── fs_util.rs                      # Symlink-safe filesystem helpers
 ├── main.rs                         # CLI entry point (clap)
 ├── probe/
-│   ├── mod.rs                      # Probe module declarations
-│   └── claude.rs                   # Trigger decision from a `claude -p` event stream
+│   ├── mod.rs                      # Model-backed probe: options, trials, report
+│   ├── claude.rs                   # Trigger decision from a `claude -p` event stream
+│   ├── install.rs                  # Copy of the skill under a unique name
+│   └── process.rs                  # Process trees and Ctrl-C (system calls)
 ├── plugin/
 │   ├── mod.rs                      # Plugin module declarations
 │   ├── manifest.rs                 # plugin.json manifest validation
@@ -177,6 +179,18 @@ The `PIN` file next to it names the upstream commit and describes how to update 
 The tests of `src/probe/claude.rs` run over streams in `tests/fixtures/streams/`, recorded by
 `scripts/record-streams.py` from the installed Claude Code CLI against a local stub of the API, so
 they cost nothing. The `README.md` next to them says how to record them again for a newer CLI.
+
+### Tests of `--engine claude`
+
+No test may reach the real `claude`, because that costs money. `tests/claude_engine.rs` compiles
+`tests/support/fake_claude.rs` with `rustc` and runs `aigent` with a `PATH` that holds only this
+stand-in. It replays the recorded streams; words in the query tell it to hang, fail or leave a child
+process behind.
+
+Nothing that the model asks for may run during a trial, not even if `claude` goes on after the
+decision. `scripts/check-tool-denial.py` checks that with the installed CLI and the stub of the
+API (macOS only, no model is called). Run it when you record the streams for a newer CLI, and when
+you change `src/probe/settings.json` or the arguments of `claude`.
 
 ### Upstream drift
 

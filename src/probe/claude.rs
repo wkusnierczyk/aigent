@@ -85,6 +85,24 @@ pub(crate) enum Failure {
     NoReply,
     /// The only `Skill` or `Read` call had an input that does not say what it was for.
     UnreadableCall,
+    /// The CLI did not load the trial skill, so the model could not have called it.
+    SkillNotLoaded,
+}
+
+impl fmt::Display for Failure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Reported { message, .. } => message,
+            Self::EmptyStream => "claude printed nothing",
+            Self::EndedEarly => "claude ended before the model had answered",
+            Self::NoReply => {
+                "claude handled the query itself, as it does with a slash command, and did not \
+                 ask the model"
+            }
+            Self::UnreadableCall => "the model called a skill or file, but not in a readable way",
+            Self::SkillNotLoaded => "claude did not load the skill",
+        })
+    }
 }
 
 /// Decides the outcome of a trial from its stream, a line at a time.
@@ -95,6 +113,7 @@ pub(crate) enum Failure {
 pub(crate) struct StreamParser {
     skill: String,
     outcome: Option<TrialOutcome>,
+    session: Session,
     reply: Reply,
     /// The model has answered at least once.
     replied: bool,
@@ -102,6 +121,15 @@ pub(crate) struct StreamParser {
     lines: usize,
     malformed_lines: usize,
     unknown_events: usize,
+}
+
+/// What the CLI says about its session before it asks the model.
+#[derive(Debug, Default)]
+pub(crate) struct Session {
+    /// The full model ID, also when the model was given as an alias or not at all.
+    pub(crate) model: Option<String>,
+    /// Names of the skills that are loaded, whether or not the model is told about them.
+    pub(crate) skills: Option<Vec<String>>,
 }
 
 /// What has been seen of the reply being streamed.
@@ -121,6 +149,7 @@ impl StreamParser {
         Self {
             skill: skill.to_string(),
             outcome: None,
+            session: Session::default(),
             reply: Reply::default(),
             replied: false,
             unreadable_call: false,
@@ -157,6 +186,12 @@ impl StreamParser {
         self.outcome.unwrap_or(TrialOutcome::Failed(failure))
     }
 
+    /// Takes what the CLI has said about its session so far.
+    #[must_use]
+    pub(crate) fn take_session(&mut self) -> Session {
+        std::mem::take(&mut self.session)
+    }
+
     /// Number of lines so far that are not JSON objects with a `type`. They are skipped.
     #[must_use]
     pub(crate) fn malformed_lines(&self) -> usize {
@@ -178,6 +213,7 @@ impl StreamParser {
             "stream_event" => self.stream_event(&event["event"]),
             "assistant" => self.message(event),
             "result" => Some(self.result(event)),
+            "system" if event["subtype"] == "init" => self.init(event),
             "system" | "user" | "rate_limit_event" | "tool_progress" | "tool_use_summary"
             | "auth_status" | "prompt_suggestion" => None,
             _ => {
@@ -185,6 +221,18 @@ impl StreamParser {
                 None
             }
         }
+    }
+
+    /// The CLI has started and is about to ask the model.
+    fn init(&mut self, event: &Value) -> Option<TrialOutcome> {
+        self.session.model = event["model"].as_str().map(str::to_string);
+        self.session.skills = event["skills"].as_array().map(|skills| {
+            let names = skills.iter().filter_map(Value::as_str);
+            names.map(str::to_string).collect()
+        });
+        // The recordings leave the list out, and other versions may not have it.
+        let missing = matches!(&self.session.skills, Some(s) if !s.contains(&self.skill));
+        missing.then_some(TrialOutcome::Failed(Failure::SkillNotLoaded))
     }
 
     /// An event of the Messages API, passed on as it arrives.
@@ -667,6 +715,25 @@ mod tests {
                 message: "error_during_execution".into(),
                 status: None
             })
+        );
+    }
+
+    #[test]
+    fn the_session_gives_the_model_and_must_have_the_skill() {
+        let mut parser = StreamParser::new(SKILL);
+        parser.push_line(&lines("skill")[0]);
+        let session = parser.take_session();
+        assert_eq!(session.model.as_deref(), Some("claude-sonnet-5-5"));
+        assert_eq!(session.skills, None);
+
+        let init = |skills: &[&str]| {
+            serde_json::json!({"type": "system", "subtype": "init", "skills": skills}).to_string()
+        };
+        let mut parser = StreamParser::new(SKILL);
+        assert_eq!(parser.push_line(init(&["pdf", SKILL])), None);
+        assert_eq!(
+            run(&[init(&["pdf", "trip-planner"])]),
+            TrialOutcome::Failed(Failure::SkillNotLoaded)
         );
     }
 

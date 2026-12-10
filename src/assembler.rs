@@ -11,7 +11,7 @@ use crate::fs_util::{is_regular_dir, is_regular_file};
 use crate::parser::{find_skill_md, read_properties};
 
 /// Maximum recursion depth for directory operations.
-const MAX_RECURSION_DEPTH: usize = 10;
+pub(crate) const MAX_RECURSION_DEPTH: usize = 10;
 
 /// Assembled skill metadata collected during plugin assembly.
 #[derive(Debug)]

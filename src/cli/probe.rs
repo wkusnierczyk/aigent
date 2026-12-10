@@ -1,10 +1,20 @@
 use std::path::PathBuf;
 
-pub(crate) fn run(skill_dirs: Vec<PathBuf>, query: String, format: super::Format) {
+use aigent::probe::{format_rate, ProbeQuery, ProbeReport};
+
+pub(crate) fn run(
+    skill_dirs: Vec<PathBuf>,
+    query: String,
+    format: super::Format,
+    engine: &super::engine::EngineArgs,
+) {
     let dirs: Vec<PathBuf> = skill_dirs
         .iter()
         .map(|p| super::resolve_skill_dir(p))
         .collect();
+    if let Some(options) = engine.claude_options() {
+        return run_claude(dirs, query, format, options);
+    }
     let mut results = Vec::new();
     let mut had_errors = false;
     for dir in &dirs {
@@ -60,4 +70,62 @@ pub(crate) fn run(skill_dirs: Vec<PathBuf>, query: String, format: super::Format
     if had_errors && results.is_empty() {
         std::process::exit(1);
     }
+}
+
+fn run_claude(
+    dirs: Vec<PathBuf>,
+    query: String,
+    format: super::Format,
+    options: aigent::probe::ClaudeOptions,
+) {
+    let query = ProbeQuery {
+        query,
+        should_trigger: None,
+    };
+    let skills = dirs.into_iter().map(|dir| (dir, vec![query.clone()]));
+    let mut reports = Vec::new();
+    let ok = super::engine::run(
+        "aigent probe",
+        options,
+        skills.collect(),
+        None,
+        |report, _| {
+            reports.push(report);
+        },
+    );
+    // Highest rate first, as with the lexical engine
+    reports.sort_by(|a, b| rate(b).total_cmp(&rate(a)));
+    match format {
+        super::Format::Text => {
+            let texts: Vec<String> = reports.iter().map(format_rate).collect();
+            print!("{}", texts.join("\n"));
+        }
+        super::Format::Json => {
+            let json: Vec<_> = reports.iter().map(to_json).collect();
+            if json.len() == 1 {
+                println!("{}", serde_json::to_string_pretty(&json[0]).unwrap());
+            } else {
+                println!("{}", serde_json::to_string_pretty(&json).unwrap());
+            }
+        }
+    }
+    if !ok {
+        std::process::exit(1);
+    }
+}
+
+fn rate(report: &ProbeReport) -> f64 {
+    let rate = report.results.first().and_then(|r| r.trigger_rate);
+    rate.unwrap_or(-1.0)
+}
+
+/// One flat object, with the names the lexical engine uses where it has the same values.
+fn to_json(report: &ProbeReport) -> serde_json::Value {
+    let result = report.results.iter().chain(&report.undecided).next();
+    let mut json = serde_json::to_value(result).unwrap();
+    json["name"] = report.skill_name.clone().into();
+    json["description"] = report.description.clone().into();
+    json["model"] = report.model.clone().into();
+    json["claude_version"] = report.claude_version.clone().into();
+    json
 }

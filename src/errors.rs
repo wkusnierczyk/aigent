@@ -40,6 +40,13 @@ pub enum AigentError {
         /// The path that already exists.
         path: std::path::PathBuf,
     },
+
+    /// A model-backed probe could not run.
+    #[error("{message}")]
+    Probe {
+        /// Description of the problem, such as the message of the `claude` CLI.
+        message: String,
+    },
 }
 
 /// Format validation errors for display.

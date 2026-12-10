@@ -23,8 +23,15 @@ pub(crate) fn run(
     format: super::Format,
     recursive: bool,
     mode: Mode,
+    engine: &super::engine::EngineArgs,
     force: bool,
 ) {
+    let claude = engine.claude_options();
+    if claude.is_some() && (mode.generate || mode.import.is_some() || mode.export.is_some()) {
+        super::engine::usage_error(
+            "--engine claude runs queries; it cannot be used with --generate, --import or --export",
+        );
+    }
     let Mode {
         generate,
         eval_set,
@@ -91,6 +98,10 @@ pub(crate) fn run(
         return;
     }
 
+    if let Some(options) = claude {
+        return run_claude(dirs, eval_set, format, options);
+    }
+
     let mut total_passed = 0;
     let mut total_failed = 0;
     let mut any_error = false;
@@ -132,6 +143,49 @@ pub(crate) fn run(
     }
 
     if total_failed > 0 || any_error {
+        std::process::exit(1);
+    }
+}
+
+fn run_claude(
+    dirs: Vec<PathBuf>,
+    eval_set: Option<PathBuf>,
+    format: super::Format,
+    options: aigent::probe::ClaudeOptions,
+) {
+    let mut ok = true;
+    let mut skills = Vec::new();
+    for dir in dirs {
+        let queries = match &eval_set {
+            Some(file) => aigent::probe::eval_set_queries(file),
+            None => aigent::probe::trigger_queries(&dir),
+        };
+        match queries {
+            Ok(queries) => skills.push((dir, queries)),
+            Err(e) => {
+                eprintln!("aigent test: {}: {e}", dir.display());
+                ok = false;
+            }
+        }
+    }
+
+    let several = skills.len() > 1;
+    let eval_set = eval_set.as_deref();
+    ok &= super::engine::run("aigent test", options, skills, eval_set, |report, dir| {
+        ok &= report.summary.failed == 0;
+        match format {
+            super::Format::Text => {
+                if several {
+                    eprintln!("{}:", dir.display());
+                }
+                eprint!("{}", aigent::probe::format_report(&report));
+            }
+            super::Format::Json => {
+                println!("{}", serde_json::to_string_pretty(&report).unwrap());
+            }
+        }
+    });
+    if !ok {
         std::process::exit(1);
     }
 }
