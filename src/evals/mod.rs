@@ -302,6 +302,8 @@ fn has_visible_entry(dir: &Path) -> bool {
 struct Listing {
     files: Vec<String>,
     dirs: Vec<String>,
+    /// Why the folder could not be listed, or not in full.
+    unreadable: Option<String>,
 }
 
 impl Listing {
@@ -311,10 +313,21 @@ impl Listing {
         if !is_regular_dir(dir) {
             return listing;
         }
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return listing;
+        let entries = match std::fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(e) => {
+                listing.unreadable = Some(e.to_string());
+                return listing;
+            }
         };
-        for entry in entries.flatten() {
+        for entry in entries {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(e) => {
+                    listing.unreadable = Some(e.to_string());
+                    continue;
+                }
+            };
             let name = entry.file_name().to_string_lossy().into_owned();
             if is_regular_dir(&entry.path()) {
                 listing.dirs.push(name);
@@ -351,9 +364,15 @@ struct Suite {
 impl Suite {
     fn scan(&mut self, dir: &Path, label: &str, depth: usize) {
         if depth > MAX_DEPTH {
+            let why = format!("it lies deeper than {MAX_DEPTH} levels of subfolders");
+            self.diags.push(not_searched(label, &why));
             return;
         }
         let listing = Listing::read(dir);
+        if let Some(e) = &listing.unreadable {
+            let why = format!("the folder cannot be read: {e}");
+            self.diags.push(not_searched(label, &why));
+        }
         let name = label.rsplit('/').next().unwrap_or(label);
         if depth > 0 {
             match name {
@@ -459,6 +478,15 @@ fn not_read(label: &str, why: &str) -> Diagnostic {
         Severity::Warning,
         T015,
         format!("{label}: not read by the CLI: {why}"),
+    )
+}
+
+/// T021: a folder that was not searched for cases, so that they are not checked.
+fn not_searched(label: &str, why: &str) -> Diagnostic {
+    Diagnostic::new(
+        Severity::Warning,
+        T021,
+        format!("{label}: not checked, because {why}"),
     )
 }
 
@@ -1355,5 +1383,41 @@ mod tests {
         ] {
             assert_eq!(codes(&diags), ["T021I"]);
         }
+    }
+    #[test]
+    fn folders_below_the_depth_limit_are_named() {
+        let deep = format!("{}c/prompt.md", "d/".repeat(MAX_DEPTH + 1));
+        let root = tempdir().unwrap();
+        write(&root, &[(&deep, PROMPT)]);
+        let diags = validate_cases(root.path());
+        assert_eq!(codes(&diags), ["T021W"]);
+        assert!(diags[0].message.contains("deeper than 10 levels"));
+        assert!(discover_cases(root.path()).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_folders_are_named() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempdir().unwrap();
+        write(
+            &root,
+            &[
+                ("c/prompt.md", PROMPT),
+                ("c/graders/a.md", GRADER),
+                ("locked/prompt.md", PROMPT),
+            ],
+        );
+        let locked = root.path().join("evals/locked");
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        let stopped = fs::read_dir(&locked).is_err();
+        let diags = validate_cases(root.path());
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        if !stopped {
+            return; // Run by a user whom permissions do not stop.
+        }
+        assert_eq!(codes(&diags), ["T021W"]);
+        let message = &diags[0].message;
+        assert!(message.starts_with("evals/locked: not checked, because the folder cannot be read"));
     }
 }

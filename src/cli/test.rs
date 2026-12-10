@@ -78,22 +78,15 @@ pub(crate) fn run(
                 }
                 continue;
             }
+            if has_fixture(dir) {
+                continue;
+            }
             match aigent::generate_fixture(dir) {
-                Ok(yaml) => {
-                    let fixture_path = dir.join("tests.yml");
-                    if fixture_path.exists() {
-                        eprintln!("Skipping {} — tests.yml already exists", dir.display());
-                    } else {
-                        std::fs::write(&fixture_path, &yaml).unwrap_or_else(|e| {
-                            eprintln!(
-                                "aigent test: failed to write {}: {e}",
-                                fixture_path.display()
-                            );
-                            std::process::exit(1);
-                        });
-                        eprintln!("Generated {}", fixture_path.display());
-                    }
-                }
+                Ok(yaml) => match write_new_fixture(dir, &yaml) {
+                    Ok(Some(path)) => eprintln!("Generated {}", path.display()),
+                    Ok(None) => {}
+                    Err(()) => any_error = true,
+                },
                 Err(e) => {
                     eprintln!("aigent test: {}: {e}", dir.display());
                     any_error = true;
@@ -267,11 +260,38 @@ fn llm_provider() -> Box<dyn aigent::llm::LlmProvider> {
     provider
 }
 
+/// True, with a note to the user, if the skill has a `tests.yml` of any kind, also
+/// a symlink that leads nowhere.
+fn has_fixture(dir: &Path) -> bool {
+    let exists = dir.join("tests.yml").symlink_metadata().is_ok();
+    if exists {
+        eprintln!("Skipping {} — tests.yml already exists", dir.display());
+    }
+    exists
+}
+
+/// Creates the skill's `tests.yml` and returns its path, or `None` if there is one
+/// by now. Nothing that exists is written to, and no symlink is followed.
+fn write_new_fixture(dir: &Path, yaml: &str) -> Result<Option<PathBuf>, ()> {
+    let path = dir.join("tests.yml");
+    let written = std::fs::File::create_new(&path)
+        .and_then(|mut file| std::io::Write::write_all(&mut file, yaml.as_bytes()));
+    match written {
+        Ok(()) => Ok(Some(path)),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            eprintln!("Skipping {} — tests.yml already exists", dir.display());
+            Ok(None)
+        }
+        Err(e) => {
+            eprintln!("aigent test: failed to write {}: {e}", path.display());
+            Err(())
+        }
+    }
+}
+
 /// Draft `tests.yml` for one skill with a model; false on failure.
 fn generate_with_llm(dir: &Path, provider: &dyn aigent::llm::LlmProvider) -> bool {
-    let fixture_path = dir.join("tests.yml");
-    if fixture_path.exists() {
-        eprintln!("Skipping {} — tests.yml already exists", dir.display());
+    if has_fixture(dir) {
         return true;
     }
     let yaml = match aigent::generate_fixture_llm(dir, provider) {
@@ -282,22 +302,13 @@ fn generate_with_llm(dir: &Path, provider: &dyn aigent::llm::LlmProvider) -> boo
         }
     };
     // The call takes a while: keep a tests.yml that appeared meanwhile.
-    let written = std::fs::File::create_new(&fixture_path)
-        .and_then(|mut file| std::io::Write::write_all(&mut file, yaml.as_bytes()));
-    if let Err(e) = written {
-        if e.kind() == std::io::ErrorKind::AlreadyExists {
-            eprintln!("Skipping {} — tests.yml already exists", dir.display());
-            return true;
-        }
-        eprintln!(
-            "aigent test: failed to write {}: {e}",
-            fixture_path.display()
-        );
-        return false;
+    match write_new_fixture(dir, &yaml) {
+        Ok(Some(path)) => eprintln!(
+            "Generated {} (drafted by a model: review the queries)",
+            path.display()
+        ),
+        Ok(None) => {}
+        Err(()) => return false,
     }
-    eprintln!(
-        "Generated {} (drafted by a model: review the queries)",
-        fixture_path.display()
-    );
     true
 }

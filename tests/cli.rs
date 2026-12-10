@@ -2024,6 +2024,47 @@ fn test_generate_creates_tests_yml() {
     assert!(content.contains("should_match: false"));
 }
 
+/// `tests.yml` in a downloaded skill may be a link to a file that does not exist yet.
+#[cfg(unix)]
+#[test]
+fn test_generate_does_not_write_through_a_dangling_link() {
+    let (parent, dir) = make_skill_dir(
+        "test-gen-link",
+        "---\nname: test-gen-link\ndescription: Processes documents. Use when handling files.\n---\nBody.\n",
+    );
+    let target = parent.path().join("outside.txt");
+    std::os::unix::fs::symlink(&target, dir.join("tests.yml")).unwrap();
+    aigent()
+        .args(["test", dir.to_str().unwrap(), "--generate"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("already exists"))
+        .stderr(predicate::str::contains("Generated").not());
+    assert!(!target.exists());
+}
+
+/// A FIFO in place of a file must not make `aigent test` wait for a writer.
+#[cfg(unix)]
+#[test]
+fn test_refuses_a_tests_yml_that_is_not_a_regular_file() {
+    let (_parent, dir) = make_skill_dir(
+        "test-fifo",
+        "---\nname: test-fifo\ndescription: Processes documents. Use when handling files.\n---\nBody.\n",
+    );
+    let made = std::process::Command::new("mkfifo")
+        .arg(dir.join("tests.yml"))
+        .status();
+    if !made.is_ok_and(|status| status.success()) {
+        return; // No mkfifo here.
+    }
+    aigent()
+        .args(["test", dir.to_str().unwrap()])
+        .timeout(std::time::Duration::from_secs(30))
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("not a regular file"));
+}
+
 #[test]
 fn test_generate_skips_existing_tests_yml() {
     let (_parent, dir) = make_skill_dir(
@@ -2284,6 +2325,46 @@ fn validate_plugin_codes(path: &Path) -> (bool, Vec<(String, String)>) {
         })
     });
     (output.status.success(), codes.collect())
+}
+
+/// A plugin from an archive may hold a FIFO where a file is expected.
+#[cfg(unix)]
+#[test]
+fn validate_plugin_refuses_a_file_that_is_not_regular() {
+    let (_dir, path) = make_plugin_dir(PLUGIN_MANIFEST);
+    fs::create_dir(path.join("commands")).unwrap();
+    let made = std::process::Command::new("mkfifo")
+        .arg(path.join("commands/wait.md"))
+        .status();
+    if !made.is_ok_and(|status| status.success()) {
+        return; // No mkfifo here.
+    }
+    aigent()
+        .args(["validate-plugin", path.to_str().unwrap()])
+        .timeout(std::time::Duration::from_secs(30))
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("not a regular file"));
+}
+
+/// Folders that cannot be listed must not count as empty.
+#[cfg(unix)]
+#[test]
+fn validate_plugin_fails_on_a_folder_it_cannot_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_dir, path) = make_plugin_dir(PLUGIN_MANIFEST);
+    let agents = path.join("agents");
+    fs::create_dir(&agents).unwrap();
+    fs::write(agents.join("one.md"), "---\nname: one\n---\nBody.\n").unwrap();
+    fs::set_permissions(&agents, fs::Permissions::from_mode(0o000)).unwrap();
+    let stopped = fs::read_dir(&agents).is_err();
+    let (success, codes) = validate_plugin_codes(&path);
+    fs::set_permissions(&agents, fs::Permissions::from_mode(0o755)).unwrap();
+    if !stopped {
+        return; // Run by a user whom permissions do not stop.
+    }
+    assert!(!success);
+    assert_eq!(codes, [("agents".to_string(), "P014".to_string())]);
 }
 
 #[test]
