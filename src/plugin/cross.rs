@@ -1,6 +1,6 @@
 //! Cross-component consistency checks for plugin directories.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 use super::hooks::shell_words;
@@ -313,7 +313,8 @@ fn check_token_budget(skills: &[PluginFile], diags: &mut Vec<Diagnostic>) {
 
 /// Check for duplicate component names across types.
 fn check_duplicate_names(components: &[Component], diags: &mut Vec<Diagnostic>) {
-    let mut seen: HashMap<&str, Vec<&str>> = HashMap::new();
+    // Sorted by name, so that the messages come in the same order on every run.
+    let mut seen: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for c in components {
         seen.entry(c.name.as_str()).or_default().push(c.kind);
     }
@@ -477,6 +478,27 @@ mod tests {
         fs::write(commands.join("deploy.md"), "Body.\n").unwrap();
         let diags = validate_cross_component(&root);
         assert!(diags.iter().any(|d| d.code == X006));
+    }
+
+    #[test]
+    fn duplicate_names_are_reported_in_name_order() {
+        let (_dir, root) = make_plugin("test");
+        let agents = root.join("agents");
+        let commands = root.join("commands");
+        fs::create_dir(&agents).unwrap();
+        fs::create_dir(&commands).unwrap();
+        let names: Vec<String> = (0..12).map(|i| format!("name-{i:02}")).collect();
+        for name in &names {
+            fs::write(agents.join(format!("{name}.md")), "---\n---\nBody.\n").unwrap();
+            fs::write(commands.join(format!("{name}.md")), "Body.\n").unwrap();
+        }
+        let diags = validate_cross_component(&root);
+        let reported: Vec<&str> = diags
+            .iter()
+            .filter(|d| d.code == X006)
+            .filter_map(|d| d.message.split('"').nth(1))
+            .collect();
+        assert_eq!(reported, names);
     }
 
     #[test]
