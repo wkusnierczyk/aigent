@@ -231,26 +231,38 @@ impl ProjectCopy {
         let skills = skills_dir(project);
         let mut tries = 0;
         loop {
-            let made = match std::fs::create_dir(&skills) {
-                Ok(()) => Some(EmptyDir(skills.clone())),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => None,
-                Err(e) => return Err(e.into()),
-            };
-            tries += 1;
-            match MarkedDir::create(&skills, name) {
-                Ok(dir) => {
-                    return Ok(Self {
-                        _dir: dir,
-                        _skills: made,
-                    })
+            match Self::try_create(&skills, name) {
+                Err(AigentError::Io(e)) if tries < MAX_TRIES && may_be_removal(&e) => {
+                    tries += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(5));
                 }
-                // Another run has ended in between and removed the directory, as it was empty.
-                Err(AigentError::Io(e))
-                    if e.kind() == std::io::ErrorKind::NotFound && tries < 100 => {}
-                Err(e) => return Err(e),
+                result => return result,
             }
         }
     }
+
+    fn try_create(skills: &Path, name: &str) -> Result<Self> {
+        let made = match std::fs::create_dir(skills) {
+            Ok(()) => Some(EmptyDir(skills.to_path_buf())),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => None,
+            Err(e) => return Err(e.into()),
+        };
+        Ok(Self {
+            _dir: MarkedDir::create(skills, name)?,
+            _skills: made,
+        })
+    }
+}
+
+/// How often to try again, 5 ms apart, so that a real fault is still reported within half a second.
+const MAX_TRIES: usize = 100;
+
+/// Whether the error may come from another run that has just ended and is removing the directory
+/// the copies are in, as it was empty. Systems report that differently: usually as not found, but
+/// macOS also as an invalid argument, and Windows as a denied access.
+fn may_be_removal(error: &std::io::Error) -> bool {
+    use std::io::ErrorKind::{InvalidInput, NotFound, PermissionDenied};
+    matches!(error.kind(), NotFound | InvalidInput | PermissionDenied)
 }
 
 /// A directory in a project that holds a [`MARKER`]. Dropping it removes it with everything in it.
