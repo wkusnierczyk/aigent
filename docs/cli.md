@@ -93,8 +93,8 @@ what "success" means for each command. A wrong command line gives 2, and a run w
 | `check` | No errors | Errors found (warnings do not affect exit code) |
 | `doc` | Catalog generated | I/O error |
 | `format` | All files already formatted | Files were reformatted (with `--check`) or error |
-| `init` | Template created | `SKILL.md` already exists or I/O error |
-| `new` | Skill created | Build error |
+| `init` | Template created | `SKILL.md` or another file of the template already exists, or I/O error |
+| `new` | Skill created | A file to create already exists, the skill fails validation, or I/O error (nothing is written) |
 | `probe` | At least one result printed | All directories failed to parse |
 | `probe --engine claude` | A rate for every skill | A skill has no decided trial, or an error |
 | `prompt` | Prompt generated | No valid skills found |
@@ -187,10 +187,10 @@ Create a skill from natural language.
 
 <table>
 <tr><th width="280">Flag</th><th>Description</th></tr>
-<tr><td><code>--dir &lt;dir&gt;</code></td><td>Output directory</td></tr>
+<tr><td><code>--dir &lt;dir&gt;</code></td><td>Output directory; without <code>--name</code> the skill is named after it</td></tr>
 <tr><td><code>--interactive, -i</code></td><td>Step-by-step confirmation mode</td></tr>
 <tr><td><code>--minimal</code></td><td>Skip scaffolding of <code>examples/</code> and <code>scripts/</code></td></tr>
-<tr><td><code>--name &lt;name&gt;</code></td><td>Override the derived skill name</td></tr>
+<tr><td><code>--name &lt;name&gt;</code></td><td>Set the skill name (default: the name of the <code>--dir</code> folder, else derived from the purpose)</td></tr>
 </table>
 
 ### `probe` flags
@@ -429,8 +429,17 @@ Would reformat: my-skill/
 
 Scaffolds a skill directory with a template `SKILL.md` ready for editing, plus empty
 `examples/` and `scripts/` directories (each with a `.gitkeep`). Pass `--minimal` to create
-`SKILL.md` only. If `SKILL.md` already exists, the command fails with
-`already exists: <path>`.
+`SKILL.md` only.
+
+Existing files are never replaced. If `SKILL.md` or any other file of the template
+(`--template`) already exists, the command fails with `already exists: <path>` and creates
+nothing; a symlink in the place of a file, or of a folder that a file goes into, is refused
+as well. An existing `examples/` or `scripts/` folder is left as it is.
+
+The name in the template is the folder name in kebab case, quoted where YAML would read it as
+something else (`2024`, `true`). When the specification does not accept that name, or it differs
+from the folder name (`MySkill`, `claude-helper`), the skill is still created and each problem is
+printed as `warning: the new skill does not pass `aigent validate` yet: ...`.
 
 ```
 $ aigent init my-skill
@@ -457,6 +466,22 @@ description: Describe what this skill does and when to use it
 
 Creates a complete skill directory with `SKILL.md` from a purpose description.
 Uses LLM when an API key is available, or the global `--no-llm` option for deterministic mode.
+When a provider is used, the first line on stderr says which
+(`Using <provider>, model <model> to write the skill: the purpose is sent to it`).
+`--interactive` is always deterministic.
+
+The skill is named by `--name`, else after the `--dir` folder, else from the purpose (by the
+model, or by rule). A purpose with no usable Latin letters or digits gives `my-skill` and a
+warning that asks for `--name`.
+
+Nothing is written unless the whole skill can be:
+
+- The name and the files to create are checked before any model call that can be avoided, and
+  the generated `SKILL.md` is validated before the first write. Existing files are never
+  replaced (`already exists: <path>`), and a run that fails removes only what it created.
+- A model answer that the specification does not accept (a reserved word in the name, markup in
+  the description) is replaced by the deterministic text, with a `warning:` line. A Markdown
+  fence around the whole body is removed.
 
 ```
 $ aigent --no-llm new "Extract text from PDF files"

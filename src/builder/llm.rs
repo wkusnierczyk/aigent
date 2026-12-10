@@ -82,7 +82,7 @@ pub fn llm_generate_body(
     let user_msg = format!("Skill name: {name}\nDescription: {description}\nPurpose: {purpose}");
 
     let raw = provider.generate(system, &user_msg)?;
-    let body = raw.trim().to_string();
+    let body = strip_body_fence(&raw).to_string();
 
     if body.is_empty() {
         return Err(AigentError::Build {
@@ -91,6 +91,49 @@ pub fn llm_generate_body(
     }
 
     Ok(body)
+}
+
+/// Remove a Markdown fence that a model put around the whole body.
+///
+/// Only a fence without a language, or with `markdown` or `md`, counts as a wrapper,
+/// and only when the code blocks inside it are complete; otherwise the text is taken
+/// as a body that starts and ends with a code block of its own.
+fn strip_body_fence(text: &str) -> &str {
+    let trimmed = text.trim();
+    let Some((first, rest)) = trimmed.split_once('\n') else {
+        return trimmed;
+    };
+    let Some(info) = first.trim().strip_prefix("```") else {
+        return trimmed;
+    };
+    if !matches!(
+        info.trim().to_ascii_lowercase().as_str(),
+        "" | "markdown" | "md"
+    ) {
+        return trimmed;
+    }
+    let Some(inner) = rest.strip_suffix("```") else {
+        return trimmed;
+    };
+    if !(inner.is_empty() || inner.ends_with('\n')) {
+        return trimmed;
+    }
+    // Inside a wrapper, every block that opens also closes. A fence with a language
+    // can only open a block, so one met inside a block is part of its text.
+    let mut open = false;
+    for line in inner.lines() {
+        if let Some(info) = line.trim().strip_prefix("```") {
+            if !open {
+                open = true;
+            } else if info.trim_matches('`').trim().is_empty() {
+                open = false;
+            }
+        }
+    }
+    if open {
+        return trimmed;
+    }
+    inner.trim()
 }
 
 /// Evaluate purpose clarity using an LLM provider.
@@ -183,6 +226,45 @@ mod tests {
         let provider = FailingProvider;
         let result = llm_generate_body(&provider, "Process PDFs", "processing-pdfs", "Desc.");
         assert!(result.is_err(), "should return error for fallback");
+    }
+
+    #[test]
+    fn body_fence_around_the_whole_answer_is_removed() {
+        for raw in [
+            "```markdown\n# T\n\ntext\n```",
+            "```\n# T\n\ntext\n```\n",
+            "  ```md\n# T\n\ntext\n```",
+        ] {
+            let provider = MockProvider::new(raw);
+            let body = llm_generate_body(&provider, "p", "n", "d").unwrap();
+            assert_eq!(body, "# T\n\ntext", "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn body_fence_keeps_the_code_blocks_inside() {
+        let provider = MockProvider::new("```markdown\n# T\n\n```bash\nrun\n```\n```");
+        let body = llm_generate_body(&provider, "p", "n", "d").unwrap();
+        assert_eq!(body, "# T\n\n```bash\nrun\n```");
+    }
+
+    #[test]
+    fn body_with_its_own_code_blocks_is_kept() {
+        for raw in [
+            "# T\n\n```bash\nrun\n```",
+            "```bash\nrun\n```\n\ntext\n\n```bash\nrun\n```",
+            "```\nrun\n```\ntext\n```sh\nrun\n```\nmore\n```\nx\n```",
+        ] {
+            let provider = MockProvider::new(raw);
+            let body = llm_generate_body(&provider, "p", "n", "d").unwrap();
+            assert_eq!(body, raw, "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn body_that_is_only_a_fence_is_an_error() {
+        let provider = MockProvider::new("```markdown\n```");
+        assert!(llm_generate_body(&provider, "p", "n", "d").is_err());
     }
 
     #[test]

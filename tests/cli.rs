@@ -3324,6 +3324,67 @@ fn aigent_without_provider() -> Command {
     cmd
 }
 
+/// Read one HTTP request: the headers, then `Content-Length` bytes.
+fn read_http_request(stream: &mut std::net::TcpStream) -> Vec<u8> {
+    use std::io::Read;
+    let mut data = Vec::new();
+    let mut buf = [0u8; 4096];
+    loop {
+        let n = stream.read(&mut buf).unwrap_or(0);
+        data.extend_from_slice(&buf[..n]);
+        let text = String::from_utf8_lossy(&data).to_string();
+        if let Some(pos) = text.find("\r\n\r\n") {
+            let len = text[..pos]
+                .lines()
+                .find_map(|l| {
+                    l.to_lowercase()
+                        .strip_prefix("content-length:")
+                        .map(|v| v.trim().parse::<usize>().unwrap_or(0))
+                })
+                .unwrap_or(0);
+            if data.len() >= pos + 4 + len {
+                break;
+            }
+        }
+        if n == 0 {
+            break;
+        }
+    }
+    data
+}
+
+/// Serve the given Ollama replies, one per request, on localhost.
+///
+/// Returns the base URL and a counter of the requests that arrived.
+fn stub_ollama_replies(
+    replies: &[&str],
+) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let calls = std::sync::Arc::new(AtomicUsize::new(0));
+    let counter = calls.clone();
+    let replies: Vec<String> = replies.iter().map(|r| r.to_string()).collect();
+    std::thread::spawn(move || {
+        for reply in replies {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            let _ = read_http_request(&mut stream);
+            counter.fetch_add(1, Ordering::SeqCst);
+            let body = serde_json::json!({ "response": reply }).to_string();
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+        }
+    });
+    (url, calls)
+}
+
 /// Serve one canned Ollama reply on localhost; returns the base URL.
 fn stub_ollama(reply: String) -> String {
     stub_ollama_seeing(reply, |_| {})
@@ -3331,35 +3392,12 @@ fn stub_ollama(reply: String) -> String {
 
 /// Like [`stub_ollama`]; `seen` gets the raw request before the reply is sent.
 fn stub_ollama_seeing(reply: String, seen: impl FnOnce(&str) + Send + 'static) -> String {
-    use std::io::{Read, Write};
+    use std::io::Write;
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     std::thread::spawn(move || {
         if let Ok((mut stream, _)) = listener.accept() {
-            // Read the whole request: headers, then Content-Length bytes.
-            let mut data = Vec::new();
-            let mut buf = [0u8; 4096];
-            loop {
-                let n = stream.read(&mut buf).unwrap_or(0);
-                data.extend_from_slice(&buf[..n]);
-                let text = String::from_utf8_lossy(&data).to_string();
-                if let Some(pos) = text.find("\r\n\r\n") {
-                    let len = text[..pos]
-                        .lines()
-                        .find_map(|l| {
-                            l.to_lowercase()
-                                .strip_prefix("content-length:")
-                                .map(|v| v.trim().parse::<usize>().unwrap_or(0))
-                        })
-                        .unwrap_or(0);
-                    if data.len() >= pos + 4 + len {
-                        break;
-                    }
-                }
-                if n == 0 {
-                    break;
-                }
-            }
+            let data = read_http_request(&mut stream);
             seen(&String::from_utf8_lossy(&data));
             let body = serde_json::json!({ "response": reply }).to_string();
             let _ = write!(
@@ -3519,7 +3557,10 @@ fn new_without_no_llm_still_uses_the_provider() {
         .arg(&dir)
         .assert()
         .success()
-        .stderr(predicate::str::contains("LLM name derivation failed"));
+        // The name is the folder's, so the first call is the one for the description.
+        .stderr(predicate::str::contains(
+            "LLM description generation failed",
+        ));
 }
 
 #[test]
@@ -3999,4 +4040,346 @@ fn query_text_cannot_fake_output_lines() {
         "--export",
         dir.join("out.json").to_str().unwrap(),
     ]));
+}
+
+// ── init and new: nothing is overwritten, nothing is left behind ───
+
+#[test]
+fn init_template_keeps_an_existing_extra_file() {
+    let parent = tempdir().unwrap();
+    let dir = parent.path().join("s");
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("REFERENCE.md"), "mine").unwrap();
+    aigent()
+        .args(["init"])
+        .arg(&dir)
+        .args(["--template", "reference-guide"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("already exists"))
+        .stderr(predicate::str::contains("REFERENCE.md"));
+    assert_eq!(
+        fs::read_to_string(dir.join("REFERENCE.md")).unwrap(),
+        "mine"
+    );
+    // Nothing else was created either.
+    assert!(!dir.join("SKILL.md").exists());
+    assert!(!dir.join("EXAMPLES.md").exists());
+    assert!(!dir.join("examples").exists());
+}
+
+#[test]
+fn init_template_with_existing_skill_md_touches_nothing() {
+    // The order of the template's files was random, so repeat the run.
+    for _ in 0..8 {
+        let parent = tempdir().unwrap();
+        let dir = parent.path().join("s");
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("SKILL.md"), "mine").unwrap();
+        fs::write(dir.join("REFERENCE.md"), "mine too").unwrap();
+        aigent()
+            .args(["init"])
+            .arg(&dir)
+            .args(["--template", "reference-guide"])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("already exists"))
+            .stderr(predicate::str::contains("SKILL.md"));
+        assert_eq!(
+            fs::read_to_string(dir.join("REFERENCE.md")).unwrap(),
+            "mine too"
+        );
+        assert!(!dir.join("EXAMPLES.md").exists());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn init_template_does_not_write_through_a_symlink() {
+    let parent = tempdir().unwrap();
+    let outside = parent.path().join("outside.sh");
+    fs::write(&outside, "mine").unwrap();
+    let dir = parent.path().join("s");
+    fs::create_dir_all(dir.join("scripts")).unwrap();
+    std::os::unix::fs::symlink(&outside, dir.join("scripts/run.sh")).unwrap();
+    aigent()
+        .args(["init"])
+        .arg(&dir)
+        .args(["--template", "code-skill"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("already exists"));
+    assert_eq!(fs::read_to_string(&outside).unwrap(), "mine");
+    assert!(!dir.join("SKILL.md").exists());
+    use std::os::unix::fs::PermissionsExt;
+    let mode = fs::metadata(&outside).unwrap().permissions().mode();
+    assert_eq!(
+        mode & 0o111,
+        0,
+        "the file outside must not become executable"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn init_template_does_not_write_into_a_symlinked_folder() {
+    let parent = tempdir().unwrap();
+    let outside = parent.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+    let dir = parent.path().join("s");
+    fs::create_dir(&dir).unwrap();
+    std::os::unix::fs::symlink(&outside, dir.join("scripts")).unwrap();
+    aigent()
+        .args(["init"])
+        .arg(&dir)
+        .args(["--template", "code-skill"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("scripts"));
+    assert!(!outside.join("run.sh").exists());
+    assert!(!dir.join("SKILL.md").exists());
+}
+
+#[test]
+fn init_quotes_names_that_yaml_reads_as_other_types() {
+    for name in ["2024", "true", "null"] {
+        let parent = tempdir().unwrap();
+        let dir = parent.path().join(name);
+        aigent().args(["init"]).arg(&dir).assert().success();
+        aigent().args(["validate"]).arg(&dir).assert().success();
+    }
+}
+
+#[test]
+fn init_warns_when_the_folder_name_cannot_be_a_skill_name() {
+    for (name, reason) in [
+        ("MySkill", "does not match directory name"),
+        ("claude-helper", "reserved word"),
+    ] {
+        let parent = tempdir().unwrap();
+        let dir = parent.path().join(name);
+        aigent()
+            .args(["init"])
+            .arg(&dir)
+            .assert()
+            .success()
+            .stderr(predicate::str::contains("warning:"))
+            .stderr(predicate::str::contains(reason));
+        assert!(dir.join("SKILL.md").exists());
+    }
+}
+
+#[test]
+fn init_does_not_warn_for_a_good_folder_name() {
+    let parent = tempdir().unwrap();
+    let dir = parent.path().join("good-name");
+    aigent()
+        .args(["init"])
+        .arg(&dir)
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("warning").not());
+}
+
+#[test]
+fn new_with_dir_takes_the_name_from_the_folder() {
+    let parent = tempdir().unwrap();
+    let dir = parent.path().join("pdf");
+    aigent()
+        .args(["--no-llm", "new", "Extract text from PDF files", "--dir"])
+        .arg(&dir)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Created skill 'pdf'"));
+    aigent().args(["validate"]).arg(&dir).assert().success();
+}
+
+#[test]
+fn new_that_fails_validation_leaves_nothing_behind() {
+    let parent = tempdir().unwrap();
+    let dir = parent.path().join("some-folder");
+    aigent()
+        .args(["--no-llm", "new", "Process PDF files", "--name", "Bad_Name"])
+        .arg("--dir")
+        .arg(&dir)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("failed validation"));
+    assert!(!dir.exists(), "no folder may stay behind");
+
+    // A name is never used as a path out of the current folder.
+    let cwd = parent.path().join("cwd");
+    fs::create_dir(&cwd).unwrap();
+    aigent()
+        .current_dir(&cwd)
+        .args([
+            "--no-llm",
+            "new",
+            "Process PDF files",
+            "--name",
+            "../escape",
+        ])
+        .assert()
+        .failure();
+    assert!(!parent.path().join("escape").exists());
+}
+
+#[test]
+fn new_keeps_an_existing_folder_when_it_fails() {
+    let parent = tempdir().unwrap();
+    let dir = parent.path().join("some-folder");
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("notes.md"), "mine").unwrap();
+    aigent()
+        .args(["--no-llm", "new", "Process PDF files", "--name", "Bad_Name"])
+        .arg("--dir")
+        .arg(&dir)
+        .assert()
+        .failure();
+    let left: Vec<_> = fs::read_dir(&dir).unwrap().flatten().collect();
+    assert_eq!(left.len(), 1);
+    assert_eq!(fs::read_to_string(dir.join("notes.md")).unwrap(), "mine");
+}
+
+/// `aigent` with only the stub Ollama server as a provider.
+fn aigent_with_ollama(host: &str) -> Command {
+    let mut cmd = aigent();
+    for var in ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GOOGLE_API_KEY"] {
+        cmd.env_remove(var);
+    }
+    cmd.env("OLLAMA_HOST", host);
+    cmd.env_remove("OLLAMA_MODEL");
+    cmd
+}
+
+#[test]
+fn new_checks_the_target_before_any_model_call() {
+    use std::sync::atomic::Ordering;
+    let (_parent, dir) = make_skill_dir("taken", "mine");
+    let (host, calls) = stub_ollama_replies(&["A description.", "# Body"]);
+    aigent_with_ollama(&host)
+        .args(["new", "Process PDF files", "--name", "taken", "--dir"])
+        .arg(&dir)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("already exists"));
+    assert_eq!(calls.load(Ordering::SeqCst), 0, "no model call may be made");
+    assert_eq!(fs::read_to_string(dir.join("SKILL.md")).unwrap(), "mine");
+}
+
+#[test]
+fn new_rejects_a_bad_name_before_any_model_call() {
+    use std::sync::atomic::Ordering;
+    let parent = tempdir().unwrap();
+    let dir = parent.path().join("Bad_Name");
+    let (host, calls) = stub_ollama_replies(&["A description.", "# Body"]);
+    aigent_with_ollama(&host)
+        .args(["new", "Process PDF files", "--dir"])
+        .arg(&dir)
+        .assert()
+        .failure();
+    assert_eq!(calls.load(Ordering::SeqCst), 0, "no model call may be made");
+    assert!(!dir.exists());
+}
+
+#[test]
+fn new_falls_back_when_an_answer_breaks_the_specification() {
+    let parent = tempdir().unwrap();
+    // The name has a reserved word, the description has markup.
+    let (host, _calls) = stub_ollama_replies(&[
+        "claude-pdf-tool",
+        "Processes <b>PDF</b> files.",
+        "# Body from the model",
+    ]);
+    aigent_with_ollama(&host)
+        .current_dir(parent.path())
+        .args(["new", "Process PDF files"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("warning: LLM name"))
+        .stderr(predicate::str::contains("warning: LLM description"))
+        .stdout(predicate::str::contains(
+            "Created skill 'processing-pdf-files'",
+        ));
+    let dir = parent.path().join("processing-pdf-files");
+    let content = fs::read_to_string(dir.join("SKILL.md")).unwrap();
+    assert!(!content.contains("<b>"));
+    assert!(content.contains("# Body from the model"));
+    aigent().args(["validate"]).arg(&dir).assert().success();
+}
+
+#[test]
+fn new_says_which_provider_it_uses() {
+    let parent = tempdir().unwrap();
+    let dir = parent.path().join("pdf-tool");
+    let (host, _calls) = stub_ollama_replies(&["Processes PDF files.", "# Body"]);
+    aigent_with_ollama(&host)
+        .args(["new", "Process PDF files", "--dir"])
+        .arg(&dir)
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("Using Ollama, model "));
+    // Without a provider there is no such line.
+    let other = parent.path().join("other-tool");
+    aigent()
+        .args(["--no-llm", "new", "Process PDF files", "--dir"])
+        .arg(&other)
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("Using").not());
+}
+
+#[test]
+fn new_removes_a_fence_around_the_body() {
+    let parent = tempdir().unwrap();
+    let dir = parent.path().join("pdf-tool");
+    let (host, _calls) = stub_ollama_replies(&[
+        "Processes PDF files.",
+        "```markdown\n# Pdf Tool\n\n## Usage\n\n```bash\nrun\n```\n```",
+    ]);
+    aigent_with_ollama(&host)
+        .args(["new", "Process PDF files", "--dir"])
+        .arg(&dir)
+        .assert()
+        .success();
+    let content = fs::read_to_string(dir.join("SKILL.md")).unwrap();
+    assert!(
+        content.ends_with("---\n# Pdf Tool\n\n## Usage\n\n```bash\nrun\n```"),
+        "{content}"
+    );
+}
+
+#[test]
+fn new_interactive_keeps_minimal() {
+    let parent = tempdir().unwrap();
+    let dir = parent.path().join("interactive-min");
+    aigent()
+        .args([
+            "--no-llm",
+            "new",
+            "Process PDF files and extract text from documents",
+            "--interactive",
+            "--minimal",
+            "--dir",
+        ])
+        .arg(&dir)
+        .write_stdin("y\ny\ny\n")
+        .assert()
+        .success();
+    assert!(dir.join("SKILL.md").exists());
+    assert!(!dir.join("examples").exists());
+    assert!(!dir.join("scripts").exists());
+}
+
+#[test]
+fn new_with_a_purpose_in_another_script_does_not_name_the_skill_ing() {
+    let parent = tempdir().unwrap();
+    aigent()
+        .current_dir(parent.path())
+        .args(["--no-llm", "new", "Обработка файлов данных для отчётов"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Created skill 'my-skill'"))
+        .stderr(predicate::str::contains("--name"));
+    assert!(!parent.path().join("ing").exists());
 }

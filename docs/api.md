@@ -14,7 +14,7 @@ Full Rust API documentation with examples is published at
 | Type | Module | Description |
 |------|--------|-------------|
 | `SkillProperties` | `models` | Parsed skill metadata (name, description, licence, compatibility, allowed-tools) |
-| `SkillSpec` | `builder` | Input specification for skill generation (purpose, optional overrides) |
+| `SkillSpec` | `builder` | Input specification for skill generation (purpose, optional overrides; without `name` the skill is named after the `output_dir` folder; `template` adds the template's supporting files) |
 | `BuildResult` | `builder` | Build output (properties, files written, output directory) |
 | `ClarityAssessment` | `builder` | Purpose clarity evaluation result (clear flag, follow-up questions) |
 | `Diagnostic` | `diagnostics` | Structured diagnostic with severity, code, message, field, suggestion |
@@ -102,10 +102,10 @@ Full Rust API documentation with examples is published at
 | `review_skill(&str, &Path, &[LlmRule], &dyn LlmProvider) -> Result<LlmReview>` | `llm_upgrade` | Ask a model for improvements of a skill; checks the answer, writes nothing |
 | `read_skill_text(&Path) -> Result<(PathBuf, String)>` | `llm_upgrade` | Read a skill's `SKILL.md`: its path and text |
 | `write_if_unchanged(&Path, &str, &str) -> Result<()>` | `llm_upgrade` | Write a file only if it still holds the text it was read with |
-| `build_skill(&SkillSpec) -> Result<BuildResult>` | `builder` | Full build pipeline with post-build validation |
+| `build_skill(&SkillSpec) -> Result<BuildResult>` | `builder` | Full build pipeline: generate, validate, then write. Never replaces an existing file; on failure removes only what it created |
 | `derive_name(&str) -> String` | `builder` | Derive kebab-case name from purpose (deterministic) |
 | `assess_clarity(&str) -> ClarityAssessment` | `builder` | Evaluate if purpose is clear enough for generation |
-| `init_skill(&Path, SkillTemplate, bool) -> Result<PathBuf>` | `builder` | Initialize skill directory with template `SKILL.md`; scaffolds `examples/` and `scripts/` unless `minimal` is true |
+| `init_skill(&Path, SkillTemplate, bool) -> Result<PathBuf>` | `builder` | Initialize skill directory with template `SKILL.md`; scaffolds `examples/` and `scripts/` unless `minimal` is true. Never replaces an existing file |
 | `validate_manifest(&Path) -> Vec<Diagnostic>` | `plugin` | Validate a plugin manifest (`.claude-plugin/plugin.json`) |
 | `validate_hooks(&Path) -> Vec<Diagnostic>` | `plugin` | Validate a hooks file (`hooks/hooks.json`) |
 | `validate_hook_events(&Value) -> Vec<Diagnostic>` | `plugin` | Validate a map of hook events, such as `hooks` in the manifest |
