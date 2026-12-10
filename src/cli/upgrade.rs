@@ -216,7 +216,11 @@ pub(crate) fn run(
         }
         Err(e) => {
             let note = if llm { " (nothing was written)" } else { "" };
-            eprintln!("aigent upgrade: {e}{note}", e = super::error(&e));
+            eprintln!(
+                "aigent upgrade: {}: {e}{note}",
+                super::shown(&skill_dir),
+                e = super::error(&e)
+            );
             std::process::exit(1);
         }
     }

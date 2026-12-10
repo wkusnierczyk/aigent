@@ -116,6 +116,8 @@ pub use trigger_set::{
     export_eval_set, import_eval_set, run_eval_set, DroppedConstraint, ExportResult,
     ImportConflict, ImportResult,
 };
+// `discover_skills` is deprecated and stays exported until it is removed.
+#[allow(deprecated)]
 pub use validator::{
     discover_skills, discover_skills_verbose, known_keys_for, validate, validate_content,
     validate_metadata, validate_metadata_with_target, validate_with_target, DiscoveryWarning,

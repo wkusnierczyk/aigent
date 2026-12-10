@@ -189,11 +189,13 @@ pub(crate) fn run_queries(skill_dir: &Path, queries: &[TriggerQuery]) -> Result<
     let mut passed = 0;
     let mut failed = 0;
 
-    for query in queries {
-        let probe_result = tester::test_skill(skill_dir, &query.input)?;
+    // The skill is read once: only the lexical match depends on the query.
+    let properties = crate::parser::read_properties(skill_dir)?;
 
-        let actual_match = !matches!(probe_result.query_match, QueryMatch::None);
-        let score = probe_result.score;
+    for query in queries {
+        let (query_match, score) = tester::query_match(&query.input, &properties);
+
+        let actual_match = !matches!(query_match, QueryMatch::None);
 
         let mut case_passed = actual_match == query.should_match;
         let mut reason = None;
@@ -231,10 +233,7 @@ pub(crate) fn run_queries(skill_dir: &Path, queries: &[TriggerQuery]) -> Result<
             actual_match,
             score,
             passed: case_passed,
-            lexical_unreliable: is_lexical_unreliable(
-                query.should_match,
-                &probe_result.query_match,
-            ),
+            lexical_unreliable: is_lexical_unreliable(query.should_match, &query_match),
             reason,
         });
     }

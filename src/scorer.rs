@@ -104,7 +104,6 @@ impl CheckResult {
 #[must_use]
 pub fn score(dir: &Path) -> ScoreResult {
     let skill = crate::parser::read_properties(dir)
-        .ok()
         .map(|props| (props, crate::parser::read_body(dir).unwrap_or_default()));
     combine(&validator::validate(dir), skill)
 }
@@ -116,19 +115,22 @@ pub fn score(dir: &Path) -> ScoreResult {
 pub fn score_content(content: &str, dir: &Path) -> ScoreResult {
     combine(
         &validator::validate_content(content, dir, ValidationTarget::Standard),
-        crate::parser::parse_skill(content).ok(),
+        crate::parser::parse_skill(content),
     )
 }
 
 /// Combine the validation result and the lint checks of a parsed skill.
-fn combine(validation: &[Diagnostic], skill: Option<(SkillProperties, String)>) -> ScoreResult {
+fn combine(
+    validation: &[Diagnostic],
+    skill: crate::Result<(SkillProperties, String)>,
+) -> ScoreResult {
     let structural = score_structural(validation);
 
     // Only run lint checks if the skill is parseable (no infrastructure errors).
     let quality = match skill {
-        Some((props, body)) => score_quality(&linter::lint(&props, &body)),
-        // If we can't parse the skill, all lint checks fail.
-        None => all_quality_checks_failed(),
+        Ok((props, body)) => score_quality(&linter::lint(&props, &body)),
+        // If we can't parse the skill, all lint checks fail, and say why.
+        Err(e) => all_quality_checks_failed(&e),
     };
 
     let total = structural.score + quality.score;
@@ -139,6 +141,14 @@ fn combine(validation: &[Diagnostic], skill: Option<(SkillProperties, String)>) 
         structural,
         quality,
     }
+}
+
+/// A required field that is missing, or a field of the wrong type.
+fn is_field_error(code: &str) -> bool {
+    matches!(
+        code,
+        "E014" | "E015" | "E016" | "E017" | "E018" | "E019" | "E020"
+    )
 }
 
 /// Score the structural (validation) category.
@@ -196,13 +206,11 @@ fn score_structural(diags: &[Diagnostic]) -> CategoryResult {
         },
         CheckResult {
             label: "Required fields present".to_string(),
-            fail_label: Some("Required fields missing".to_string()),
-            passed: !diags
-                .iter()
-                .any(|d| matches!(d.code, "E014" | "E015" | "E016" | "E017" | "E018")),
+            fail_label: Some("Required fields missing or of the wrong type".to_string()),
+            passed: !diags.iter().any(|d| is_field_error(d.code)),
             message: diags
                 .iter()
-                .find(|d| matches!(d.code, "E014" | "E015" | "E016" | "E017" | "E018"))
+                .find(|d| is_field_error(d.code))
                 .map(|d| d.message.clone()),
         },
         CheckResult {
@@ -298,43 +306,31 @@ fn score_quality(lint_diags: &[Diagnostic]) -> CategoryResult {
     }
 }
 
-/// All quality checks failed (used when skill can't be parsed).
-fn all_quality_checks_failed() -> CategoryResult {
+/// All quality checks failed (used when skill can't be parsed). Each check
+/// carries the reason, so that the score explains itself.
+fn all_quality_checks_failed(why: &crate::AigentError) -> CategoryResult {
+    // A list of validation problems has a line for each.
+    let why = why.to_string().lines().collect::<Vec<_>>().join("; ");
+    let message = format!("Skill could not be parsed: {why}");
+    let labels = [
+        ("Third-person description", "Not third-person description"),
+        ("Trigger phrase present", "Trigger phrase missing"),
+        ("Gerund name form", "Non-gerund name form"),
+        ("Specific name", "Generic name"),
+        ("Detailed description", "Description too short"),
+    ];
     CategoryResult {
         score: 0,
         max: QUALITY_MAX,
-        checks: vec![
-            CheckResult {
-                label: "Third-person description".to_string(),
-                fail_label: Some("Not third-person description".to_string()),
+        checks: labels
+            .into_iter()
+            .map(|(label, fail_label)| CheckResult {
+                label: label.to_string(),
+                fail_label: Some(fail_label.to_string()),
                 passed: false,
-                message: Some("Skill could not be parsed".to_string()),
-            },
-            CheckResult {
-                label: "Trigger phrase present".to_string(),
-                fail_label: Some("Trigger phrase missing".to_string()),
-                passed: false,
-                message: Some("Skill could not be parsed".to_string()),
-            },
-            CheckResult {
-                label: "Gerund name form".to_string(),
-                fail_label: Some("Non-gerund name form".to_string()),
-                passed: false,
-                message: Some("Skill could not be parsed".to_string()),
-            },
-            CheckResult {
-                label: "Specific name".to_string(),
-                fail_label: Some("Generic name".to_string()),
-                passed: false,
-                message: Some("Skill could not be parsed".to_string()),
-            },
-            CheckResult {
-                label: "Detailed description".to_string(),
-                fail_label: Some("Description too short".to_string()),
-                passed: false,
-                message: Some("Skill could not be parsed".to_string()),
-            },
-        ],
+                message: Some(message.clone()),
+            })
+            .collect(),
     }
 }
 
@@ -622,6 +618,29 @@ mod tests {
             result.quality.score, expected_quality,
             "missing one lint check should cost {} points, got quality={}",
             LINT_POINTS_PER_CHECK, result.quality.score,
+        );
+    }
+
+    #[test]
+    fn unparseable_skill_says_why() {
+        let (_parent, dir) = make_skill(
+            "my-skill",
+            "---\nname: my-skill\ndescription: Does things\nlicense: 42\n---\n",
+        );
+        let result = score(&dir);
+        assert_eq!(result.quality.score, 0);
+        for check in &result.quality.checks {
+            assert_eq!(
+                check.message.as_deref(),
+                Some("Skill could not be parsed: `license` must be a string")
+            );
+        }
+        // The validator reports the same fault, so the structural part agrees.
+        let fields = &result.structural.checks[3];
+        assert!(!fields.passed);
+        assert_eq!(
+            fields.message.as_deref(),
+            Some("`license` must be a string")
         );
     }
 }

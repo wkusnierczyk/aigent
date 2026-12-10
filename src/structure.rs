@@ -40,8 +40,8 @@ fn is_evals_dir(root: &Path, path: &Path) -> bool {
 
 /// Regex for markdown links and images: `[text](path)` and `![alt](path)`.
 ///
-/// Captures the path in group 1. Excludes URLs (http:// or https://) and
-/// anchors (#fragment).
+/// Captures what is between the parentheses (the destination and, if there is
+/// one, the title) in the group `path`. URLs and anchors are left out later.
 static LINK_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"!?\[(?:[^\]]*)\]\((?P<path>[^)]+)\)").expect("link regex must compile")
 });
@@ -50,11 +50,12 @@ static LINK_RE: LazyLock<Regex> = LazyLock::new(|| {
 ///
 /// Checks:
 /// - S001: Referenced files in the markdown body actually exist
-/// - S002: Scripts (.sh) have execute permission (Unix only)
+/// - S002: Scripts (.sh) have execute permission, in the skill folder and its
+///   subfolders (Unix only)
 /// - S003: File references exceed 1 level of depth
 /// - S004: Excessive directory nesting depth
 /// - S005: Symlink detected in skill directory (Info)
-/// - S006: Path traversal in reference link
+/// - S006: Path traversal or an absolute path in a reference link
 /// - S007: Folder not checked, because it cannot be read
 ///
 /// # Arguments
@@ -86,6 +87,44 @@ pub fn validate_structure(dir: &Path) -> Vec<Diagnostic> {
     diags
 }
 
+/// The destination of a link: what is between the parentheses, without a title
+/// (`[a](guide.md "Title")`) and without the angle brackets that may enclose a
+/// destination with spaces (`[a](<my guide.md>)`).
+fn link_destination(inner: &str) -> &str {
+    let inner = inner.trim();
+    if let Some(rest) = inner.strip_prefix('<') {
+        if let Some(end) = rest.find('>') {
+            return &rest[..end];
+        }
+    }
+    inner.split_whitespace().next().unwrap_or("")
+}
+
+/// Returns `true` for a link that names something other than a file of the skill:
+/// a URL of any scheme (`https:`, `mailto:`, `tel:`). One letter and a colon is a
+/// Windows drive, not a scheme.
+fn has_scheme(destination: &str) -> bool {
+    let Some((scheme, _)) = destination.split_once(':') else {
+        return false;
+    };
+    scheme.len() > 1
+        && scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+        && scheme
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+}
+
+/// Returns `true` for a path that starts at the root of a file system, a drive or
+/// a server, on any platform: such a link is never looked up.
+fn is_absolute_reference(path: &str) -> bool {
+    let mut chars = path.chars();
+    let drive = matches!(
+        (chars.next(), chars.next()),
+        (Some(letter), Some(':')) if letter.is_ascii_alphabetic()
+    );
+    drive || path.starts_with('/') || path.starts_with('\\')
+}
+
 /// Returns `true` if the given path string contains `..` (parent directory) components.
 fn contains_path_traversal(path: &str) -> bool {
     Path::new(path)
@@ -103,18 +142,32 @@ fn check_references(dir: &Path, body: &str) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
 
     for cap in LINK_RE.captures_iter(body) {
-        let path_str = &cap["path"];
+        let path_str = link_destination(&cap["path"]);
 
-        // Skip URLs and anchors.
-        if path_str.starts_with("http://")
-            || path_str.starts_with("https://")
-            || path_str.starts_with('#')
-        {
+        // Skip URLs (of any scheme), anchors and empty destinations.
+        if path_str.is_empty() || path_str.starts_with('#') || has_scheme(path_str) {
             continue;
         }
 
         // Strip fragment from path (e.g., "file.md#section").
         let clean_path = path_str.split('#').next().unwrap_or(path_str);
+
+        // An absolute path leaves the skill directory (S006). It is not looked up:
+        // it names a file of this machine, or of a server.
+        if is_absolute_reference(clean_path) {
+            diags.push(
+                Diagnostic::new(
+                    Severity::Warning,
+                    S006,
+                    format!("absolute path in reference link: '{clean_path}'"),
+                )
+                .with_field("body")
+                .with_suggestion(
+                    "Use a path relative to the skill directory — references must stay within it",
+                ),
+            );
+            continue;
+        }
 
         // Check for path traversal (S006).
         if contains_path_traversal(clean_path) {
@@ -180,42 +233,63 @@ fn check_script_permissions(dir: &Path) -> Vec<Diagnostic> {
 /// Platform-specific script permission check.
 #[cfg(unix)]
 fn check_script_permissions_impl(dir: &Path) -> Vec<Diagnostic> {
+    let mut diags = Vec::new();
+    check_scripts_recursive(dir, dir, 0, &mut diags);
+    diags
+}
+
+/// Looks for scripts without execute permission in `current` and in its folders,
+/// as deep as the nesting limit allows (S004 reports what lies deeper). Hidden
+/// folders, symlinked folders and the `evals` folder are left out.
+#[cfg(unix)]
+fn check_scripts_recursive(root: &Path, current: &Path, depth: usize, diags: &mut Vec<Diagnostic>) {
     use std::os::unix::fs::PermissionsExt;
 
-    let mut diags = Vec::new();
-    let entries = match std::fs::read_dir(dir) {
-        Ok(e) => e,
-        Err(_) => return diags,
+    let Ok(entries) = std::fs::read_dir(current) else {
+        // S007 reports the folder.
+        return;
     };
+    let mut paths: Vec<_> = entries.flatten().map(|entry| entry.path()).collect();
+    paths.sort();
 
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if is_regular_file(&path) {
-            if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-                if ext.eq_ignore_ascii_case("sh") {
-                    if let Ok(metadata) = std::fs::metadata(&path) {
-                        let mode = metadata.permissions().mode();
-                        if mode & 0o111 == 0 {
-                            let name = path
-                                .file_name()
-                                .and_then(|n| n.to_str())
-                                .unwrap_or("unknown");
-                            diags.push(
-                                Diagnostic::new(
-                                    Severity::Warning,
-                                    S002,
-                                    format!("script missing execute permission: '{name}'"),
-                                )
-                                .with_field("structure")
-                                .with_suggestion(format!("Run: chmod +x {name}")),
-                            );
-                        }
-                    }
-                }
+    for path in paths {
+        if is_regular_dir(&path) {
+            let hidden = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with('.'));
+            if !hidden && !is_evals_dir(root, &path) && depth < MAX_NESTING_DEPTH {
+                check_scripts_recursive(root, &path, depth + 1, diags);
             }
+            continue;
+        }
+        let is_script = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("sh"));
+        if !is_script || !is_regular_file(&path) {
+            continue;
+        }
+        let Ok(metadata) = std::fs::metadata(&path) else {
+            continue;
+        };
+        if metadata.permissions().mode() & 0o111 == 0 {
+            let name = path
+                .strip_prefix(root)
+                .unwrap_or(&path)
+                .display()
+                .to_string();
+            diags.push(
+                Diagnostic::new(
+                    Severity::Warning,
+                    S002,
+                    format!("script missing execute permission: '{name}'"),
+                )
+                .with_field("structure")
+                .with_suggestion(format!("Run: chmod +x {name}")),
+            );
         }
     }
-    diags
 }
 
 /// Non-Unix stub: script permission checks are not applicable.
@@ -908,5 +982,62 @@ mod tests {
             !diags.iter().any(|d| d.code == S001),
             "traversal path should not also trigger S001, got: {diags:?}",
         );
+    }
+
+    #[test]
+    fn link_destinations() {
+        assert_eq!(link_destination("guide.md \"Title\""), "guide.md");
+        assert_eq!(link_destination("guide.md 'Title'"), "guide.md");
+        assert_eq!(link_destination("<my guide.md> \"Title\""), "my guide.md");
+        assert_eq!(link_destination(" guide.md "), "guide.md");
+        assert_eq!(link_destination(""), "");
+    }
+
+    #[test]
+    fn schemes_and_absolute_paths() {
+        for url in [
+            "mailto:a@b.c",
+            "tel:+1",
+            "https://x.y",
+            "ftp://x",
+            "vscode://file",
+        ] {
+            assert!(has_scheme(url), "{url}");
+        }
+        for path in ["guide.md", "C:\\x.md", "C:/x.md", "docs/a:b.md", "1:2"] {
+            assert!(!has_scheme(path), "{path}");
+        }
+        for path in [
+            "/etc/passwd",
+            "\\\\server\\share\\x.md",
+            "\\x.md",
+            "C:\\x.md",
+            "c:/x.md",
+        ] {
+            assert!(is_absolute_reference(path), "{path}");
+        }
+        for path in ["guide.md", "docs/guide.md", "./guide.md"] {
+            assert!(!is_absolute_reference(path), "{path}");
+        }
+    }
+
+    #[test]
+    fn s006_absolute_link_is_not_looked_up() {
+        // The file exists on this machine; the link is reported all the same.
+        let (parent, dir) = make_skill(
+            "my-skill",
+            "---\nname: my-skill\ndescription: d\n---\nBody\n",
+        );
+        let target = parent.path().join("outside.md");
+        fs::write(&target, "x").unwrap();
+        let body = format!(
+            "[out]({})",
+            target.display().to_string().replace(' ', "%20")
+        );
+        let diags = check_references(&dir, &body);
+        if is_absolute_reference(&target.display().to_string()) {
+            assert_eq!(diags.len(), 1, "{diags:?}");
+            assert_eq!(diags[0].code, S006);
+        }
     }
 }

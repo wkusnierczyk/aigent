@@ -45,11 +45,7 @@ pub(crate) fn run(
         );
     }
     if dirs.is_empty() {
-        if recursive {
-            eprintln!("No SKILL.md files found under the specified path(s).");
-        } else {
-            eprintln!("Usage: aigent validate <skill-dir> [<skill-dir>...]");
-        }
+        super::no_skills("validate", recursive, format);
         std::process::exit(1);
     }
 
@@ -97,20 +93,7 @@ pub(crate) fn run(
     }
 
     // Run cross-skill conflict detection for multi-dir validation.
-    let conflict_diags = if all_diags.len() > 1 {
-        let skill_dirs_refs: Vec<&std::path::Path> = dirs.iter().map(|p| p.as_path()).collect();
-        let (entries, coll_warnings) = aigent::collect_skills_verbose(&skill_dirs_refs);
-        for w in &coll_warnings {
-            eprintln!(
-                "warning: {}: {}",
-                super::shown(&w.path),
-                super::line(&w.message)
-            );
-        }
-        aigent::detect_conflicts(&entries)
-    } else {
-        vec![]
-    };
+    let conflict_diags = super::conflict_diagnostics(&dirs);
 
     let has_errors = all_diags
         .iter()
@@ -123,19 +106,16 @@ pub(crate) fn run(
                 if multi && !diags.is_empty() {
                     eprintln!("{}:", super::shown(dir));
                 }
+                let indent = if multi { "  " } else { "" };
                 for d in diags {
-                    if multi {
-                        eprintln!("  {d}");
-                    } else {
-                        eprintln!("{d}");
-                    }
+                    eprintln!("{}", d.to_text(indent));
                 }
             }
             // Print cross-skill conflict warnings.
             if !conflict_diags.is_empty() {
                 eprintln!("\nCross-skill conflicts:");
                 for d in &conflict_diags {
-                    eprintln!("  {d}");
+                    eprintln!("{}", d.to_text("  "));
                 }
             }
             // Print summary for multi-dir, or "ok" for clean single-dir.

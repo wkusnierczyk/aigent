@@ -91,7 +91,7 @@ pub fn fix_cases(dir: &Path) -> CaseFixes {
     let mut suite = Suite::default();
     suite.scan(&dir.join(EVALS_DIR), EVALS_DIR, 0);
     let mut fixes = CaseFixes::default();
-    if suite.is_foreign(&suite.read_cases()) {
+    if suite.is_foreign() {
         fixes.skipped = Some(format!(
             "{EVALS_DIR}: left alone, because it does not look like a suite for \
              `claude plugin eval`: no case has a settings block, a graders/ folder or a case.yaml"

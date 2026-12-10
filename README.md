@@ -232,7 +232,7 @@ Use this skill when:
 | `description` | yes | Free-text description of what the skill does and when to use it |
 | `license` | no | Free-text licence string (e.g., `MIT`) |
 | `compatibility` | no | Free-text string indicating compatible agent platforms (e.g., `claude-code`) |
-| `allowed-tools` | no | Comma-separated list of tools the skill may use (e.g., `Bash, Read, Write`) |
+| `allowed-tools` | no | Tools the skill may use, as one string separated by spaces or commas (e.g., `Bash, Read, Write`). A YAML list, which Claude Code also reads, is accepted with a warning under the default `standard` target |
 
 ### Validation rules
 

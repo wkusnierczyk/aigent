@@ -17,7 +17,8 @@ pub struct SkillProperties {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub compatibility: Option<String>,
 
-    /// Comma-separated list of allowed tools (e.g., `"Bash, Read"`).
+    /// Allowed tools as one string (e.g., `"Bash, Read"`). A YAML list in the file,
+    /// which Claude Code also reads, is joined with `", "`.
     #[serde(rename = "allowed-tools", skip_serializing_if = "Option::is_none")]
     pub allowed_tools: Option<String>,
 

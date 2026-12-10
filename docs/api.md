@@ -13,11 +13,11 @@ Full Rust API documentation with examples is published at
 
 | Type | Module | Description |
 |------|--------|-------------|
-| `SkillProperties` | `models` | Parsed skill metadata (name, description, licence, compatibility, allowed-tools) |
+| `SkillProperties` | `models` | Parsed skill metadata (name, description, licence, compatibility, allowed-tools). `allowed_tools` is one string; a YAML list in the file is joined with `, ` |
 | `SkillSpec` | `builder` | Input specification for skill generation (purpose, optional overrides) |
 | `BuildResult` | `builder` | Build output (properties, files written, output directory) |
 | `ClarityAssessment` | `builder` | Purpose clarity evaluation result (clear flag, follow-up questions) |
-| `Diagnostic` | `diagnostics` | Structured diagnostic with severity, code, message, field, suggestion. Its `Display` is one line with control characters escaped; `message` and the JSON form hold the text as it is |
+| `Diagnostic` | `diagnostics` | Structured diagnostic with severity, code, message, field, suggestion. Its `Display` is one line with control characters escaped; `to_text(indent)` adds the code in brackets and the suggestion on a line of its own; `message` and the JSON form hold the text as it is |
 | `ScoreResult` | `scorer` | Quality score result with structural and semantic categories |
 | `TestResult` | `tester` | Lexical-match probe result (match category, score, diagnostics, token cost) |
 | `TestSuiteResult` | `test_runner` | Fixture-based test suite result (passed, failed, per-case results) |
@@ -65,7 +65,7 @@ Full Rust API documentation with examples is published at
 | `lint(&SkillProperties, &str) -> Vec<Diagnostic>` | `linter` | Run semantic quality checks |
 | `score(&Path) -> ScoreResult` | `scorer` | Score skill against best-practices checklist |
 | `score_content(&str, &Path) -> ScoreResult` | `scorer` | Score `SKILL.md` text as if it were the file in that directory |
-| `test_skill(&Path, &str) -> Result<TestResult>` | `tester` | Measure the lexical match between a skill and a query |
+| `test_skill(&Path, &str) -> Result<TestResult>` | `tester` | Measure the lexical match between a skill and a query; the score is between 0.0 and 1.0 |
 | `format_skill(&Path) -> Result<FormatResult>` | `formatter` | Format `SKILL.md` with canonical key order |
 | `format_content(&str) -> Result<String>` | `formatter` | Format `SKILL.md` content string; an error if the result would not parse to the same content |
 | `diff_text(&str, &str, &str, &str) -> String` | `formatter` | Unified diff between two versions of a file's text |
@@ -100,7 +100,8 @@ Full Rust API documentation with examples is published at
 | `parse_case(&Path) -> Result<EvalCase>` | `evals` | Read one eval case folder |
 | `validate_case(&EvalCase) -> Vec<Diagnostic>` | `evals` | Validate one parsed eval case |
 | `fix_cases(&Path) -> CaseFixes` | `evals` | Fix the eval case faults that have one right answer |
-| `detect_conflicts(&[SkillEntry]) -> Vec<Diagnostic>` | `conflict` | Detect cross-skill conflicts |
+| `detect_conflicts(&[SkillEntry]) -> Vec<Diagnostic>` | `conflict` | Detect cross-skill conflicts: one C001 for each shared name, with the locations; at most 50 C002 pairs (`conflict::MAX_OVERLAP_FINDINGS`) and a count of the rest. Entries with the same `location` are one skill |
+| `discover_skills_verbose(&Path) -> (Vec<PathBuf>, Vec<DiscoveryWarning>)` | `validator` | Find the skill folders under a path, with a warning for each folder that could not be searched. `discover_skills` returns the folders only and is deprecated |
 | `apply_fixes(&Path, &[Diagnostic]) -> Result<usize>` | `fixer` | Apply automatic fixes |
 | `fix_content(&str, &[Diagnostic]) -> Result<(String, usize)>` | `fixer` | Apply automatic fixes to `SKILL.md` text; only the fixed values change |
 | `review_skill(&str, &Path, &[LlmRule], &dyn LlmProvider) -> Result<LlmReview>` | `llm_upgrade` | Ask a model for improvements of a skill; checks the answer, writes nothing |

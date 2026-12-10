@@ -7,7 +7,12 @@ pub(crate) fn run(skill_dir: PathBuf) {
             println!("{}", serde_json::to_string_pretty(&props).unwrap());
         }
         Err(e) => {
-            eprintln!("aigent properties: {e}", e = super::error(&e));
+            // The error names the file only when the file was found.
+            eprintln!(
+                "aigent properties: {}: {e}",
+                super::shown(&skill_dir),
+                e = super::error(&e)
+            );
             std::process::exit(1);
         }
     }
