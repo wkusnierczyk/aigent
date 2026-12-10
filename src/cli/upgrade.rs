@@ -401,24 +401,21 @@ fn run_llm_upgrade(
 
     let mut outcome = Outcome::default();
     let mut updated = original.clone();
+    let diagnose = |content: &str| {
+        let mut diags = aigent::validate_content(content, dir, ValidationTarget::Standard);
+        if let Ok((props, body)) = aigent::parse_skill(content) {
+            diags.extend(aigent::lint(&props, &body));
+        }
+        diags
+    };
     if full {
-        let diagnose = |content: &str| {
-            let mut diags = aigent::validate_content(content, dir, ValidationTarget::Standard);
-            if let Ok((props, body)) = aigent::parse_skill(content) {
-                diags.extend(aigent::lint(&props, &body));
-            }
-            diags
-        };
-        let mut diags = diagnose(&original);
-        let (fixed, count) = aigent::fix_content(&original, &fixable(&diags));
+        let (fixed, count) = aigent::fix_content(&original, &fixable(&diagnose(&original)));
         if count > 0 {
             updated = fixed;
             if apply {
                 outcome.full_messages.push(fixes_message(count));
-                diags = diagnose(&updated);
             }
         }
-        outcome.add_full_diagnostics(&diags);
     }
 
     let (props, body) = aigent::parse_skill(&updated)?;
@@ -439,6 +436,12 @@ fn run_llm_upgrade(
         .any(|s| s.code == Rule::U001.code())
     {
         updated = aigent::frontmatter::append_field(&updated, "compatibility", "claude-code")?;
+    }
+
+    if full {
+        // With --apply, report what is left after every change, U004 included.
+        let reported = if apply { &updated } else { &original };
+        outcome.add_full_diagnostics(&diagnose(reported));
     }
 
     let written = apply && updated != original;

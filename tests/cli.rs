@@ -3284,6 +3284,29 @@ fn upgrade_llm_failures_write_nothing_even_with_full_and_apply() {
 }
 
 #[test]
+fn upgrade_llm_full_reports_what_is_left_after_the_new_description() {
+    let long = "Reads PDF files ".repeat(80);
+    let content = UPGRADE_SKILL.replace("Reads PDF files", long.trim_end());
+    let (_parent, dir) = make_skill_dir("reading-pdfs", &content);
+    let run = |apply: bool| {
+        let mut cmd = upgrade_llm(&dir);
+        cmd.arg("--full").args(apply.then_some("--apply"));
+        cmd.env("OLLAMA_HOST", stub_ollama(description_answer(BETTER)));
+        cmd.assert()
+    };
+    run(false).code(1).stderr(predicate::str::contains(
+        "[full] error: description exceeds",
+    ));
+    run(true)
+        .success()
+        .stderr(predicate::str::contains("[full] error").not());
+    assert_eq!(
+        skill_text(&dir),
+        UPGRADE_SKILL.replace("Reads PDF files", BETTER)
+    );
+}
+
+#[test]
 fn upgrade_llm_discards_a_bad_description() {
     let (_parent, dir) = make_skill_dir("reading-pdfs", UPGRADE_SKILL);
     upgrade_llm(&dir)
