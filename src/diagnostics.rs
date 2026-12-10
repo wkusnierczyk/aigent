@@ -90,7 +90,7 @@ impl Diagnostic {
 /// - Info: `"info: message"`
 ///
 /// The result is one line: control characters in the message are shown as escapes
-/// (see [`one_line`](crate::probe::one_line)), because messages quote names, keys and paths from
+/// (see [`one_line`]), because messages quote names, keys and paths from
 /// the files they describe. [`Diagnostic::message`] and the JSON form hold the text as it is.
 impl fmt::Display for Diagnostic {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -103,7 +103,7 @@ impl fmt::Display for Diagnostic {
     }
 }
 
-/// Like [`one_line`](crate::probe::one_line), for text of several lines: line breaks (`\n`, also
+/// Like [`one_line`], for text of several lines: line breaks (`\n`, also
 /// after `\r`) and tabs stay, every other control character and those that change the direction of
 /// the text are shown as escapes. For diffs and other text that quotes a file or a model reply.
 #[must_use]
