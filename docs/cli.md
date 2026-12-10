@@ -7,6 +7,7 @@
 - [Command flags](#command-flags)
   - [`build` (assembly) flags](#build-assembly-flags)
   - [`check` flags](#check-flags)
+  - [Engine flags](#engine-flags)
   - [`format` flags](#format-flags)
   - [`new` flags](#new-flags)
   - [`probe` flags](#probe-flags)
@@ -31,6 +32,7 @@
   - [`validate-plugin` — Validate a Claude Code plugin directory](#validate-plugin--validate-a-claude-code-plugin-directory)
 - [Eval case checks](#eval-case-checks)
   - [Eval case fixes](#eval-case-fixes)
+- [Model-backed trials](#model-backed-trials)
 - [Watch mode](#watch-mode)
 - [Global flags](#global-flags)
 
@@ -51,7 +53,7 @@ Full API documentation is available at [docs.rs/aigent](https://docs.rs/aigent).
 <tr><td><code>format [dirs...]</code></td><td>Format <code>SKILL.md</code> files (canonical key order, clean whitespace)</td></tr>
 <tr><td><code>init [directory]</code></td><td>Create a template <code>SKILL.md</code></td></tr>
 <tr><td><code>new &lt;purpose&gt;</code></td><td>Create a skill from natural language</td></tr>
-<tr><td><code>probe [dirs...] --query &lt;query&gt;</code></td><td>Measure the lexical match between a skill and a sample user query</td></tr>
+<tr><td><code>probe [dirs...] --query &lt;query&gt;</code></td><td>Measure the lexical match between a skill and a sample user query, or ask Claude</td></tr>
 <tr><td><code>prompt [dirs...]</code></td><td>Generate <code>&lt;available_skills&gt;</code> XML block</td></tr>
 <tr><td><code>properties [directory]</code></td><td>Output skill properties as JSON</td></tr>
 <tr><td><code>score [directory]</code></td><td>Score a skill against best-practices checklist (0–100)</td></tr>
@@ -82,7 +84,8 @@ Full API documentation is available at [docs.rs/aigent](https://docs.rs/aigent).
 ## Exit codes
 
 All commands exit 0 on success and 1 on failure. The table below clarifies
-what "success" means for each command.
+what "success" means for each command. A wrong command line gives 2, and a run with
+`--engine claude` that is stopped with Ctrl-C gives 130.
 
 | Command | Exit 0 | Exit 1 |
 |---------|--------|--------|
@@ -93,10 +96,12 @@ what "success" means for each command.
 | `init` | Template created | `SKILL.md` already exists or I/O error |
 | `new` | Skill created | Build error |
 | `probe` | At least one result printed | All directories failed to parse |
+| `probe --engine claude` | A rate for every skill | A skill has no decided trial, or an error |
 | `prompt` | Prompt generated | No valid skills found |
 | `properties` | Properties printed | Parse error |
 | `score` | Perfect score (100/100) | Score below 100 |
 | `test` | All test cases pass | Any test case fails |
+| `test --engine claude` | All queries pass | A query fails, or has no decided trial, or an error |
 | `upgrade` | No suggestions, or all fixes applied | Unapplied fix suggestions remain, or error |
 | `validate` | No errors | Errors found (warnings do not affect exit code) |
 | `validate-plugin` | No errors | Errors found in manifest, hooks, agents, commands, skills, eval cases, or cross-component checks |
@@ -130,6 +135,25 @@ whenever the skill has an `evals/` folder for `claude plugin eval`, also with
 <tr><td><code>--target &lt;target&gt;</code></td><td>Validation target profile (see <a href="#validate-flags"><code>validate</code> flags</a>)</td></tr>
 </table>
 
+### Engine flags
+
+For `probe` and `test`. All but `--engine` are errors without `--engine claude`.
+
+> **`--engine claude` costs money or plan usage, and its results vary between runs.**
+> Every trial is a call to a model through the `claude` CLI, on your Claude plan or
+> API credit. Only this flag selects it: there is no setting or environment
+> variable for it. See [Model-backed trials](#model-backed-trials).
+
+<table>
+<tr><th width="280">Flag</th><th>Description</th></tr>
+<tr><td><code>--engine &lt;engine&gt;</code></td><td><code>lexical</code> (default): compare words. <code>claude</code>: ask the model</td></tr>
+<tr><td><code>--model &lt;model&gt;</code></td><td>Model ID or alias (default: the one set in Claude Code)</td></tr>
+<tr><td><code>--runs &lt;n&gt;</code></td><td>How often to ask each query (default 3)</td></tr>
+<tr><td><code>--threshold &lt;rate&gt;</code></td><td>Trigger rate from which a query counts as triggering the skill, above 0 and up to 1 (default 0.5)</td></tr>
+<tr><td><code>--timeout &lt;seconds&gt;</code></td><td>Time limit of one trial (default 60)</td></tr>
+<tr><td><code>--workers &lt;n&gt;</code></td><td>How many trials run at the same time (default 4)</td></tr>
+</table>
+
 ### `format` flags
 
 Format `SKILL.md` files (canonical key order, clean whitespace).
@@ -155,11 +179,13 @@ Create a skill from natural language.
 
 ### `probe` flags
 
-Measure the lexical match between a skill and a sample user query.
+Measure the lexical match between a skill and a sample user query, or with
+`--engine claude` how often Claude uses the skill for it.
 
 <table>
 <tr><th width="280">Flag</th><th>Description</th></tr>
 <tr><td><code>--query, -q &lt;query&gt;</code></td><td>Sample user query to measure the lexical match against (required)</td></tr>
+<tr><td><code>--engine &lt;engine&gt;</code></td><td><code>lexical</code> (default) or <code>claude</code>, see <a href="#engine-flags">engine flags</a></td></tr>
 <tr><td><code>--format &lt;format&gt;</code></td><td>Output format: <code>text</code> or <code>json</code></td></tr>
 </table>
 
@@ -170,6 +196,7 @@ skill-creator's trigger eval sets.
 
 <table>
 <tr><th width="280">Flag</th><th>Description</th></tr>
+<tr><td><code>--engine &lt;engine&gt;</code></td><td><code>lexical</code> (default) or <code>claude</code>, see <a href="#engine-flags">engine flags</a></td></tr>
 <tr><td><code>--eval-set &lt;file&gt;</code></td><td>Run a skill-creator trigger eval set (JSON) instead of <code>tests.yml</code></td></tr>
 <tr><td><code>--export &lt;file&gt;</code></td><td>Write <code>tests.yml</code> out as a trigger eval set</td></tr>
 <tr><td><code>--force</code></td><td>Let <code>--export</code> overwrite an existing file</td></tr>
@@ -181,7 +208,8 @@ skill-creator's trigger eval sets.
 </table>
 
 `--eval-set`, `--export`, `--generate` and `--import` are mutually exclusive.
-All but `--generate` take exactly one skill, because an eval set holds the
+`--engine claude` works with `tests.yml` and with `--eval-set`, not with the other
+three. All but `--generate` take exactly one skill, because an eval set holds the
 expectations for one skill. See
 [Trigger eval sets](#trigger-eval-sets).
 
@@ -453,8 +481,8 @@ itself; where it draws that line differs between models and versions. The
 lexical match does not read the description that way, so it gives the **same
 answer on every model**. That makes it stable across model releases and, for
 the same reason, unable to see model drift. To measure whether a model uses
-the skill, run it against the model with real trials (see
-[plan-skill-creator-gaps.md](plan-skill-creator-gaps.md)).
+the skill, ask it with `--engine claude` (see
+[Model-backed trials](#model-backed-trials)), which costs money or plan usage.
 
 > **Limitations:** Lexical matching only — no synonym/paraphrase handling
 > beyond a small built-in synonym table. The Snowball stemmer handles common
@@ -688,12 +716,12 @@ $ aigent test my-skill/
       → expected no match, got match
 
 1 passed, 1 failed, 2 total
-1 lexical-unreliable: word overlap cannot judge these queries; check these with a model-backed run
+1 lexical-unreliable: word overlap cannot judge these queries; --engine claude asks the model (costs money or plan usage)
 ```
 
 The mark does not change the result or the exit code: the case still fails. It
 says that the failure may lie in the method and not in the description, so
-confirm with a model-backed run (for example skill-creator's `run_eval.py`)
+confirm with `--engine claude` ([Model-backed trials](#model-backed-trials))
 before rewording the description to satisfy the probe. A query that matches but
 scores below its `min_score` or `strength` is not marked.
 
@@ -1000,6 +1028,152 @@ a generated one. Everything else is left for you, and its diagnostic stays:
 
 A suite of another tool, as in T022, is never written to, also with `validate --evals`.
 Nothing in it says what the missing parts should be, and a note on stderr says so.
+
+## Model-backed trials
+
+`probe` and `test` with `--engine claude` measure whether Claude calls the skill. The
+method is that of skill-creator's `run_eval.py`.
+
+> **This costs money or plan usage.** Each trial calls a model through the
+> `claude` CLI, which must be installed and logged in. aigent prints the number of
+> trials (queries × runs) before it starts, and does not ask for confirmation. A trial is
+> at least one model call. It is more if `claude` repeats a call after an API error or goes
+> on after a reply that was cut, and `claude` may start another call just before aigent ends it.
+>
+> **Results vary between runs.** A model does not always give the same answer, and
+> with the default of 3 runs one different answer moves a rate by a third. Use more
+> `--runs` before drawing conclusions from a small difference. A result holds for
+> the model and the version of `claude` that it names.
+
+```
+$ aigent test my-skill/ --eval-set trigger-evals.json --engine claude
+aigent test: 6 trials (queries: 2, runs of each: 3), each at least one model call, with your default model, through claude 2.1.332. They use your Claude plan or API credit.
+[PASS] "pull the tables out of this PDF" (triggered 2/3)
+      → first tool instead: Bash (1)
+[FAIL] "convert this Markdown text to a PDF" (triggered 3/3)
+      → expected the skill not to trigger
+
+1 passed, 1 failed, 0 undecided, 2 total
+claude-opus-5-5, claude 2.1.332
+```
+
+`aigent probe` asks one query and gives the rate, without a pass or fail:
+
+```
+$ aigent probe my-skill/ --engine claude --runs 5 --query "pull the tables out of this PDF"
+aigent probe: 5 trials (queries: 1, runs of each: 5), each at least one model call, with your default model, through claude 2.1.332. They use your Claude plan or API credit.
+Skill:        my-skill
+Description:  Extracts text and tables from PDF files. ...
+Query:        "pull the tables out of this PDF"
+
+Trigger rate: 0.80 (the model called the skill in 4 of 5 trials)
+              first tool instead: Bash (1)
+Measured:     claude-opus-5-5, claude 2.1.332
+```
+
+### How a trial is decided
+
+The first tool the model calls decides. If it is the skill, or a file of the skill,
+the trial triggered. If it is any other tool, or the model answers without one, it did
+not. The output names the other tools: a model that often starts with `Read` or `Bash`
+may look at the files before it chooses a skill, and the rate is then too low.
+
+A trial that fails or reaches `--timeout` says nothing about the skill, so it does not
+count: the rate is taken over the decided trials. A query without any is *undecided*.
+It neither passes nor fails, and the exit code is 1. If the first three trials all fail
+the same way (nobody is logged in, the model does not exist), the run stops and prints
+the message of `claude`.
+
+`min_score` and `strength` in `tests.yml` are about word overlap and are ignored.
+
+### What runs on your machine
+
+- A copy of the skill is installed in a temporary directory, under the name
+  `<name>-<8-hex>`, and `claude -p` runs there. `evals/`, `tests.yml`, the eval set,
+  `.git`, `.claude`, symbolic links and files over 1 MiB are not copied.
+- Your own Claude Code setup applies as in any session: personal skills, plugins,
+  hooks, MCP servers and settings. If the skill is also installed as a personal skill,
+  that one is hidden during the trials. One from a plugin cannot be hidden; aigent
+  warns about it. There is one exception: if you have turned hooks off with
+  `disableAllHooks`, they are on during the trials, yours too, because aigent needs
+  a hook. aigent warns about that.
+- The tools that the model asks for are denied. `claude` is ended as soon as the trial is
+  decided, but the denial does not depend on being fast enough: a `PreToolUse` hook for the
+  trials denies every tool call, also those that your permission settings allow. The
+  model sees the same tools as without it. Your own hooks, plugins and MCP servers may
+  still do things that the model did not ask for, as in any session.
+- The **managed settings** of an organization can turn such a hook off
+  (`allowManagedHooksOnly`, `disableAllHooks`). aigent looks for them on your machine and
+  refuses to start if it finds that. It cannot see settings that `claude` gets from a
+  server for the first time during the run. So it also watches the output of `claude`,
+  and if that shows that a tool has run, the whole run stops with an error. That comes
+  after the fact: the tool has run then.
+- Sessions are not saved, so they do not show up in `claude --resume`.
+- The copy is removed at the end, also after an error, and after Ctrl-C or another signal
+  that ends a program, which also ends `claude` at once. It stays if aigent is killed
+  (`kill -9`), or if you press Ctrl-C again a second or more after the first time, which
+  ends aigent without waiting: then the directory `aigent-probe-<16-hex>` stays in the
+  temporary directory. After `kill -9` on Unix, the `claude` processes of that moment also
+  go on until they have answered.
+
+### Several skills
+
+Every skill is checked before the first trial. One that cannot be read or copied is
+reported and left out; the others are run. Each result is printed as soon as it is there,
+in the order of the arguments. If a run stops early, the skills that were not run are
+named, and the results of those before stay.
+
+### JSON output
+
+`aigent test --engine claude --format json` has the shape of `run_eval.py`'s output, so
+skill-creator's `improve_description.py` can read it:
+
+```json
+{
+  "skill_name": "my-skill",
+  "description": "Extracts text and tables from PDF files. ...",
+  "model": "claude-opus-5-5",
+  "claude_version": "2.1.332",
+  "results": [
+    {
+      "query": "pull the tables out of this PDF",
+      "should_trigger": true,
+      "trigger_rate": 0.5,
+      "triggers": 1,
+      "runs": 2,
+      "pass": true,
+      "timed_out": 1,
+      "failed": 0,
+      "other_tools": {"Bash": 1},
+      "errors": []
+    }
+  ],
+  "undecided": [],
+  "summary": {"total": 1, "passed": 1, "failed": 0, "undecided": 0}
+}
+```
+
+- `runs` is the number of decided trials. `timed_out` and `failed` come on top.
+- Undecided queries are in `undecided`, with the same keys but no `pass`, and are not
+  in `summary.total`: `improve_description.py` takes every query in `results` that did
+  not pass for one that failed.
+
+`aigent probe --engine claude --format json` gives one object per skill with `name`,
+`description`, `query`, `model`, `claude_version` and the keys above from
+`trigger_rate` to `errors`, without `pass`. For several skills the objects are in an array.
+
+### Differences from `run_eval.py`
+
+| | `aigent` | `run_eval.py` |
+|---|---|---|
+| Installed | The whole skill | A command file with the description |
+| Where | A temporary directory | The project you run it in |
+| At the same time | One copy for all trials | One for each running trial, all visible to each other |
+| Timeout or failure | Not counted | Counted as not triggered |
+| Time limit | 60 seconds | 30 seconds |
+
+With `--num-workers` above 1, `run_eval.py` counts a call to the file of another
+trial as not triggered, so use `--num-workers 1` to compare the two.
 
 ## Watch mode
 

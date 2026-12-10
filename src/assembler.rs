@@ -13,7 +13,7 @@ use crate::parser::{find_skill_md, read_properties};
 use crate::plugin::layout::MANIFEST_DIR;
 
 /// Maximum recursion depth for directory operations.
-const MAX_RECURSION_DEPTH: usize = 10;
+pub(crate) const MAX_RECURSION_DEPTH: usize = 10;
 
 /// Assembled skill metadata collected during plugin assembly.
 #[derive(Debug)]

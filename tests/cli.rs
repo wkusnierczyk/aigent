@@ -3207,10 +3207,8 @@ fn test_text_output_marks_lexical_unreliable_and_hints() {
             r#""extract the text from report.pdf" \(score: [0-9.]+\)\r?\n"#,
         ).unwrap())
         .stderr(predicate::str::contains(
-            "5 lexical-unreliable: word overlap cannot judge these queries; check these with a model-backed run",
-        ))
-        // The model-backed engine does not exist yet, so no flag is named.
-        .stderr(predicate::str::contains("--engine").not());
+            "5 lexical-unreliable: word overlap cannot judge these queries; --engine claude asks the model (costs money or plan usage)",
+        ));
 }
 
 // ── test --generate --llm ───────────────────────────────────────────

@@ -17,8 +17,8 @@
 //! - A reply that ends by itself (`end_turn`) with text and no tool call: not triggered.
 //!
 //! A call is complete when the CLI prints the `assistant` message that holds it, or its
-//! `content_block_stop`. Both come before the tool runs, but only just, so the process has to be
-//! killed at once. A call that an API error breaks off decides nothing, whatever the tool: the CLI
+//! `content_block_stop`. Both come before the tool runs, but only just, so the runner does not rely
+//! on killing the process in time: it also makes the CLI deny every call (`install.rs`). A call that an API error breaks off decides nothing, whatever the tool: the CLI
 //! drops it and repeats the request, and the new reply may call another tool.
 //!
 //! A reply that ends in any other way decides nothing, because the CLI goes on after it: it
@@ -90,6 +90,24 @@ pub(crate) enum Failure {
     NoReply,
     /// The only `Skill` or `Read` call had an input that does not say what it was for.
     UnreadableCall,
+    /// The CLI did not load the trial skill, so the model could not have called it.
+    SkillNotLoaded,
+}
+
+impl fmt::Display for Failure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Reported { message, .. } => message,
+            Self::EmptyStream => "claude printed nothing",
+            Self::EndedEarly => "claude ended before the model had answered",
+            Self::NoReply => {
+                "claude handled the query itself, as it does with a slash command, and did not \
+                 ask the model"
+            }
+            Self::UnreadableCall => "the model called a skill or file, but not in a readable way",
+            Self::SkillNotLoaded => "claude did not load the skill",
+        })
+    }
 }
 
 /// Decides the outcome of a trial from its stream, a line at a time.
@@ -100,6 +118,8 @@ pub(crate) enum Failure {
 pub(crate) struct StreamParser {
     skill: String,
     outcome: Option<TrialOutcome>,
+    tool_ran: bool,
+    session: Session,
     reply: Reply,
     /// The model has answered at least once.
     replied: bool,
@@ -107,6 +127,15 @@ pub(crate) struct StreamParser {
     lines: usize,
     malformed_lines: usize,
     unknown_events: usize,
+}
+
+/// What the CLI says about its session before it asks the model.
+#[derive(Debug, Default)]
+pub(crate) struct Session {
+    /// The full model ID, also when the model was given as an alias or not at all.
+    pub(crate) model: Option<String>,
+    /// Names of the skills that are loaded, whether or not the model is told about them.
+    pub(crate) skills: Option<Vec<String>>,
 }
 
 /// What has been seen of the reply being streamed.
@@ -126,6 +155,8 @@ impl StreamParser {
         Self {
             skill: skill.to_string(),
             outcome: None,
+            tool_ran: false,
+            session: Session::default(),
             reply: Reply::default(),
             replied: false,
             unreadable_call: false,
@@ -135,20 +166,35 @@ impl StreamParser {
         }
     }
 
-    /// Reads the next line and returns the outcome if it is decided. Later lines do not change it.
+    /// Reads the next line and returns the outcome if it is decided. Later lines do not change it,
+    /// but [`tool_ran`](Self::tool_ran) looks at them too.
     pub(crate) fn push_line(&mut self, line: impl AsRef<[u8]>) -> Option<&TrialOutcome> {
         let line = line.as_ref().trim_ascii();
-        if self.outcome.is_none() && !line.is_empty() {
+        if line.is_empty() {
+            return self.outcome.as_ref();
+        }
+        let event = serde_json::from_slice::<Value>(line)
+            .ok()
+            .filter(|event| event["type"].is_string());
+        self.tool_ran |= event.as_ref().is_some_and(has_tool_run);
+        if self.outcome.is_none() {
             self.lines += 1;
-            self.outcome = match serde_json::from_slice::<Value>(line) {
-                Ok(event) if event["type"].is_string() => self.event(&event),
-                _ => {
+            self.outcome = match event {
+                Some(event) => self.event(&event),
+                None => {
                     self.malformed_lines += 1;
                     None
                 }
             };
         }
         self.outcome.as_ref()
+    }
+
+    /// Whether a line so far shows that a tool has run. The runner makes the CLI deny every call, so
+    /// this must never be true.
+    #[must_use]
+    pub(crate) fn tool_ran(&self) -> bool {
+        self.tool_ran
     }
 
     /// The outcome at the end of the stream.
@@ -160,6 +206,12 @@ impl StreamParser {
             Failure::EndedEarly
         };
         self.outcome.unwrap_or(TrialOutcome::Failed(failure))
+    }
+
+    /// Takes what the CLI has said about its session so far.
+    #[must_use]
+    pub(crate) fn take_session(&mut self) -> Session {
+        std::mem::take(&mut self.session)
     }
 
     /// Number of lines so far that are not JSON objects with a `type`. They are skipped.
@@ -183,6 +235,7 @@ impl StreamParser {
             "stream_event" => self.stream_event(&event["event"]),
             "assistant" => self.message(event),
             "result" => Some(self.result(event)),
+            "system" if event["subtype"] == "init" => self.init(event),
             "system" | "user" | "rate_limit_event" | "tool_progress" | "tool_use_summary"
             | "auth_status" | "prompt_suggestion" => None,
             _ => {
@@ -190,6 +243,18 @@ impl StreamParser {
                 None
             }
         }
+    }
+
+    /// The CLI has started and is about to ask the model.
+    fn init(&mut self, event: &Value) -> Option<TrialOutcome> {
+        self.session.model = event["model"].as_str().map(str::to_string);
+        self.session.skills = event["skills"].as_array().map(|skills| {
+            let names = skills.iter().filter_map(Value::as_str);
+            names.map(str::to_string).collect()
+        });
+        // The recordings leave the list out, and other versions may not have it.
+        let missing = matches!(&self.session.skills, Some(s) if !s.contains(&self.skill));
+        missing.then_some(TrialOutcome::Failed(Failure::SkillNotLoaded))
     }
 
     /// An event of the Messages API, passed on as it arrives.
@@ -310,6 +375,40 @@ impl StreamParser {
             TrialOutcome::NotTriggered(NoTrigger::NoToolCall)
         }
     }
+}
+
+/// Whether an event has the result of a tool call that was neither denied nor refused as invalid.
+/// In doubt, such as for an error of unknown origin, the tool counts as run.
+fn has_tool_run(event: &Value) -> bool {
+    let Some(content) = event["message"]["content"].as_array() else {
+        return false;
+    };
+    event["type"] == "user"
+        && content
+            .iter()
+            .filter(|block| block["type"] == "tool_result")
+            .any(|result| {
+                // The text of a result is a string or a list of blocks.
+                let text = match &result["content"] {
+                    Value::Array(blocks) => blocks[..]
+                        .iter()
+                        .find_map(|block| block["text"].as_str())
+                        .unwrap_or_default(),
+                    content => content.as_str().unwrap_or_default(),
+                };
+                // `PreToolUse:Bash hook error: [exit 2]: ...`, as the hooks documentation has it
+                let denied = text.trim_start().starts_with("PreToolUse:");
+                let invalid = text.trim_start().starts_with("<tool_use_error>");
+                let refused = event["tool_result_meta"].as_array().is_some_and(|meta| {
+                    meta.iter().any(|meta| {
+                        let decision = &meta["permission_decision"]["decision"];
+                        meta["id"] == result["tool_use_id"]
+                            && decision.is_string()
+                            && decision != "accept"
+                    })
+                });
+                !(result["is_error"] == true && (denied || invalid || refused))
+            })
 }
 
 /// The input field that names what the tool acts on, for the two tools that can load a skill.
@@ -647,6 +746,50 @@ mod tests {
     }
 
     #[test]
+    fn a_tool_that_ran_is_noticed_also_after_the_decision() {
+        let ran = |name: &str| {
+            let mut parser = StreamParser::new(SKILL);
+            for line in lines(name) {
+                parser.push_line(line);
+            }
+            parser.tool_ran()
+        };
+        // Recorded without the settings that deny every call
+        for name in ["skill", "other-tool-first", "read-other-file"] {
+            assert!(ran(name), "{name}");
+        }
+        for name in ["text-only", "unreadable-input", "other-skill", "api-error"] {
+            assert!(!ran(name), "{name}");
+        }
+
+        let result = |text: Value, is_error: Value, decision: &str| {
+            let mut parser = StreamParser::new(SKILL);
+            let block = serde_json::json!({
+                "type": "tool_result", "tool_use_id": "t", "content": text, "is_error": is_error,
+            });
+            parser.push_line(
+                serde_json::json!({
+                    "type": "user",
+                    "message": {"content": [block]},
+                    "tool_result_meta": [{"id": "t", "permission_decision": {"decision": decision}}],
+                    "parent_tool_use_id": "a subagent has run already",
+                })
+                .to_string(),
+            );
+            parser.tool_ran()
+        };
+        let denial = "PreToolUse:Bash hook error: [exit 2]: No stderr output";
+        assert!(!result(denial.into(), true.into(), "accept"));
+        let blocks = serde_json::json!([{"type": "text", "text": denial}]);
+        assert!(!result(blocks, true.into(), "accept"));
+        assert!(!result("Permission denied".into(), true.into(), "reject"));
+        // The command ran and failed, or printed what looks like a denial.
+        assert!(result("Exit code 1".into(), true.into(), "accept"));
+        assert!(result(denial.into(), false.into(), "accept"));
+        assert!(result(denial.into(), Value::Null, "accept"));
+    }
+
+    #[test]
     fn events_of_a_subagent_are_ignored() {
         let mut event: Value = serde_json::from_str(
             lines("other-tool-first")
@@ -671,6 +814,25 @@ mod tests {
                 message: "error_during_execution".into(),
                 status: None
             })
+        );
+    }
+
+    #[test]
+    fn the_session_gives_the_model_and_must_have_the_skill() {
+        let mut parser = StreamParser::new(SKILL);
+        parser.push_line(&lines("skill")[0]);
+        let session = parser.take_session();
+        assert_eq!(session.model.as_deref(), Some("claude-sonnet-5-5"));
+        assert_eq!(session.skills, None);
+
+        let init = |skills: &[&str]| {
+            serde_json::json!({"type": "system", "subtype": "init", "skills": skills}).to_string()
+        };
+        let mut parser = StreamParser::new(SKILL);
+        assert_eq!(parser.push_line(init(&["pdf", SKILL])), None);
+        assert_eq!(
+            run(&[init(&["pdf", "trip-planner"])]),
+            TrialOutcome::Failed(Failure::SkillNotLoaded)
         );
     }
 

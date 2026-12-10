@@ -147,6 +147,10 @@ aigent test my-skill/
 aigent test my-skill/ --eval-set trigger-evals.json
 aigent test my-skill/ --import trigger-evals.json
 
+# Ask Claude instead of comparing words. Costs money or plan usage
+# (at least 3 model calls per query), and results vary between runs
+aigent test my-skill/ --engine claude
+
 # Check for upgrade opportunities
 aigent upgrade my-skill/
 
@@ -360,6 +364,7 @@ Features in `aigent` that go beyond the specification and reference implementati
 | Skill tester (probe) | Lexical match score between a query and a skill (0.5×description + 0.3×trigger + 0.2×name); a text-similarity measure, not a model trigger prediction |
 | Fixture-based testing | Run test suites from `tests.yml` with expected match/no-match and minimum score thresholds |
 | Trigger eval sets | Run skill-creator's trigger eval JSON directly, or import it into and export it from `tests.yml` |
+| Model-backed trials | `probe` and `test` with `--engine claude` measure how often Claude calls the skill, through the `claude` CLI. **Costs money or plan usage**, varies between runs, and is never on by default ([details](docs/cli.md#model-backed-trials)) |
 | Lexical-unreliable flag | `aigent test` marks near-misses and paraphrases, which word overlap cannot judge |
 | `SKILL.md` formatter | Canonical YAML key ordering, consistent whitespace, idempotent formatting |
 | Skill-to-plugin assembly | Package skill directories into a Claude Code plugin with a `.claude-plugin/plugin.json` manifest |

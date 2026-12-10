@@ -25,8 +25,8 @@ src/
 ├── conflict.rs     # Conflict detection between skills
 ├── tester.rs       # Skill activation probing
 ├── test_runner.rs  # Fixture-based test runner
-├── probe/          # Model-backed trigger probe: claude.rs reads `claude -p` event streams
 ├── trigger_set.rs  # skill-creator trigger eval sets (run, import, export)
+├── probe/          # Model-backed trigger probe: claude.rs (event streams), install.rs, policy.rs, process.rs
 ├── prompt.rs       # XML prompt generation
 ├── assembler.rs    # Skill assembly into plugins
 ├── evals/          # Eval case folders: T001 to T022 (parse, rules, graders, fix, js_regex, legacy)

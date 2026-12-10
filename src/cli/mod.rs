@@ -8,6 +8,7 @@ use aigent::diagnostics::ValidationTarget;
 mod build;
 mod check;
 mod doc;
+mod engine;
 mod format;
 mod init;
 mod new;
@@ -214,7 +215,7 @@ enum Commands {
         #[arg(long)]
         recursive: bool,
     },
-    /// Measure the lexical match between a skill and a sample query
+    /// Measure the lexical match between a skill and a sample query, or ask Claude (--engine claude)
     Probe {
         /// Paths to skill directories or SKILL.md files [default: .]
         #[arg(default_value = ".")]
@@ -225,6 +226,8 @@ enum Commands {
         /// Output format
         #[arg(long, value_enum, default_value_t = Format::Text)]
         format: Format,
+        #[command(flatten)]
+        engine: engine::EngineArgs,
     },
     /// Assemble skills into a Claude Code plugin
     Build {
@@ -254,6 +257,8 @@ enum Commands {
         recursive: bool,
         #[command(flatten)]
         mode: test::Mode,
+        #[command(flatten)]
+        engine: engine::EngineArgs,
         /// With --generate, draft trigger and near-miss queries with an LLM
         #[arg(long, requires = "generate")]
         llm: bool,
@@ -382,7 +387,8 @@ pub fn run(cli: Cli) {
             skill_dirs,
             query,
             format,
-        }) => probe::run(skill_dirs, query, format),
+            engine,
+        }) => probe::run(skill_dirs, query, format, &engine),
         Some(Commands::Build {
             skill_dirs,
             output,
@@ -394,9 +400,10 @@ pub fn run(cli: Cli) {
             format,
             recursive,
             mode,
+            engine,
             llm,
             force,
-        }) => test::run(skill_dirs, format, recursive, mode, llm, force),
+        }) => test::run(skill_dirs, format, recursive, mode, &engine, llm, force),
         Some(Commands::Upgrade {
             skill_dir,
             apply,

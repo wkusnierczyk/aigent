@@ -1,6 +1,821 @@
-//! Model-backed trigger probe. The lexical probe is in [`crate::tester`].
+//! Model-backed trigger probe: asks Claude each query and sees whether it calls the skill.
+//!
+//! **This costs money or plan usage.** Every trial is a call to a model through the `claude` CLI,
+//! on the user's Claude plan or API credit. Answers also vary from one run to the next, so each
+//! query is asked several times and the result is a rate. The lexical probe, which is free and
+//! always gives the same result, is in [`crate::tester`].
+//!
+//! The method is that of skill-creator's `run_eval.py`. A copy of the skill is installed under a
+//! unique name in a temporary directory, `claude -p <query>` runs there, and the first tool the
+//! model calls decides: the skill, or anything else. `claude` is ended as soon as the trial is
+//! decided. The tools that the model asks for are denied, so they do not run even if `claude` goes
+//! on for a moment: a hook in its settings for the trial does that. Managed settings of an organization
+//! can turn such hooks off. Creating a `ClaudeProbe` fails where it finds that, and a run
+//! stops if the output of `claude` shows that a tool has run.
+//!
+//! ```rust,no_run
+//! use std::path::Path;
+//! use aigent::probe::{trigger_queries, ClaudeOptions, ClaudeProbe};
+//!
+//! # fn main() -> aigent::Result<()> {
+//! let skill = Path::new("my-skill");
+//! let queries = trigger_queries(skill)?;
+//! let mut options = ClaudeOptions::default();
+//! options.runs = 5;
+//! let probe = ClaudeProbe::new(options)?;
+//! println!("{} trials", probe.trials(queries.len()));
+//! let report = probe.run(skill, &queries, None)?;
+//! println!("{}", aigent::probe::format_report(&report));
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! # What is left behind
+//!
+//! The copy is removed and `claude` ended when a run finishes, fails, panics or is cancelled
+//! (the `cancel` option). If aigent itself is killed (`kill -9`, a crash, a power cut), the
+//! directory `aigent-probe-<16-hex>` stays in the system's temporary directory. On Unix the
+//! `claude` processes then also go on until they have answered, at most one per worker; their tool
+//! calls stay denied.
 
-// Nothing outside the tests uses the parser until the trial runner lands. `expect` makes the
-// compiler ask for this attribute to go once everything in the module is used.
-#[cfg_attr(not(test), expect(dead_code))]
 pub(crate) mod claude;
+mod install;
+mod policy;
+mod process;
+
+use std::collections::{BTreeMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock, PoisonError};
+use std::time::Duration;
+
+use crate::errors::{AigentError, Result};
+use crate::models::SkillProperties;
+use claude::{Failure, NoTrigger, Session, StreamParser, TrialOutcome};
+use install::{probe_error, Install};
+pub use process::catch_interrupt;
+
+const TOOL_RAN: &str = "stopped because claude has run a tool that the model asked for, although \
+    aigent makes it deny every call. Managed settings of your organization may turn off the hook \
+    for that, which 'claude' shows under /status";
+
+/// Number of trials that must fail the same way, with none decided, before a run gives up.
+const GIVE_UP_AFTER: usize = 3;
+
+/// Settings of a model-backed probe.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct ClaudeOptions {
+    /// Number of times each query is asked. Default: 3.
+    pub runs: usize,
+    /// Trigger rate from which a query counts as triggering the skill. Default: 0.5.
+    pub threshold: f64,
+    /// Number of trials that run at the same time, at most 256. Default: 4.
+    pub workers: usize,
+    /// Model ID or alias for `claude --model`. Default: the model set in Claude Code.
+    pub model: Option<String>,
+    /// Time limit of one trial. Default: 60 seconds.
+    pub timeout: Duration,
+    /// The `claude` program: a path, or a name to look up on `PATH`. Default: the first `claude`
+    /// on `PATH`.
+    pub program: Option<PathBuf>,
+    /// Stops the run when it becomes true. See [`catch_interrupt`].
+    pub cancel: Option<&'static AtomicBool>,
+}
+
+impl Default for ClaudeOptions {
+    fn default() -> Self {
+        Self {
+            runs: 3,
+            threshold: 0.5,
+            workers: 4,
+            model: None,
+            timeout: Duration::from_secs(60),
+            program: None,
+            cancel: None,
+        }
+    }
+}
+
+/// A query for the probe.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProbeQuery {
+    /// The user prompt.
+    pub query: String,
+    /// Whether the prompt should make the model use the skill, or `None` to only measure the rate.
+    pub should_trigger: Option<bool>,
+}
+
+/// Results of a model-backed probe of one skill.
+///
+/// Serialized, it has the keys of the output of skill-creator's `run_eval.py`, so that
+/// `improve_description.py` can read it, and some more.
+#[derive(Debug, serde::Serialize)]
+#[non_exhaustive]
+pub struct ProbeReport {
+    /// Name of the skill.
+    pub skill_name: String,
+    /// Description of the skill.
+    pub description: String,
+    /// Full ID of the model that was asked, as `claude` gives it.
+    pub model: Option<String>,
+    /// Version of the `claude` CLI.
+    pub claude_version: String,
+    /// Queries with at least one decided trial.
+    pub results: Vec<QueryReport>,
+    /// Queries without a decided trial. They neither pass nor fail. They are kept apart from
+    /// `results` because `improve_description.py` takes every query there that did not pass for
+    /// one that failed.
+    pub undecided: Vec<QueryReport>,
+    /// Counts over all queries.
+    pub summary: ProbeSummary,
+    /// What the user should know about this run.
+    #[serde(skip)]
+    pub warnings: Vec<String>,
+}
+
+/// Result of one query.
+#[derive(Debug, Default, serde::Serialize)]
+#[non_exhaustive]
+pub struct QueryReport {
+    /// The user prompt.
+    pub query: String,
+    /// Whether the prompt should make the model use the skill.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub should_trigger: Option<bool>,
+    /// `triggers` divided by `runs`, or `None` if no trial was decided.
+    pub trigger_rate: Option<f64>,
+    /// Number of trials in which the model called the skill.
+    pub triggers: usize,
+    /// Number of decided trials. Trials that failed or timed out are not in it.
+    pub runs: usize,
+    /// Whether the rate is on the expected side of the threshold. `None` without an expectation or
+    /// a decided trial.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pass: Option<bool>,
+    /// Number of trials that reached the time limit.
+    pub timed_out: usize,
+    /// Number of trials that failed.
+    pub failed: usize,
+    /// Tools that the model called first instead of the skill, with the number of trials. `Skill`
+    /// and `Read` stand for another skill and another file.
+    pub other_tools: BTreeMap<String, usize>,
+    /// What went wrong in the failed trials, each message once.
+    pub errors: Vec<String>,
+}
+
+/// Counts of a [`ProbeReport`].
+#[derive(Debug, Default, serde::Serialize)]
+#[non_exhaustive]
+pub struct ProbeSummary {
+    /// Number of queries in `results`: `passed` and `failed` together.
+    pub total: usize,
+    /// Number of queries that passed.
+    pub passed: usize,
+    /// Number of queries that failed.
+    pub failed: usize,
+    /// Number of queries in `undecided`.
+    pub undecided: usize,
+}
+
+/// Checks that a skill can be installed for a probe and that the probe can give a result, without
+/// installing it or calling a model. A run does the same before its first trial.
+///
+/// # Errors
+///
+/// Returns an error if the skill cannot be read or copied, if its name cannot be changed or cannot
+/// be the name of a directory, or if it has `disable-model-invocation: true`.
+pub fn check_skill(skill_dir: &Path) -> Result<()> {
+    install::read_skill(skill_dir).map(|_| ())
+}
+
+/// Reads the queries of a skill's `tests.yml`. Its `min_score` and `strength` are about word
+/// overlap and have no meaning here.
+///
+/// # Errors
+///
+/// Returns an error if `tests.yml` is missing or cannot be read or parsed.
+pub fn trigger_queries(skill_dir: &Path) -> Result<Vec<ProbeQuery>> {
+    Ok(to_probe(crate::test_runner::read_queries(skill_dir)?))
+}
+
+/// Reads the queries of a skill-creator trigger eval set.
+///
+/// # Errors
+///
+/// Returns an error if the file cannot be read or parsed.
+pub fn eval_set_queries(eval_set: &Path) -> Result<Vec<ProbeQuery>> {
+    Ok(to_probe(crate::trigger_set::read_eval_set(eval_set)?))
+}
+
+fn to_probe(queries: Vec<crate::test_runner::TriggerQuery>) -> Vec<ProbeQuery> {
+    let convert = |query: crate::test_runner::TriggerQuery| ProbeQuery {
+        query: query.input,
+        should_trigger: Some(query.should_match),
+    };
+    queries.into_iter().map(convert).collect()
+}
+
+/// Probes skills with the `claude` CLI.
+#[derive(Debug)]
+pub struct ClaudeProbe {
+    options: ClaudeOptions,
+    program: PathBuf,
+    version: String,
+    warnings: Vec<String>,
+}
+
+impl ClaudeProbe {
+    /// Checks the options and the settings on this machine, finds the `claude` CLI and asks for its
+    /// version, which calls no model.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if an option is out of range, if `claude` is not found or does not run, or
+    /// if managed settings of Claude Code could keep aigent from denying tool calls.
+    pub fn new(options: ClaudeOptions) -> Result<Self> {
+        for (name, number) in [("runs", options.runs), ("workers", options.workers)] {
+            if number == 0 {
+                return Err(probe_error(format!("{name} must be at least 1")));
+            }
+        }
+        if !(options.threshold > 0.0 && options.threshold <= 1.0) {
+            return Err(probe_error(
+                "threshold must be above 0 and at most 1".to_string(),
+            ));
+        }
+        if options.timeout.is_zero() {
+            return Err(probe_error("timeout must be above 0".to_string()));
+        }
+        policy::check_managed_settings()?;
+        let program = match &options.program {
+            // A path, unlike a bare name, would be taken from the directory of the trial.
+            Some(program) if program.components().count() > 1 => std::path::absolute(program)?,
+            Some(program) => program.clone(),
+            None => find_claude(std::env::var_os("PATH").as_deref()).ok_or_else(|| {
+                probe_error("'claude' is not on PATH; install Claude Code first".to_string())
+            })?,
+        };
+        let output = version_output(&program, options.cancel)?;
+        let user_settings = policy::config_dir().map(|dir| dir.join("settings.json"));
+        let hooks_off = policy::hooks_warning(user_settings.as_slice());
+        Ok(Self {
+            version: claude::ClaudeVersion::parse(&output)
+                .map_or_else(|| output.trim().to_string(), |version| version.to_string()),
+            warnings: claude::version_warning(&output)
+                .into_iter()
+                .chain(hooks_off)
+                .collect(),
+            options,
+            program,
+        })
+    }
+
+    /// Version of the `claude` CLI.
+    #[must_use]
+    pub fn version(&self) -> &str {
+        &self.version
+    }
+
+    /// What the user should know before a run: that the `claude` CLI is newer than the newest
+    /// version aigent was tested with, or that hooks the user has turned off will run.
+    #[must_use]
+    pub fn warnings(&self) -> &[String] {
+        &self.warnings
+    }
+
+    /// Number of trials in a run of this many queries. Each is at least one model call. `claude`
+    /// makes more if it repeats one after an API error or goes on after a reply that was cut, and
+    /// it may start another before it is ended.
+    #[must_use]
+    pub fn trials(&self, queries: usize) -> usize {
+        queries * self.options.runs
+    }
+
+    /// Asks the model every query, [`ClaudeOptions::runs`] times. **This costs money or plan
+    /// usage.**
+    ///
+    /// `eval_set` is the file the queries came from, if any. It is not given to the model.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the skill cannot be read or installed.
+    ///
+    /// Returns [`AigentError::ProbeStopped`] if the run is cancelled, if the first trials all fail
+    /// the same way, for example because nobody is logged in, or if a tool has run in a trial
+    /// although every call is denied. The rest of the trials is not run then, and other skills would
+    /// meet the same problem.
+    pub fn run(
+        &self,
+        skill_dir: &Path,
+        queries: &[ProbeQuery],
+        eval_set: Option<&Path>,
+    ) -> Result<ProbeReport> {
+        let props = install::read_skill(skill_dir)?;
+        let install = Install::temporary(skill_dir, &props, eval_set)?;
+        let trials = self.run_trials(&install, queries)?;
+        Ok(self.report(&props, &install, queries, &trials))
+    }
+
+    /// Runs all trials and returns them with the index of their query.
+    fn run_trials(&self, install: &Install, queries: &[ProbeQuery]) -> Result<Vec<(usize, Trial)>> {
+        // Each query once, then each query again: the first trials are then about different
+        // queries, and if they all fail, the reason is not the query.
+        let rounds = (0..self.options.runs).flat_map(|_| 0..queries.len());
+        let waiting: Mutex<VecDeque<usize>> = Mutex::new(rounds.collect());
+        let done = Mutex::new(Vec::new());
+        let gave_up = OnceLock::new();
+        let interrupted = || {
+            let cancel = self.options.cancel;
+            cancel.is_some_and(|flag| flag.load(Ordering::SeqCst))
+        };
+        let cancelled = || gave_up.get().is_some() || interrupted();
+
+        let work = || {
+            while !cancelled() {
+                // Not in the condition of a loop, which would hold the lock during the trial.
+                let next = lock(&waiting).pop_front();
+                let Some(index) = next else { break };
+                let Some(trial) = self.trial(install, &queries[index].query, &cancelled) else {
+                    break;
+                };
+                if trial.tool_ran {
+                    let _ = gave_up.set(TOOL_RAN.to_string());
+                }
+                let mut done = lock(&done);
+                done.push((index, trial));
+                let failure = common_failure(&done);
+                if let Some(message) = failure.filter(|_| !lock(&waiting).is_empty()) {
+                    let _ = gave_up.set(format!(
+                        "stopped after {} of {} trials, which all failed the same way: {message}",
+                        done.len(),
+                        self.trials(queries.len()),
+                    ));
+                }
+            }
+        };
+        std::thread::scope(|scope| {
+            let workers = self.options.workers.min(process::MAX_RUNNING);
+            for _ in 0..workers.min(self.trials(queries.len())) {
+                scope.spawn(work);
+            }
+        });
+
+        if let Some(message) = gave_up.into_inner() {
+            return Err(AigentError::ProbeStopped { message });
+        }
+        if interrupted() {
+            return Err(stopped_by_user());
+        }
+        Ok(done.into_inner().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Runs one trial. Returns `None` if it was cancelled.
+    fn trial(&self, install: &Install, query: &str, cancelled: &dyn Fn() -> bool) -> Option<Trial> {
+        let mut command = Command::new(&self.program);
+        command
+            .args(["-p", "--output-format", "stream-json", "--verbose"])
+            .args(["--include-partial-messages", "--no-session-persistence"])
+            // The settings deny every tool call, the permission mode those that need an approval.
+            // Neither changes what is sent to the model.
+            .args(["--permission-mode", "dontAsk", "--settings"])
+            .arg(&install.settings);
+        if let Some(model) = &self.options.model {
+            command.args(["--model", model]);
+        }
+        command
+            .args(["--", query])
+            .current_dir(&install.project)
+            // Set inside a Claude Code session, where it keeps `claude` from starting.
+            .env_remove("CLAUDECODE");
+
+        let mut parser = StreamParser::new(&install.name);
+        let end = process::run(&mut command, self.options.timeout, cancelled, |line| {
+            parser.push_line(line).is_some() || parser.tool_ran()
+        });
+        let mut details = String::new();
+        let timed_out = match end {
+            Ok(process::End::Cancelled) => return None,
+            Ok(process::End::TimedOut) => true,
+            Ok(process::End::Stopped) => false,
+            Ok(process::End::Closed { status, stderr }) => {
+                if let Some(status) = status.filter(|status| !status.success()) {
+                    details = format!(" ({status})");
+                }
+                if !stderr.is_empty() {
+                    details = format!("{details}: {stderr}");
+                }
+                false
+            }
+            Err(e) => {
+                let message = format!("cannot start {}: {e}", self.program.display());
+                let status = None;
+                return Some(Trial {
+                    message: Some(message.clone()),
+                    outcome: TrialOutcome::Failed(Failure::Reported { message, status }),
+                    session: Session::default(),
+                    not_understood: 0,
+                    tool_ran: false,
+                });
+            }
+        };
+
+        let session = parser.take_session();
+        let not_understood = parser.malformed_lines() + parser.unknown_events();
+        let tool_ran = parser.tool_ran();
+        let outcome = if timed_out {
+            TrialOutcome::TimedOut
+        } else {
+            parser.finish()
+        };
+        let message = match &outcome {
+            TrialOutcome::Failed(failure @ (Failure::EmptyStream | Failure::EndedEarly)) => {
+                Some(format!("{failure}{details}"))
+            }
+            TrialOutcome::Failed(failure) => Some(failure.to_string()),
+            TrialOutcome::TimedOut => Some(format!(
+                "no decision within {} seconds",
+                self.options.timeout.as_secs()
+            )),
+            _ => None,
+        };
+        Some(Trial {
+            outcome,
+            message,
+            session,
+            not_understood,
+            tool_ran,
+        })
+    }
+
+    fn report(
+        &self,
+        props: &SkillProperties,
+        install: &Install,
+        queries: &[ProbeQuery],
+        trials: &[(usize, Trial)],
+    ) -> ProbeReport {
+        let mut report = ProbeReport {
+            skill_name: props.name.clone(),
+            description: props.description.clone(),
+            model: trials.iter().find_map(|(_, t)| t.session.model.clone()),
+            claude_version: self.version.clone(),
+            results: Vec::new(),
+            undecided: Vec::new(),
+            summary: ProbeSummary::default(),
+            warnings: warnings(props, install, trials),
+        };
+        for (index, query) in queries.iter().enumerate() {
+            let own = trials.iter().filter(|(of, _)| *of == index);
+            let result = query_report(query, own.map(|(_, t)| t), self.options.threshold);
+            match result.pass {
+                Some(true) => report.summary.passed += 1,
+                Some(false) => report.summary.failed += 1,
+                None => {}
+            }
+            if result.runs > 0 {
+                report.results.push(result);
+            } else {
+                report.undecided.push(result);
+            }
+        }
+        report.summary.total = report.results.len();
+        report.summary.undecided = report.undecided.len();
+        report
+    }
+}
+
+/// What came out of one trial.
+#[derive(Debug)]
+struct Trial {
+    outcome: TrialOutcome,
+    /// Why there is no decision.
+    message: Option<String>,
+    session: Session,
+    /// Number of lines and events of the stream that the parser does not know.
+    not_understood: usize,
+    /// The output shows that a tool has run, which should be impossible.
+    tool_ran: bool,
+}
+
+impl Trial {
+    /// What identifies a failure that may hit every trial alike, or `None` if this is not one. An
+    /// API error is known by its status, as its message may hold the ID of the request.
+    fn failure_kind(&self) -> Option<String> {
+        match &self.outcome {
+            TrialOutcome::TimedOut
+            | TrialOutcome::Failed(
+                Failure::Reported { status: None, .. }
+                | Failure::EmptyStream
+                | Failure::EndedEarly
+                | Failure::SkillNotLoaded,
+            ) => self.message.clone(),
+            TrialOutcome::Failed(Failure::Reported {
+                status: Some(status),
+                ..
+            }) => Some(status.to_string()),
+            // These depend on the query.
+            TrialOutcome::Failed(Failure::NoReply | Failure::UnreadableCall)
+            | TrialOutcome::Triggered
+            | TrialOutcome::NotTriggered(_) => None,
+        }
+    }
+}
+
+/// The message of the trials so far if there are enough of them and they all failed the same way.
+fn common_failure(trials: &[(usize, Trial)]) -> Option<&str> {
+    let (_, first) = trials.first()?;
+    let kind = first.failure_kind()?;
+    let all = trials
+        .iter()
+        .all(|(_, trial)| trial.failure_kind().as_ref() == Some(&kind));
+    (all && trials.len() >= GIVE_UP_AFTER)
+        .then_some(first.message.as_deref())
+        .flatten()
+}
+
+fn query_report<'a>(
+    query: &ProbeQuery,
+    trials: impl Iterator<Item = &'a Trial>,
+    threshold: f64,
+) -> QueryReport {
+    let mut report = QueryReport {
+        query: query.query.clone(),
+        should_trigger: query.should_trigger,
+        ..QueryReport::default()
+    };
+    for trial in trials {
+        match &trial.outcome {
+            TrialOutcome::Triggered => report.triggers += 1,
+            TrialOutcome::NotTriggered(NoTrigger::NoToolCall) => {}
+            TrialOutcome::NotTriggered(NoTrigger::OtherToolFirst(tool)) => {
+                *report.other_tools.entry(tool.clone()).or_default() += 1;
+            }
+            TrialOutcome::TimedOut => report.timed_out += 1,
+            TrialOutcome::Failed(_) => {
+                report.failed += 1;
+                report.errors.extend(trial.message.clone());
+            }
+        }
+        report.runs += usize::from(trial.outcome.triggered().is_some());
+    }
+    report.errors.sort_unstable();
+    report.errors.dedup();
+    if report.runs > 0 {
+        let rate = report.triggers as f64 / report.runs as f64;
+        report.trigger_rate = Some(rate);
+        report.pass = query
+            .should_trigger
+            .map(|should| should == (rate >= threshold));
+    }
+    report
+}
+
+fn warnings(props: &SkillProperties, install: &Install, trials: &[(usize, Trial)]) -> Vec<String> {
+    let mut warnings: Vec<String> = install
+        .too_large
+        .iter()
+        .map(|path| format!("not copied for the trials, over 1 MiB: {}", path.display()))
+        .collect();
+
+    // A skill of a plugin is called `<plugin>:<name>`, and only its plugin can be turned off.
+    let skills = trials.iter().find_map(|(_, t)| t.session.skills.as_ref());
+    let rival = |skill: &&String| skill.rsplit(':').next() == Some(&props.name);
+    for rival in skills.into_iter().flatten().filter(rival) {
+        warnings.push(format!(
+            "the skill is also installed as '{rival}'; a call to that one counts as another \
+             skill, so the rates may be too low"
+        ));
+    }
+
+    let not_understood: usize = trials.iter().map(|(_, t)| t.not_understood).sum();
+    if not_understood > 0 {
+        warnings.push(format!(
+            "{not_understood} lines of the output of claude were not understood"
+        ));
+    }
+    warnings
+}
+
+/// Finds the `claude` program. Directories that are not absolute are skipped, so that a project
+/// cannot bring its own.
+fn find_claude(path: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
+    // What npm installs on Windows is a batch file.
+    let names: &[&str] = if cfg!(windows) {
+        &["claude.exe", "claude.cmd"]
+    } else {
+        &["claude"]
+    };
+    std::env::split_paths(path?)
+        .filter(|dir| dir.is_absolute())
+        .flat_map(|dir| names.iter().map(move |name| dir.join(name)))
+        .find(|file| is_executable(file))
+}
+
+fn is_executable(file: &Path) -> bool {
+    let Ok(metadata) = file.metadata() else {
+        return false;
+    };
+    #[cfg(unix)]
+    let runs = std::os::unix::fs::PermissionsExt::mode(&metadata.permissions()) & 0o111 != 0;
+    #[cfg(not(unix))]
+    let runs = true;
+    metadata.is_file() && runs
+}
+
+/// The output of `claude --version`.
+fn version_output(program: &Path, cancel: Option<&AtomicBool>) -> Result<String> {
+    let mut output = String::new();
+    let cannot = |what: String| probe_error(format!("cannot run {}: {what}", program.display()));
+    let end = process::run(
+        Command::new(program)
+            .arg("--version")
+            .env_remove("CLAUDECODE"),
+        Duration::from_secs(30),
+        || cancel.is_some_and(|flag| flag.load(Ordering::SeqCst)),
+        |line| {
+            output.push_str(&String::from_utf8_lossy(line));
+            false
+        },
+    )
+    .map_err(|e| cannot(e.to_string()))?;
+    match end {
+        process::End::Closed {
+            status: Some(status),
+            stderr,
+        } if !status.success() => Err(cannot(format!("{status} {stderr}"))),
+        process::End::Closed { .. } | process::End::Stopped => Ok(output),
+        process::End::TimedOut => Err(cannot("no answer to --version".to_string())),
+        process::End::Cancelled => Err(stopped_by_user()),
+    }
+}
+
+fn stopped_by_user() -> AigentError {
+    AigentError::ProbeStopped {
+        message: "interrupted".to_string(),
+    }
+}
+
+/// Locks a mutex. What it guards is whole even if a thread panicked while holding it.
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Replaces control characters, such as line breaks, and those that change the direction of the text
+/// by their escapes. Queries and messages come from files and other programs, and could otherwise
+/// print lines that look like results.
+#[must_use]
+pub fn one_line(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            c if c.is_control() => out.extend(c.escape_default()),
+            '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => {
+                out.extend(c.escape_unicode());
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Formats a report as text: a line for each query, then the totals.
+#[must_use]
+pub fn format_report(report: &ProbeReport) -> String {
+    let mut out = String::new();
+    for result in report.results.iter().chain(&report.undecided) {
+        let status = match result.pass {
+            Some(true) => "PASS",
+            Some(false) => "FAIL",
+            None if result.runs > 0 => "RATE",
+            None => "UNDECIDED",
+        };
+        out.push_str(&format!(
+            "[{status}] \"{}\" (triggered {}/{})\n",
+            one_line(&result.query),
+            result.triggers,
+            result.runs
+        ));
+        if result.pass == Some(false) {
+            let not = if result.should_trigger == Some(true) {
+                ""
+            } else {
+                "not "
+            };
+            out.push_str(&format!("      → expected the skill {not}to trigger\n"));
+        }
+        for detail in details(result) {
+            out.push_str(&format!("      → {detail}\n"));
+        }
+    }
+    let summary = &report.summary;
+    out.push_str(&format!(
+        "\n{} passed, {} failed, {} undecided, {} total\n{}\n",
+        summary.passed,
+        summary.failed,
+        summary.undecided,
+        summary.total + summary.undecided,
+        measured_with(report),
+    ));
+    if summary.undecided > 0 {
+        out.push_str(&format!(
+            "{} undecided: every trial failed or timed out, so these queries neither pass nor fail\n",
+            summary.undecided
+        ));
+    }
+    out
+}
+
+/// Formats the report of a single query without an expectation, as `aigent probe` shows it.
+#[must_use]
+pub fn format_rate(report: &ProbeReport) -> String {
+    let mut out = format!(
+        "Skill:        {}\nDescription:  {}\n",
+        one_line(&report.skill_name),
+        one_line(&report.description)
+    );
+    for result in report.results.iter().chain(&report.undecided) {
+        let rate = match result.trigger_rate {
+            Some(rate) => format!(
+                "{rate:.2} (the model called the skill in {} of {} trials)",
+                result.triggers, result.runs
+            ),
+            None => "unknown: every trial failed or timed out".to_string(),
+        };
+        out.push_str(&format!(
+            "Query:        \"{}\"\n\nTrigger rate: {rate}\n",
+            one_line(&result.query)
+        ));
+        for detail in details(result) {
+            out.push_str(&format!("              {detail}\n"));
+        }
+    }
+    out.push_str(&format!("Measured:     {}\n", measured_with(report)));
+    out
+}
+
+/// What happened in the trials that did not trigger.
+fn details(result: &QueryReport) -> Vec<String> {
+    let mut details = Vec::new();
+    if !result.other_tools.is_empty() {
+        let tools = result.other_tools.iter();
+        let tools: Vec<String> = tools
+            .map(|(tool, n)| format!("{} ({n})", one_line(tool)))
+            .collect();
+        details.push(format!("first tool instead: {}", tools.join(", ")));
+    }
+    if result.timed_out > 0 {
+        details.push(format!("timed out: {}", result.timed_out));
+    }
+    if result.failed > 0 {
+        let errors = one_line(&result.errors.join("; "));
+        details.push(format!("failed: {} ({errors})", result.failed));
+    }
+    details
+}
+
+fn measured_with(report: &ProbeReport) -> String {
+    let model = report.model.as_deref().unwrap_or("unknown model");
+    one_line(&format!("{model}, claude {}", report.claude_version))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_from_elsewhere_stays_on_its_line() {
+        assert_eq!(
+            one_line("Plan a trip – in “Łódź” 👩‍💻"),
+            "Plan a trip – in “Łódź” 👩‍💻"
+        );
+        assert_eq!(
+            one_line("a\r\n[PASS] \"b\"\t\u{1b}[2K\u{202e}"),
+            "a\\r\\n[PASS] \"b\"\\t\\u{1b}[2K\\u{202e}"
+        );
+    }
+
+    #[test]
+    fn claude_is_taken_only_from_absolute_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        let name = if cfg!(windows) {
+            "claude.cmd"
+        } else {
+            "claude"
+        };
+        let file = dir.path().join(name);
+        std::fs::write(&file, "").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let search = |dirs: &[&Path]| find_claude(Some(&std::env::join_paths(dirs).unwrap()));
+            assert_eq!(search(&[dir.path()]), None, "not executable");
+            std::fs::set_permissions(&file, PermissionsExt::from_mode(0o755)).unwrap();
+        }
+        let search = |dirs: &[&Path]| find_claude(Some(&std::env::join_paths(dirs).unwrap()));
+        assert_eq!(search(&[Path::new(""), dir.path()]), Some(file));
+        assert_eq!(search(&[Path::new(""), Path::new(".")]), None);
+        assert_eq!(find_claude(None), None);
+    }
+}
