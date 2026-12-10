@@ -27,7 +27,7 @@ skill files so you can focus on writing the instructions rather than fighting th
 Beyond individual skills, `aigent` assembles and validates entire
 [Claude Code plugin](https://docs.anthropic.com/en/docs/agents-and-tools/claude-code/extensions)
 directories — building plugins from skills with `aigent build`, and checking
-the `plugin.json` manifest, `hooks.json` configuration, agent and command files,
+the `.claude-plugin/plugin.json` manifest, `hooks/hooks.json` configuration, agent and command files,
 skill subdirectories, and cross-component consistency with `aigent validate-plugin`.
 
 <p align="center">
@@ -148,7 +148,7 @@ aigent test my-skill/ --eval-set trigger-evals.json
 aigent test my-skill/ --import trigger-evals.json
 
 # Ask Claude instead of comparing words. Costs money or plan usage
-# (3 model calls per query), and results vary between runs
+# (at least 3 model calls per query), and results vary between runs
 aigent test my-skill/ --engine claude
 aigent test my-skill/ --engine claude --in-project my-app/  # next to its other skills
 
@@ -391,7 +391,7 @@ Features in `aigent` that go beyond the specification and reference implementati
 | Model-backed trials | `probe` and `test` with `--engine claude` measure how often Claude calls the skill, through the `claude` CLI. **Costs money or plan usage**, varies between runs, and is never on by default ([details](docs/cli.md#model-backed-trials)) |
 | Lexical-unreliable flag | `aigent test` marks near-misses and paraphrases, which word overlap cannot judge |
 | `SKILL.md` formatter | Canonical YAML key ordering, consistent whitespace, idempotent formatting |
-| Skill-to-plugin assembly | Package skill directories into a Claude Code plugin with `plugin.json` manifest |
+| Skill-to-plugin assembly | Package skill directories into a Claude Code plugin with a `.claude-plugin/plugin.json` manifest |
 | Skill upgrade | Detect and apply best-practice upgrades with `--full` mode (validate + lint + fix + upgrade) |
 | Unified check command | `check` = validate + semantic lint; `--no-validate` for lint-only |
 | Directory structure validation | Check for missing references, script permissions, nesting depth (the top-level `evals/` folder is exempt) |
@@ -444,7 +444,7 @@ See [docs/development.md](docs/development.md).
 
 ```
 aigent: Rust AI Agent Skills Tool
-├─ version:    0.8.0
+├─ version:    0.9.0
 ├─ author:     Wacław Kuśnierczyk
 ├─ developer:  mailto:waclaw.kusnierczyk@gmail.com
 ├─ source:     https://github.com/wkusnierczyk/aigent

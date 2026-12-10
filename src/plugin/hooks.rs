@@ -1,5 +1,6 @@
 //! Hook configuration (`hooks.json`) validation.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use serde::Deserialize;
@@ -8,21 +9,47 @@ use crate::diagnostics::{
     Diagnostic, Severity, H001, H002, H003, H004, H005, H006, H007, H008, H009, H010, H011,
 };
 
-/// Valid Claude Code hook event names.
+/// Valid Claude Code hook event names, from
+/// <https://code.claude.com/docs/en/hooks.md#hook-lifecycle>.
 const VALID_EVENTS: &[&str] = &[
-    "PreToolUse",
-    "PostToolUse",
-    "Stop",
-    "SubagentStop",
     "SessionStart",
-    "SessionEnd",
+    "Setup",
     "UserPromptSubmit",
-    "PreCompact",
+    "UserPromptExpansion",
+    "PreSkillShellCommand",
+    "PreToolUse",
+    "PermissionRequest",
+    "PermissionDenied",
+    "PostToolUse",
+    "PostToolUseFailure",
+    "PostToolBatch",
     "Notification",
+    "MessageDisplay",
+    "SubagentStart",
+    "SubagentStop",
+    "TaskCreated",
+    "TaskCompleted",
+    "Stop",
+    "StopFailure",
+    "TeammateIdle",
+    "InstructionsLoaded",
+    "ConfigChange",
+    "CwdChanged",
+    "DirectoryAdded",
+    "FileChanged",
+    "WorktreeCreate",
+    "WorktreeRemove",
+    "PreCompact",
+    "PostCompact",
+    "PreModelSwitch",
+    "PostModelSwitch",
+    "Elicitation",
+    "ElicitationResult",
+    "SessionEnd",
 ];
 
 /// Valid hook types.
-const VALID_HOOK_TYPES: &[&str] = &["command", "prompt"];
+const VALID_HOOK_TYPES: &[&str] = &["command", "http", "mcp_tool", "prompt", "agent"];
 
 /// Events where prompt hooks are most useful.
 const OPTIMAL_PROMPT_EVENTS: &[&str] = &["Stop", "SubagentStop", "UserPromptSubmit", "PreToolUse"];
@@ -30,12 +57,12 @@ const OPTIMAL_PROMPT_EVENTS: &[&str] = &["Stop", "SubagentStop", "UserPromptSubm
 /// A single hook definition within an event entry.
 #[derive(Debug, Deserialize)]
 pub struct HookDefinition {
-    /// Hook type: `command` or `prompt`.
+    /// Hook type: `command`, `http`, `mcp_tool`, `prompt` or `agent`.
     #[serde(rename = "type")]
     pub hook_type: Option<String>,
     /// Shell command to execute (for `command` hooks).
     pub command: Option<String>,
-    /// Prompt text to inject (for `prompt` hooks).
+    /// Prompt text to inject (for `prompt` and `agent` hooks).
     pub prompt: Option<String>,
     /// Timeout in seconds.
     pub timeout: Option<f64>,
@@ -50,7 +77,10 @@ pub struct HookEntry {
     pub hooks: Option<Vec<HookDefinition>>,
 }
 
-/// Validate a `hooks.json` file at the given path.
+/// Validate a hooks file, such as `hooks/hooks.json`, at the given path.
+///
+/// The map of events must be under a top-level `hooks` key: Claude Code does not load
+/// a file without it.
 ///
 /// Returns a list of diagnostics. Never panics — parse errors are reported
 /// as H001/H002 diagnostics.
@@ -84,19 +114,41 @@ pub fn validate_hooks(path: &Path) -> Vec<Diagnostic> {
         }
     };
 
+    // H002: The events are wrapped in a `hooks` key
+    match raw.get("hooks") {
+        Some(events) => diags.extend(validate_hook_events(events)),
+        // A file may hold only hooks modules.
+        None if raw.get("modules").is_some() => {}
+        None => diags.push(
+            Diagnostic::new(
+                Severity::Error,
+                H002,
+                "no top-level `hooks` key, so Claude Code does not load the file",
+            )
+            .with_suggestion("Put the events under it: { \"hooks\": { \"Stop\": [...] } }"),
+        ),
+    }
+    diags
+}
+
+/// Validate a map of hook events: the `hooks` of a hooks file, or hooks written in
+/// the plugin manifest itself.
+#[must_use]
+pub fn validate_hook_events(events: &serde_json::Value) -> Vec<Diagnostic> {
+    let mut diags = Vec::new();
+
     // H002: Structure check — must be an object of event arrays (phase 2)
-    let events: std::collections::HashMap<String, Vec<HookEntry>> =
-        match serde_json::from_value(raw) {
-            Ok(m) => m,
-            Err(e) => {
-                diags.push(Diagnostic::new(
-                    Severity::Error,
-                    H002,
-                    format!("invalid hooks structure: {e}"),
-                ));
-                return diags;
-            }
-        };
+    let events: BTreeMap<String, Vec<HookEntry>> = match BTreeMap::deserialize(events) {
+        Ok(m) => m,
+        Err(e) => {
+            diags.push(Diagnostic::new(
+                Severity::Error,
+                H002,
+                format!("invalid hooks structure: {e}"),
+            ));
+            return diags;
+        }
+    };
 
     for (event_name, entries) in &events {
         // H003: Unknown event name
@@ -147,7 +199,7 @@ pub fn validate_hooks(path: &Path) -> Vec<Diagnostic> {
                             H006,
                             format!("unknown hook type: \"{hook_type}\""),
                         )
-                        .with_suggestion("Valid types: command, prompt"),
+                        .with_suggestion(format!("Valid types: {}", VALID_HOOK_TYPES.join(", "))),
                     );
                     continue;
                 }
@@ -161,12 +213,12 @@ pub fn validate_hooks(path: &Path) -> Vec<Diagnostic> {
                     ));
                 }
 
-                // H008: Prompt hook missing prompt field
-                if hook_type == "prompt" && hook.prompt.is_none() {
+                // H008: Prompt or agent hook missing prompt field
+                if matches!(hook_type, "prompt" | "agent") && hook.prompt.is_none() {
                     diags.push(Diagnostic::new(
                         Severity::Error,
                         H008,
-                        format!("prompt hook in \"{event_name}\" missing `prompt` field"),
+                        format!("{hook_type} hook in \"{event_name}\" missing `prompt` field"),
                     ));
                 }
 
@@ -187,9 +239,11 @@ pub fn validate_hooks(path: &Path) -> Vec<Diagnostic> {
                 // H010: Hardcoded absolute path in command
                 if hook_type == "command" {
                     if let Some(cmd) = &hook.command {
-                        let has_absolute = cmd
-                            .split_whitespace()
-                            .any(|token| token.starts_with('/') || Path::new(token).is_absolute());
+                        // /dev/null and the like are the same everywhere.
+                        let has_absolute = shell_words(cmd).iter().any(|word| {
+                            (word.starts_with('/') || Path::new(word).is_absolute())
+                                && !word.starts_with("/dev/")
+                        });
                         if has_absolute {
                             diags.push(
                                 Diagnostic::new(
@@ -221,13 +275,46 @@ pub fn validate_hooks(path: &Path) -> Vec<Diagnostic> {
     diags
 }
 
+/// Splits a shell command into words and takes their quotes off. Operators separate
+/// words like spaces do.
+pub(super) fn shell_words(command: &str) -> Vec<String> {
+    let mut words = vec![String::new()];
+    let mut quote = None;
+    let mut chars = command.chars();
+    while let Some(c) = chars.next() {
+        let is_separator = c.is_whitespace() || ";|&<>()".contains(c);
+        match quote {
+            Some(q) if c == q => quote = None,
+            None if c == '"' || c == '\'' => quote = Some(c),
+            None if is_separator => words.push(String::new()),
+            _ => {
+                let c = if c == '\\' && quote != Some('\'') {
+                    chars.next()
+                } else {
+                    Some(c)
+                };
+                if let Some(word) = words.last_mut() {
+                    word.extend(c);
+                }
+            }
+        }
+    }
+    words.retain(|word| !word.is_empty());
+    words
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
     use tempfile::tempdir;
 
-    fn write_hooks(content: &str) -> (tempfile::TempDir, std::path::PathBuf) {
+    /// Writes a hooks file with these events.
+    fn write_hooks(events: &str) -> (tempfile::TempDir, std::path::PathBuf) {
+        write_file(&format!("{{ \"hooks\": {events} }}"))
+    }
+
+    fn write_file(content: &str) -> (tempfile::TempDir, std::path::PathBuf) {
         let dir = tempdir().unwrap();
         let path = dir.path().join("hooks.json");
         fs::write(&path, content).unwrap();
@@ -262,6 +349,43 @@ mod tests {
         let (_dir, path) = write_hooks(r#"["not", "an", "object"]"#);
         let diags = validate_hooks(&path);
         assert!(diags.iter().any(|d| d.code == H002));
+    }
+
+    #[test]
+    fn events_without_wrapper_h002() {
+        let (_dir, path) =
+            write_file(r#"{ "Stop": [{ "hooks": [{ "type": "command", "command": "echo" }] }] }"#);
+        let diags = validate_hooks(&path);
+        assert_eq!(diags.len(), 1, "{diags:?}");
+        assert_eq!(diags[0].code, H002);
+        assert!(diags[0].is_error());
+    }
+
+    #[test]
+    fn other_top_level_keys_accepted() {
+        for content in [
+            r#"{ "description": "d", "hooks": {} }"#,
+            r#"{ "modules": ["./m.js"] }"#,
+        ] {
+            let (_dir, path) = write_file(content);
+            assert!(validate_hooks(&path).is_empty(), "{content}");
+        }
+    }
+
+    #[test]
+    fn every_hook_type_accepted() {
+        for hook in [
+            r#"{ "type": "http", "url": "https://example.com" }"#,
+            r#"{ "type": "mcp_tool", "server": "s", "tool": "t" }"#,
+            r#"{ "type": "agent", "prompt": "Check it" }"#,
+        ] {
+            let (_dir, path) = write_hooks(&format!(
+                r#"{{ "PostToolBatch": [{{ "hooks": [{hook}] }}] }}"#
+            ));
+            assert!(validate_hooks(&path).is_empty(), "{hook}");
+        }
+        let (_dir, path) = write_hooks(r#"{ "Stop": [{ "hooks": [{ "type": "agent" }] }] }"#);
+        assert_eq!(validate_hooks(&path)[0].code, H008);
     }
 
     #[test]
@@ -346,6 +470,29 @@ mod tests {
         );
         let diags = validate_hooks(&path);
         assert!(diags.iter().any(|d| d.code == H010));
+    }
+
+    #[test]
+    fn no_h010_for_devices_and_quoted_text() {
+        let (_dir, path) = write_hooks(
+            r#"{ "PreToolUse": [{ "hooks": [{ "type": "command", "command": "f=\"$(jq -r '.a // empty')\"; jq '.a // 1' > /dev/null" }] }] }"#,
+        );
+        assert!(validate_hooks(&path).is_empty());
+    }
+
+    #[test]
+    fn shell_words_take_quotes_off() {
+        for (command, words) in [
+            (r#"bash "${R}"/a.sh -x"#, vec!["bash", "${R}/a.sh", "-x"]),
+            (
+                r#"'a b' "c \"d\"";e|f>g"#,
+                vec!["a b", "c \"d\"", "e", "f", "g"],
+            ),
+            (r"a\ b '\'", vec!["a b", "\\"]),
+            ("", vec![]),
+        ] {
+            assert_eq!(shell_words(command), words, "{command}");
+        }
     }
 
     #[test]

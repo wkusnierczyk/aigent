@@ -7,16 +7,18 @@
 //!
 //! With `--in-project <dir>` the copy goes to `<dir>/.claude/skills/<name>-<8-hex>/` instead. That is
 //! the user's directory, so nothing there is removed unless it is certainly a copy that aigent made:
-//! a file in the copy, [`MARKER`], holds its name, and the running aigent holds a lock on that file.
-//! The system releases the lock however the process ends. A copy whose lock is free was left behind
-//! by an aigent that was killed, and the next run in the project removes it.
+//! a file in the copy, [`MARKER`], holds its name and that of the machine, and the running aigent
+//! holds a lock on that file. The system releases the lock however the process ends. A copy whose
+//! lock is free was left behind by an aigent that was killed, and the next run in the project
+//! removes it. On a file system that several machines share, a lock may look free on the others.
 
 use std::collections::hash_map::RandomState;
 use std::fs::File;
 use std::hash::{BuildHasher, Hasher};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
+use super::process;
 use crate::assembler::MAX_RECURSION_DEPTH;
 use crate::errors::{AigentError, Result};
 use crate::fs_util::{is_regular_dir, is_regular_file, is_symlink};
@@ -54,11 +56,7 @@ pub(super) struct Install {
     pub(super) settings: PathBuf,
     /// Files that were not copied because of their size.
     pub(super) too_large: Vec<PathBuf>,
-    /// Copies that earlier runs had left in the project and that are removed now.
-    pub(super) swept: Vec<PathBuf>,
-    // Dropped in this order: the copy first, then the directory it is in.
-    _copy: Option<MarkedDir>,
-    _skills: Option<EmptyDir>,
+    _copy: Option<ProjectCopy>,
     _temp: OwnedDir,
 }
 
@@ -76,31 +74,25 @@ impl Install {
         project: Option<&Path>,
     ) -> Result<Self> {
         let name = unique_name(&props.name)?;
+        let content = Content::read(skill_dir, &props.name, &name, eval_set)?;
         // The longer suffix keeps this name different from the skill's.
-        let temp =
-            OwnedDir::create(std::env::temp_dir().join(format!("aigent-probe-{:016x}", random())))?;
-        let (mut copy, mut made_skills, mut swept) = (None, None, Vec::new());
-        let project = match project {
+        let temp = std::env::temp_dir().join(format!("aigent-probe-{:016x}", random()));
+        let temp = OwnedDir::create(temp.clone())
+            .map_err(|e| probe_error(format!("cannot create {}: {e}", temp.display())))?;
+        let (project, copy) = match project {
             Some(project) => {
                 check_project(project)?;
-                let skills = skills_dir(project);
-                if !skills.exists() {
-                    std::fs::create_dir(&skills)?;
-                    made_skills = Some(EmptyDir(skills.clone()));
-                }
-                swept = sweep(&skills)?;
-                copy = Some(MarkedDir::create(&skills, &name)?);
+                let copy = ProjectCopy::create(project, &name)?;
                 // Relative to the working directory of aigent, which `claude` does not have.
-                std::path::absolute(project)?
+                (std::path::absolute(project)?, Some(copy))
             }
             None => {
                 let project = temp.0.join("project");
                 std::fs::create_dir_all(skills_dir(&project).join(&name))?;
-                project
+                (project, None)
             }
         };
-        let target = skills_dir(&project).join(&name);
-        let too_large = copy_skill(skill_dir, &props.name, &name, &target, eval_set)?;
+        content.write(&skills_dir(&project).join(&name))?;
 
         let settings = temp.0.join("settings.json");
         std::fs::write(&settings, settings_json(&props.name)?.to_string())?;
@@ -108,10 +100,8 @@ impl Install {
             name,
             project,
             settings,
-            too_large,
-            swept,
+            too_large: content.too_large,
             _copy: copy,
-            _skills: made_skills,
             _temp: temp,
         })
     }
@@ -161,46 +151,113 @@ pub(super) fn check_project(project: &Path) -> Result<()> {
 }
 
 /// Removes the copies in a project that a killed aigent has left behind, and returns their paths.
-fn sweep(skills: &Path) -> Result<Vec<PathBuf>> {
+pub(super) fn sweep(project: &Path) -> Result<Vec<PathBuf>> {
+    let entries = match std::fs::read_dir(skills_dir(project)) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e.into()),
+    };
     let mut swept = Vec::new();
-    for entry in std::fs::read_dir(skills)? {
+    for entry in entries {
         let dir = entry?.path();
-        if is_left_behind(&dir) && std::fs::remove_dir_all(&dir).is_ok() {
-            swept.push(dir);
+        if let Some(lock) = lock_left_behind(&dir) {
+            // With the lock, so that no other run does the same.
+            let mut removed = std::fs::remove_dir_all(&dir);
+            drop(lock);
+            if removed.is_err() {
+                // Some file systems of Windows do not remove a file that is open.
+                removed = std::fs::remove_dir_all(&dir);
+            }
+            if removed.is_ok() {
+                swept.push(dir);
+            }
         }
     }
     Ok(swept)
 }
 
-/// Whether a directory is certainly a copy made by an aigent that is gone. In doubt, it is not.
-fn is_left_behind(dir: &Path) -> bool {
+/// Returns the locked marker of a directory that is certainly a copy made on this machine by an
+/// aigent that is gone. In doubt, it is not.
+fn lock_left_behind(dir: &Path) -> Option<File> {
     let marker = dir.join(MARKER);
-    let Some(name) = dir.file_name().and_then(|name| name.to_str()) else {
-        return false;
-    };
-    let unique = name.rsplit_once('-').is_some_and(|(_, suffix)| {
-        suffix.len() == 8 && suffix.chars().all(|c| c.is_ascii_hexdigit())
-    });
-    if !unique || !is_regular_dir(dir) || !is_regular_file(&marker) {
-        return false;
+    let name = dir.file_name()?.to_str()?;
+    split_unique(name)?;
+    if !is_regular_dir(dir) || !is_regular_file(&marker) {
+        return None;
     }
-    // Where its lock is held, Windows does not let it be read either.
-    let is_free = |file: File| file.try_lock().is_ok();
-    File::open(&marker).is_ok_and(is_free)
-        && std::fs::read_to_string(&marker).is_ok_and(|content| content == marker_content(name))
+    let expected = marker_content(name, &process::host_name()?);
+    let mut lock = File::open(&marker).ok()?;
+    lock.try_lock().ok()?;
+    // Read with the same handle, as Windows lets no other one read a locked file.
+    let mut content = String::new();
+    let limit = expected.len() as u64 + 1;
+    Read::by_ref(&mut lock)
+        .take(limit)
+        .read_to_string(&mut content)
+        .ok()?;
+    (content == expected).then_some(lock)
 }
 
-/// The name makes the marker useless in a directory that somebody has copied or renamed to keep.
-fn marker_content(name: &str) -> String {
-    format!("{name}\nMade by 'aigent --in-project' for its trials, and removed at the end.\n")
+/// The names make the marker useless in a directory that somebody has copied or renamed to keep,
+/// and on another machine.
+fn marker_content(name: &str, host: &str) -> String {
+    format!(
+        "{name}\n{host}\nMade by 'aigent --in-project' for its trials, and removed at the end.\n"
+    )
+}
+
+/// Splits a name that [`unique_name`] may have made into its start and its 8 hex digits.
+fn split_unique(name: &str) -> Option<(&str, &str)> {
+    name.rsplit_once('-')
+        .filter(|(_, suffix)| suffix.len() == 8 && suffix.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
+/// Whether two names may be those of copies of the same skill.
+pub(super) fn same_start(one: &str, other: &str) -> bool {
+    let start = |name| split_unique(name).map(|(start, _)| start);
+    start(one).is_some() && start(one) == start(other)
+}
+
+/// The directory of a copy in a project. Dropping it removes what was made for it.
+#[derive(Debug)]
+struct ProjectCopy {
+    // Dropped in this order: the copy first, then the directory it is in.
+    _dir: MarkedDir,
+    _skills: Option<EmptyDir>,
+}
+
+impl ProjectCopy {
+    fn create(project: &Path, name: &str) -> Result<Self> {
+        let skills = skills_dir(project);
+        let mut tries = 0;
+        loop {
+            let made = match std::fs::create_dir(&skills) {
+                Ok(()) => Some(EmptyDir(skills.clone())),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => None,
+                Err(e) => return Err(e.into()),
+            };
+            tries += 1;
+            match MarkedDir::create(&skills, name) {
+                Ok(dir) => {
+                    return Ok(Self {
+                        _dir: dir,
+                        _skills: made,
+                    })
+                }
+                // Another run has ended in between and removed the directory, as it was empty.
+                Err(AigentError::Io(e))
+                    if e.kind() == std::io::ErrorKind::NotFound && tries < 100 => {}
+                Err(e) => return Err(e),
+            }
+        }
+    }
 }
 
 /// A directory in a project that holds a [`MARKER`]. Dropping it removes it with everything in it.
 #[derive(Debug)]
 struct MarkedDir {
-    // Dropped first: Windows does not remove a locked file.
-    _lock: File,
-    _dir: OwnedDir,
+    lock: Option<File>,
+    dir: OwnedDir,
 }
 
 impl MarkedDir {
@@ -210,16 +267,28 @@ impl MarkedDir {
         // that was left behind.
         let unlocked = dir.0.join(format!("{MARKER}.new"));
         let mut lock = File::create_new(&unlocked)?;
-        lock.write_all(marker_content(name).as_bytes())?;
+        // Without a known host it never matches.
+        let host = process::host_name().unwrap_or_default();
+        lock.write_all(marker_content(name, &host).as_bytes())?;
         lock.try_lock()
             .map_err(|e| probe_error(format!("cannot lock {}: {e}", unlocked.display())))?;
         std::fs::rename(&unlocked, dir.0.join(MARKER))?;
         // Keeps the copy out of `git status`, which `claude` shows to the model.
         std::fs::write(dir.0.join(".gitignore"), "*\n")?;
         Ok(Self {
-            _lock: lock,
-            _dir: dir,
+            lock: Some(lock),
+            dir,
         })
+    }
+}
+
+impl Drop for MarkedDir {
+    fn drop(&mut self) {
+        // The lock is held until the marker is gone, or another run could take this one for killed.
+        // Where that does not work, as on some file systems of Windows, `OwnedDir` does the rest.
+        if std::fs::remove_dir_all(&self.dir.0).is_err() {
+            self.lock = None;
+        }
     }
 }
 
@@ -253,15 +322,16 @@ fn settings_json(original: &str) -> Result<serde_json::Value> {
     Ok(settings)
 }
 
-/// Reads the properties of a skill and checks that a trial can say something about it.
+/// Reads the properties of a skill and checks that it can be installed and that a trial can say
+/// something about it.
 ///
 /// # Errors
 ///
-/// Returns an error if the skill cannot be read, if its name cannot be the name of a directory, or
-/// if it keeps the model from calling it.
+/// Returns an error if the skill cannot be read or copied, if its name cannot be changed or cannot
+/// be the name of a directory, or if it keeps the model from calling it.
 pub(super) fn read_skill(skill_dir: &Path) -> Result<SkillProperties> {
     let props = read_properties(skill_dir)?;
-    unique_name(&props.name)?;
+    Content::read(skill_dir, &props.name, &unique_name(&props.name)?, None)?;
     let hidden = props
         .metadata
         .as_ref()
@@ -296,70 +366,93 @@ fn random() -> u64 {
     RandomState::new().build_hasher().finish()
 }
 
-/// Copies a skill and returns the files that were too large. Symbolic links are left out, as they
-/// may point out of the skill.
-fn copy_skill(
-    skill_dir: &Path,
-    old_name: &str,
-    new_name: &str,
-    target: &Path,
-    eval_set: Option<&Path>,
-) -> Result<Vec<PathBuf>> {
-    let skill_md = find_skill_md(skill_dir).ok_or_else(|| AigentError::Parse {
-        message: "SKILL.md not found in directory".to_string(),
-    })?;
-    let content = rename_skill(&read_file_checked(&skill_md)?, old_name, new_name)?;
-    std::fs::write(target.join("SKILL.md"), content)?;
-
-    let eval_set = eval_set.and_then(|path| path.canonicalize().ok());
-    let mut too_large = Vec::new();
-    for entry in std::fs::read_dir(skill_dir)? {
-        let name = entry?.file_name();
-        let is_skill_md = name.eq_ignore_ascii_case("SKILL.md");
-        if !is_skill_md && !LEFT_OUT.iter().any(|left_out| name == *left_out) {
-            let (from, to) = (skill_dir.join(&name), target.join(&name));
-            copy(&from, &to, eval_set.as_deref(), 0, &mut too_large)?;
-        }
-    }
-    Ok(too_large)
+/// What a copy of a skill consists of. Symbolic links are left out, as they may point out of the
+/// skill.
+struct Content {
+    skill_md: String,
+    /// Paths in the skill, each after the directory it is in.
+    entries: Vec<(PathBuf, Kind)>,
+    root: PathBuf,
+    too_large: Vec<PathBuf>,
 }
 
-fn copy(
-    from: &Path,
-    to: &Path,
-    eval_set: Option<&Path>,
-    depth: usize,
-    too_large: &mut Vec<PathBuf>,
-) -> Result<()> {
-    if is_regular_dir(from) {
-        if depth > MAX_RECURSION_DEPTH {
-            return Err(probe_error(format!(
-                "directories deeper than {MAX_RECURSION_DEPTH} levels: {}",
-                from.display()
-            )));
-        }
-        std::fs::create_dir(to)?;
-        for entry in std::fs::read_dir(from)? {
-            let name = entry?.file_name();
-            copy(
-                &from.join(&name),
-                &to.join(&name),
-                eval_set,
-                depth + 1,
-                too_large,
-            )?;
-        }
-    } else if is_regular_file(from) {
-        if eval_set.is_some() && from.canonicalize().ok().as_deref() == eval_set {
-            return Ok(());
-        }
-        if from.symlink_metadata()?.len() > MAX_FILE_SIZE {
-            too_large.push(from.to_path_buf());
-        } else {
-            std::fs::copy(from, to)?;
-        }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Directory,
+    File,
+}
+
+impl Content {
+    /// Reads what there is to copy and checks that it can be copied. Changes nothing.
+    fn read(
+        skill_dir: &Path,
+        old_name: &str,
+        new_name: &str,
+        eval_set: Option<&Path>,
+    ) -> Result<Self> {
+        let skill_md = find_skill_md(skill_dir).ok_or_else(|| AigentError::Parse {
+            message: "SKILL.md not found in directory".to_string(),
+        })?;
+        let mut content = Self {
+            skill_md: rename_skill(&read_file_checked(&skill_md)?, old_name, new_name)?,
+            entries: Vec::new(),
+            root: skill_dir.to_path_buf(),
+            too_large: Vec::new(),
+        };
+        let eval_set = eval_set.and_then(|path| path.canonicalize().ok());
+        content.add_entries(Path::new(""), 0, eval_set.as_deref())?;
+        Ok(content)
     }
-    Ok(())
+
+    fn add_entries(&mut self, dir: &Path, depth: usize, eval_set: Option<&Path>) -> Result<()> {
+        for entry in std::fs::read_dir(self.root.join(dir))? {
+            let name = entry?.file_name();
+            let left_out = LEFT_OUT.iter().any(|left_out| name == *left_out);
+            let is_skill_md = name.eq_ignore_ascii_case("SKILL.md");
+            // The settings and skills in a `.claude` at any level may apply to the session.
+            if name == ".claude" || (depth == 0 && (left_out || is_skill_md)) {
+                continue;
+            }
+            let path = dir.join(&name);
+            let from = self.root.join(&path);
+            if is_regular_dir(&from) {
+                if depth > MAX_RECURSION_DEPTH {
+                    return Err(probe_error(format!(
+                        "directories deeper than {MAX_RECURSION_DEPTH} levels: {}",
+                        from.display()
+                    )));
+                }
+                self.entries.push((path.clone(), Kind::Directory));
+                self.add_entries(&path, depth + 1, eval_set)?;
+            } else if is_regular_file(&from) {
+                if eval_set.is_some() && from.canonicalize().ok().as_deref() == eval_set {
+                    continue;
+                }
+                if from.symlink_metadata()?.len() > MAX_FILE_SIZE {
+                    self.too_large.push(from);
+                    continue;
+                }
+                std::fs::File::open(&from)
+                    .map_err(|e| probe_error(format!("cannot read {}: {e}", from.display())))?;
+                self.entries.push((path, Kind::File));
+            }
+        }
+        Ok(())
+    }
+
+    fn write(&self, target: &Path) -> Result<()> {
+        std::fs::write(target.join("SKILL.md"), &self.skill_md)?;
+        for (path, kind) in &self.entries {
+            let to = target.join(path);
+            match kind {
+                Kind::Directory => std::fs::create_dir(to)?,
+                Kind::File => {
+                    std::fs::copy(self.root.join(path), to)?;
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Changes the `name` in the frontmatter and nothing else, byte for byte.
@@ -396,14 +489,12 @@ pub(super) struct OwnedDir(PathBuf);
 
 impl OwnedDir {
     /// Creates a directory that only the user can open. It must not exist.
-    fn create(path: PathBuf) -> Result<Self> {
+    fn create(path: PathBuf) -> std::io::Result<Self> {
         #[cfg_attr(not(unix), expect(unused_mut))]
         let mut builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-        builder
-            .create(&path)
-            .map_err(|e| probe_error(format!("cannot create {}: {e}", path.display())))?;
+        builder.create(&path)?;
         Ok(Self(path))
     }
 }
@@ -421,7 +512,9 @@ impl Drop for OwnedDir {
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
         if let Some(e) = error {
-            eprintln!("warning: cannot remove {}: {e}", self.0.display());
+            // Not `eprintln`, which panics if the terminal is gone.
+            let dir = self.0.display();
+            let _ = writeln!(std::io::stderr(), "warning: cannot remove {dir}: {e}");
         }
     }
 }
@@ -508,7 +601,12 @@ mod tests {
     fn the_copy_has_the_supporting_files_but_not_the_answers() {
         let dir = tempdir().unwrap();
         let props = skill(dir.path(), SKILL);
-        for path in ["evals", "references/deep/evals", ".git"] {
+        for path in [
+            "evals",
+            "references/deep/evals",
+            "references/.claude",
+            ".git",
+        ] {
             fs::create_dir_all(dir.path().join(path)).unwrap();
         }
         for path in [
@@ -518,6 +616,7 @@ mod tests {
             "triggers.json",
             "references/guide.md",
             "references/deep/evals/kept.md",
+            "references/.claude/settings.json",
         ] {
             fs::write(dir.path().join(path), "x").unwrap();
         }
@@ -591,8 +690,13 @@ mod tests {
             deep.push("d");
         }
         fs::create_dir_all(&deep).unwrap();
-        let error = Install::new(dir.path(), &props, None, None).unwrap_err();
-        assert!(error.to_string().contains("deeper than"), "{error}");
+        for error in [
+            Install::new(dir.path(), &props, None, None).unwrap_err(),
+            // Also found without installing anything
+            read_skill(dir.path()).unwrap_err(),
+        ] {
+            assert!(error.to_string().contains("deeper than"), "{error}");
+        }
     }
 
     #[test]
@@ -609,7 +713,8 @@ mod tests {
             }
             dir
         };
-        let of = |name: &str| marker_content(name);
+        let host = process::host_name().unwrap();
+        let of = |name: &str| marker_content(name, &host);
         let stale = make("my-skill-00000001", Some(&of("my-skill-00000001")));
         let kept = [
             make("my-skill-00000002", None),
@@ -617,6 +722,11 @@ mod tests {
             // A copy of a copy under another name
             make("my-skill-00000004", Some(&of("my-skill-00000001"))),
             make("my-skill", Some(&of("my-skill"))),
+            // Left on another machine that shares the file system
+            make(
+                "my-skill-00000008",
+                Some(&marker_content("my-skill-00000008", "elsewhere")),
+            ),
             make("my-skill-0000000x", Some(&of("my-skill-0000000x"))),
         ];
         let running = MarkedDir::create(&skills, "my-skill-00000005").unwrap();
@@ -635,23 +745,63 @@ mod tests {
             symlink(target, dir.join(MARKER)).unwrap();
         }
 
-        assert_eq!(sweep(&skills).unwrap(), [stale.clone()]);
+        assert_eq!(sweep(project.path()).unwrap(), [stale.clone()]);
         assert!(!stale.exists());
         assert!(kept.iter().all(|dir| dir.join("SKILL.md").exists()));
-        assert!(running._dir.0.join(MARKER).exists());
+        assert!(running.dir.0.join(MARKER).exists());
         #[cfg(unix)]
         {
             assert!(skills.join("my-skill-00000006").join(MARKER).exists());
             assert!(skills.join("my-skill-00000007").exists());
         }
 
-        let dir = running._dir.0.clone();
+        let dir = running.dir.0.clone();
         let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
             let _running = running;
             panic!("on purpose");
         }));
         assert!(panicked.is_err());
         assert!(!dir.exists());
+    }
+
+    #[test]
+    fn runs_that_start_and_end_together_do_not_disturb_each_other() {
+        let project = tempdir().unwrap();
+        fs::create_dir(project.path().join(".claude")).unwrap();
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    for _ in 0..50 {
+                        let name = unique_name("my-skill").unwrap();
+                        assert!(sweep(project.path()).unwrap().is_empty());
+                        let copy = ProjectCopy::create(project.path(), &name).unwrap();
+                        let marker = skills_dir(project.path()).join(&name).join(MARKER);
+                        assert!(marker.exists());
+                        drop(copy);
+                        assert!(!marker.exists());
+                    }
+                });
+            }
+        });
+        let _ = fs::remove_dir(skills_dir(project.path()));
+        assert_eq!(files(project.path()).len(), 0);
+        assert!(!skills_dir(project.path()).exists());
+
+        // On its own, a run also removes the directory it made.
+        drop(ProjectCopy::create(project.path(), "my-skill-00000001").unwrap());
+        assert!(!skills_dir(project.path()).exists());
+    }
+
+    #[test]
+    fn copies_of_the_same_skill_are_known_by_their_names() {
+        assert!(same_start("a-b-00000001", "a-b-0000000f"));
+        for (one, other) in [
+            ("a-00000001", "b-00000001"),
+            ("a", "a"),
+            ("a", "a-00000001"),
+        ] {
+            assert!(!same_start(one, other), "{one}, {other}");
+        }
     }
 
     #[test]

@@ -74,6 +74,7 @@ src/
 │   ├── mod.rs                      # Model-backed probe: options, trials, report
 │   ├── claude.rs                   # Trigger decision from a `claude -p` event stream
 │   ├── install.rs                  # Copy of the skill under a unique name
+│   ├── policy.rs                   # Settings that interfere with the hook that denies tools
 │   └── process.rs                  # Process trees and Ctrl-C (system calls)
 ├── evals/
 │   ├── mod.rs                      # Eval case discovery, EvalCase, public API
@@ -87,6 +88,7 @@ src/
 │   ├── mod.rs                      # Plugin module declarations
 │   ├── manifest.rs                 # plugin.json manifest validation
 │   ├── hooks.rs                    # hooks.json validation
+│   ├── layout.rs                   # Where the manifest and the components are
 │   ├── agent.rs                    # Agent file (.md) validation
 │   ├── command.rs                  # Command file (.md) validation
 │   └── cross.rs                    # Cross-component consistency checks

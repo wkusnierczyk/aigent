@@ -83,7 +83,7 @@ can pass every check here and still not help; only an output eval says so.
 | | aigent | skill-creator |
 |---|---|---|
 | Tool | `aigent build` | `scripts/package_skill.py` |
-| Result | A Claude Code plugin directory: `plugin.json` and `skills/<name>/` with the skill folder copied as it is, `evals/` and `tests.yml` included | A `<name>.skill` zip, after `quick_validate.py` passes; `evals/` at the skill root, `__pycache__`, `node_modules`, `*.pyc` and `.DS_Store` are left out |
+| Result | A Claude Code plugin directory: `.claude-plugin/plugin.json` and `skills/<name>/` with the skill folder copied as it is, `evals/` and `tests.yml` included | A `<name>.skill` zip, after `quick_validate.py` passes; `evals/` at the skill root, `__pycache__`, `node_modules`, `*.pyc` and `.DS_Store` are left out |
 | For | Installing as a Claude Code plugin, assembling several skills into one | A single file to install or upload |
 
 ## What costs money or plan usage
@@ -94,7 +94,7 @@ can pass every check here and still not help; only an output eval says so.
 | `aigent probe` and `aigent test` (lexical), `--eval-set`, `--import`, `--export`, `--generate` | Free |
 | `aigent new` with an API key set | One call to the provider. `--no-llm` avoids it |
 | `aigent test --generate --llm` | One call to the provider for each skill without `tests.yml` |
-| `aigent probe` or `test` with `--engine claude` | **Queries x runs calls** on your Claude plan or API credit (aigent prints the number first, and does not ask) |
+| `aigent probe` or `test` with `--engine claude` | **Queries x runs trials, each at least one model call**, on your Claude plan or API credit (aigent prints the number first, and does not ask) |
 | skill-creator, writing a skill, running test prompts, grading, reviewing | **Plan usage.** The whole workflow is Claude working: every test prompt runs twice (with and without the skill), and graders and analysers are further subagents |
 | skill-creator `run_eval.py` and `run_loop.py` | **Plan usage.** Queries x 3 runs for each evaluation, then train and test sets again after each of up to 5 rewrites, plus the calls that rewrite the description |
 | skill-creator `quick_validate.py`, `package_skill.py`, `aggregate_benchmark.py` | Free local Python |

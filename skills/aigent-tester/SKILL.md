@@ -36,9 +36,9 @@ Before any command with `--engine claude`, or with `--llm`, **stop and ask the u
 and run it only after they agree. Say what it is and how many calls it makes:
 
 - `--engine claude` asks Claude each query of the skill, `--runs` times (default 3),
-  through the `claude` CLI: **queries × runs calls**, on the user's Claude plan or API
-  credit. Count the queries in `tests.yml` (or in the eval set) and give the number, for
-  example "14 queries × 3 runs = 42 calls". The results also vary between runs. aigent
+  through the `claude` CLI: **queries × runs trials, each at least one model call**, on the
+  user's Claude plan or API credit. Count the queries in `tests.yml` (or in the eval set) and give the number, for
+  example "14 queries × 3 runs = 42 trials, so at least 42 calls". The results also vary between runs. aigent
   prints the same number before it starts but does not ask.
 - `--generate --llm` asks an LLM provider (API key from `ANTHROPIC_API_KEY`,
   `OPENAI_API_KEY`, `GOOGLE_API_KEY` or `OLLAMA_HOST`) for queries: **1 call per skill**
@@ -81,7 +81,7 @@ None of these calls a model.
 ### Costly options (only after the user agrees)
 
 ```bash
-aigent test <skill-directory> --engine claude                 # queries x runs calls
+aigent test <skill-directory> --engine claude                 # queries x runs trials
 aigent test <skill-directory> --eval-set trigger-evals.json --engine claude
 aigent test --generate --llm <skill-directory>                # 1 call per skill
 ```

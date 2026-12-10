@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use assert_cmd::cargo::cargo_bin_cmd;
 use assert_cmd::Command;
@@ -1704,7 +1704,7 @@ fn build_assembles_single_skill() {
         .assert()
         .success()
         .stdout(predicate::str::contains("Assembled 1 skill"));
-    assert!(out_dir.join("plugin.json").exists());
+    assert!(out_dir.join(".claude-plugin/plugin.json").exists());
     assert!(out_dir.join("skills/my-skill/SKILL.md").exists());
 }
 
@@ -1772,7 +1772,7 @@ fn build_plugin_json_valid() {
         ])
         .assert()
         .success();
-    let json_str = fs::read_to_string(out_dir.join("plugin.json")).unwrap();
+    let json_str = fs::read_to_string(out_dir.join(".claude-plugin/plugin.json")).unwrap();
     let json: serde_json::Value = serde_json::from_str(&json_str).unwrap();
     assert_eq!(json["name"], "my-plugin");
     assert_eq!(json["version"], "0.1.0");
@@ -2250,12 +2250,40 @@ fn probe_multiple_dirs_ranked_by_score() {
 
 // ── validate-plugin ──────────────────────────────────────────────
 
-/// Helper: write a plugin.json in a temp dir and return (dir, path).
+/// Helper: write a plugin manifest in a temp dir and return (dir, path).
 fn make_plugin_dir(content: &str) -> (tempfile::TempDir, PathBuf) {
     let dir = tempdir().unwrap();
     let path = dir.path().to_path_buf();
-    fs::write(path.join("plugin.json"), content).unwrap();
+    write_plugin_file(&path, ".claude-plugin/plugin.json", content);
     (dir, path)
+}
+
+/// Helper: write a file of a plugin, and the folders it is in.
+fn write_plugin_file(root: &Path, file: &str, content: &str) {
+    let path = root.join(file);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, content).unwrap();
+}
+
+const PLUGIN_MANIFEST: &str =
+    r#"{ "name": "test", "description": "t", "author": "x", "homepage": "x", "license": "MIT" }"#;
+
+/// Helper: run validate-plugin and return its success and (path, code) pairs.
+fn validate_plugin_codes(path: &Path) -> (bool, Vec<(String, String)>) {
+    let output = aigent()
+        .args(["validate-plugin", "--format", "json"])
+        .arg(path)
+        .output()
+        .unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let codes = json.as_array().unwrap().iter().flat_map(|entry| {
+        let diags = entry["diagnostics"].as_array().unwrap().iter();
+        diags.map(|d| {
+            let text = |value: &serde_json::Value| value.as_str().unwrap().to_string();
+            (text(&entry["path"]), text(&d["code"]))
+        })
+    });
+    (output.status.success(), codes.collect())
 }
 
 #[test]
@@ -2277,7 +2305,7 @@ fn validate_plugin_missing_plugin_json() {
         .args(["validate-plugin", dir.path().to_str().unwrap()])
         .assert()
         .failure()
-        .stderr(predicate::str::contains("cannot read plugin.json"));
+        .stderr(predicate::str::contains("no plugin in"));
 }
 
 #[test]
@@ -2344,11 +2372,7 @@ fn validate_plugin_json_format() {
 #[test]
 fn validate_plugin_defaults_to_current_dir() {
     let dir = tempdir().unwrap();
-    fs::write(
-        dir.path().join("plugin.json"),
-        r#"{ "name": "my-plugin", "description": "test", "author": "x", "homepage": "x", "license": "MIT" }"#,
-    )
-    .unwrap();
+    write_plugin_file(dir.path(), ".claude-plugin/plugin.json", PLUGIN_MANIFEST);
     aigent()
         .arg("validate-plugin")
         .current_dir(dir.path())
@@ -2372,16 +2396,12 @@ fn validate_plugin_credential_detection() {
 fn validate_plugin_discovers_hooks() {
     let dir = tempdir().unwrap();
     let path = dir.path();
-    fs::write(
-        path.join("plugin.json"),
-        r#"{ "name": "test", "description": "t", "author": "x", "homepage": "x", "license": "MIT" }"#,
-    )
-    .unwrap();
-    fs::write(
-        path.join("hooks.json"),
-        r#"{ "BadEvent": [{ "hooks": [{ "type": "command", "command": "echo" }] }] }"#,
-    )
-    .unwrap();
+    write_plugin_file(dir.path(), ".claude-plugin/plugin.json", PLUGIN_MANIFEST);
+    write_plugin_file(
+        path,
+        "hooks/hooks.json",
+        r#"{ "hooks": { "BadEvent": [{ "hooks": [{ "type": "command", "command": "echo" }] }] } }"#,
+    );
     aigent()
         .args(["validate-plugin", path.to_str().unwrap()])
         .assert()
@@ -2393,11 +2413,7 @@ fn validate_plugin_discovers_hooks() {
 fn validate_plugin_discovers_agents() {
     let dir = tempdir().unwrap();
     let path = dir.path();
-    fs::write(
-        path.join("plugin.json"),
-        r#"{ "name": "test", "description": "t", "author": "x", "homepage": "x", "license": "MIT" }"#,
-    )
-    .unwrap();
+    write_plugin_file(dir.path(), ".claude-plugin/plugin.json", PLUGIN_MANIFEST);
     let agents_dir = path.join("agents");
     fs::create_dir(&agents_dir).unwrap();
     fs::write(
@@ -2417,11 +2433,7 @@ fn validate_plugin_discovers_agents() {
 fn validate_plugin_discovers_commands() {
     let dir = tempdir().unwrap();
     let path = dir.path();
-    fs::write(
-        path.join("plugin.json"),
-        r#"{ "name": "test", "description": "t", "author": "x", "homepage": "x", "license": "MIT" }"#,
-    )
-    .unwrap();
+    write_plugin_file(dir.path(), ".claude-plugin/plugin.json", PLUGIN_MANIFEST);
     let cmds_dir = path.join("commands");
     fs::create_dir(&cmds_dir).unwrap();
     fs::write(cmds_dir.join("empty.md"), "---\nmodel: haiku\n---\n").unwrap();
@@ -2437,16 +2449,12 @@ fn validate_plugin_discovers_commands() {
 fn validate_plugin_json_includes_all_components() {
     let dir = tempdir().unwrap();
     let path = dir.path();
-    fs::write(
-        path.join("plugin.json"),
-        r#"{ "name": "test", "description": "t", "author": "x", "homepage": "x", "license": "MIT" }"#,
-    )
-    .unwrap();
-    fs::write(
-        path.join("hooks.json"),
-        r#"{ "PreToolUse": [{ "hooks": [{ "type": "command", "command": "echo" }] }] }"#,
-    )
-    .unwrap();
+    write_plugin_file(dir.path(), ".claude-plugin/plugin.json", PLUGIN_MANIFEST);
+    write_plugin_file(
+        path,
+        "hooks/hooks.json",
+        r#"{ "hooks": { "PreToolUse": [{ "hooks": [{ "type": "command", "command": "echo" }] }] } }"#,
+    );
     let agents_dir = path.join("agents");
     fs::create_dir(&agents_dir).unwrap();
     fs::write(
@@ -2467,16 +2475,129 @@ fn validate_plugin_json_includes_all_components() {
     let stdout = String::from_utf8(output.stdout).unwrap();
     let json: serde_json::Value = serde_json::from_str(&stdout).unwrap();
     let arr = json.as_array().unwrap();
-    // Should have plugin.json, hooks.json, and agents/reviewer.md
+    // Should have the manifest, the hooks, and agents/reviewer.md
     assert!(
         arr.len() >= 3,
         "expected at least 3 entries, got {}",
         arr.len()
     );
     let paths: Vec<&str> = arr.iter().map(|e| e["path"].as_str().unwrap()).collect();
-    assert!(paths.contains(&"plugin.json"));
-    assert!(paths.contains(&"hooks.json"));
+    assert!(paths.contains(&".claude-plugin/plugin.json"));
+    assert!(paths.contains(&"hooks/hooks.json"));
     assert!(paths.iter().any(|p| p.starts_with("agents/")));
+}
+
+#[test]
+fn validate_plugin_without_manifest() {
+    let dir = tempdir().unwrap();
+    write_plugin_file(
+        dir.path(),
+        "skills/adding-orders/SKILL.md",
+        "---\nname: adding-orders\ndescription: Adds orders. Use when adding orders.\nargument-hint: '[file]'\ncontext: fork\n---\nBody.\n",
+    );
+    aigent()
+        .arg("validate-plugin")
+        .arg(dir.path())
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("Plugin validation passed"));
+}
+
+#[test]
+fn validate_plugin_manifest_in_root_warns() {
+    let dir = tempdir().unwrap();
+    write_plugin_file(dir.path(), "plugin.json", PLUGIN_MANIFEST);
+    write_plugin_file(dir.path(), "hooks.json", r#"{ "hooks": {} }"#);
+    let (success, codes) = validate_plugin_codes(dir.path());
+    assert!(success);
+    let expected = [("plugin.json", "P012"), ("hooks.json", "H012")];
+    assert_eq!(codes, expected.map(|(p, c)| (p.to_string(), c.to_string())));
+    aigent()
+        .arg("validate-plugin")
+        .arg(dir.path())
+        .assert()
+        .stderr(predicate::str::contains(".claude-plugin/"));
+}
+
+#[test]
+fn validate_plugin_accepts_the_manifest_folder() {
+    let (_dir, path) = make_plugin_dir(PLUGIN_MANIFEST);
+    write_plugin_file(&path, "hooks/hooks.json", "{}");
+    let expected = validate_plugin_codes(&path);
+    assert_eq!(
+        expected.1,
+        [("hooks/hooks.json".to_string(), "H002".to_string())]
+    );
+    assert_eq!(
+        validate_plugin_codes(&path.join(".claude-plugin")),
+        expected
+    );
+    aigent()
+        .arg("validate-plugin")
+        .current_dir(path.join(".claude-plugin"))
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("hooks/hooks.json"));
+}
+
+#[test]
+fn validate_plugin_checks_files_that_the_manifest_names() {
+    let (_dir, path) = make_plugin_dir(
+        r#"{
+            "name": "test", "description": "t", "author": "x", "homepage": "x", "license": "MIT",
+            "commands": ["./extra/empty.md"],
+            "skills": "./extra/skills",
+            "hooks": ["./extra/hooks.json", { "OnSave": [] }]
+        }"#,
+    );
+    write_plugin_file(&path, "extra/empty.md", "");
+    write_plugin_file(&path, "extra/hooks.json", "{}");
+    write_plugin_file(&path, "extra/skills/adding-orders/SKILL.md", "no header");
+    let (success, codes) = validate_plugin_codes(&path);
+    assert!(!success);
+    let expected = [
+        (".claude-plugin/plugin.json", "H003"),
+        ("extra/hooks.json", "H002"),
+        ("extra/empty.md", "K005"),
+        ("extra/skills/adding-orders", "E000"),
+    ];
+    assert_eq!(codes, expected.map(|(p, c)| (p.to_string(), c.to_string())));
+}
+
+#[test]
+fn validate_plugin_with_one_skill_in_the_root() {
+    let dir = tempdir().unwrap();
+    write_plugin_file(
+        dir.path(),
+        "SKILL.md",
+        "---\nname: adding-orders\ndescription: Adds orders. Use when adding orders.\n---\nBody.\n",
+    );
+    let (success, codes) = validate_plugin_codes(dir.path());
+    assert!(success);
+    assert_eq!(codes, []);
+}
+
+#[test]
+fn build_output_passes_validate_plugin() {
+    let (_parent, skill) = make_skill_dir(
+        "adding-orders",
+        "---\nname: adding-orders\ndescription: Adds orders. Use when adding orders.\nargument-hint: '[file]'\n---\nBody.\n",
+    );
+    let output = tempdir().unwrap();
+    let plugin = output.path().join("plugin");
+    aigent()
+        .arg("build")
+        .arg(&skill)
+        .arg("--output")
+        .arg(&plugin)
+        .arg("--validate")
+        .assert()
+        .success();
+    assert!(!plugin.join("plugin.json").exists());
+    let (success, codes) = validate_plugin_codes(&plugin);
+    assert!(success);
+    // Only the recommended fields are missing.
+    assert!(codes.iter().all(|(_, code)| code == "P010"), "{codes:?}");
 }
 
 // ── Scaffolding (#111) ─────────────────────────────────────────────
