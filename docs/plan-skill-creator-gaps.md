@@ -52,7 +52,9 @@ suite. The rules come from what makes a case fail to load or quietly do nothing 
 `claude plugin eval`, as measured in
 [#182](https://github.com/wkusnierczyk/aigent/issues/182) with Claude Code 2.1.332.
 
-- **Error**: the case does not load, never runs, or can only score 0.
+- **Error**: the case does not load, never runs, or can only score 0. T010 has that effect
+  only with `--scaffold`; a missing `baseline_file` (T018) or an invalid regex (T019) fails
+  its own grader every time.
 - **Warning**: the case loads, but something in it is ignored or changed.
 - **Info**: no effect on the CLI.
 
@@ -61,7 +63,7 @@ A code can have more than one severity.
 | Code | Severity | Rule |
 | --- | --- | --- |
 | T001 | Warning | Case folder name is not lowercase letters, digits and hyphens starting with a letter (skill-creator's convention; the CLI loads any name) |
-| T002 | Error | Case in a reserved folder: `mocks` (its files are also read as mocks, so every other case scores 0), `results`, `node_modules` (both skipped in silence) |
+| T002 | Error | Reserved folder used as a case: `mocks` (its files are also read as mocks, so every other case scores 0), `results`, `node_modules` (both skipped in silence) |
 | | Warning | Folder named `files`, `true`, `false` or `null` (reserved by skill-creator only) |
 | T003 | Error | `prompt.md` missing while `case.yaml` has no `execution.prompt`, or its settings block is unclosed or not a YAML map |
 | | Warning | Settings block missing, so the defaults apply |
@@ -82,10 +84,11 @@ A code can have more than one severity.
 | T015 | Warning | Never read: a case inside another case, a folder with `graders/` but no `prompt.md` or `case.yaml`, `case.yml`, a grader that is not `graders/*.md` |
 | T016 | Error | Setting of the wrong type or range, `name` missing or empty, `env` key not `EVAL_*`, pattern or MCP tool in `disallowed_tools` |
 | T017 | Error | Grader with an unknown, missing or invalid option, or the same name as another |
-| T018 | Error | Path missing (`history_file`, `add_dirs`, `baseline_file`, `plugins`) or leaving the case folder (all but `plugins`) |
+| T018 | Error | Path missing (`history_file`, `add_dirs`, `baseline_file`, `plugins`), leaving the case folder (`plugins`: the plugin), or refused in `add_dirs` (a file, the case itself, `graders`, `mocks`) |
 | T019 | Error | Regex that JavaScript cannot compile, such as one with an inline `(?i)` |
 | T020 | Error | `TODO:` line of the blank `init --bare` template still there |
-| T021 | Info | Symlink, which aigent does not follow, so the file was not checked |
+| T021 | Info | Symlink, which aigent does not follow, so the file or folder was not checked |
+| T022 | Info | Suite without any mark of the format (settings block, `graders/`, `case.yaml`), so it probably belongs to another tool. From `check` and `validate-plugin` only, instead of all other codes |
 
 Design notes:
 
@@ -93,8 +96,10 @@ Design notes:
   execute permission (the CLI runs it with Bash).
 - A case is any folder under `evals/`, at any depth, that holds a `prompt.md` or a
   `case.yaml`. Discovery skips `evals/files/` (where legacy input files live), and
-  `results/` (CLI output), `mocks/` and `node_modules/` anywhere, except that T002 fires
-  when one of them holds a case.
+  `results/` (CLI output), `mocks/`, `node_modules/`, `.claude/` and `.git/` anywhere,
+  except that T002 fires when `results/`, `mocks/` or `node_modules/` is itself a case.
+- YAML is checked for size, nesting and alias expansion before it is parsed
+  (`yaml_guard.rs`), as the YAML library takes minutes or gigabytes on crafted input.
 - The CLI resolves a setting from `prompt.md` first and checks only the value that takes
   effect, so a bad value in `case.yaml` that `prompt.md` replaces is not reported.
 - JavaScript and Rust regexes differ, so T019 does not compile the pattern. It reports only
@@ -106,7 +111,7 @@ Design notes:
   ones in `src/evals/fix.rs`: quote `schema_version`, add the placeholder grader, write
   `place-files.sh` and set `scaffold_script`, move a late settings block to the top. Same
   write-back safety as SEC-6. Whatever has more than one right answer stays a diagnostic.
-- Public API: `EvalCase`, `parse_case()`, `validate_case()`, `validate_cases()`,
+- Public API: `EvalCase`, `parse_case()`, `validate_case()`, `validate_cases()`, `check_cases()`,
   `validate_plugin_cases()`, `discover_cases()`, `fix_cases()`, documented in
   [api.md](api.md), following the existing `#[must_use]` and no-`unwrap()` rules.
 - Tests: one malformed fixture per fault under `tests/fixtures/evals/`, and a clean suite
@@ -259,7 +264,7 @@ flowchart LR
   end
   subgraph R090["0.9.0 Eval files"]
     direction TB
-    b1["T001 to T021 checks (W1)"]
+    b1["T001 to T022 checks (W1)"]
     b2["validate --evals --apply-fixes (W1)"]
     b3["Eval hook in plugin (W5)"]
     b4["Eval set import, export (W2)"]
@@ -287,7 +292,7 @@ is the only part that costs money to test.
 | 2 | Re-snapshot `anthropics/skills`, record expected codes per skill | W4 | 0.8.0 | 1 |
 | 3 | Weekly drift workflow | W4 | 0.8.0 | 2 |
 | 4 | Relabel lexical probe output and docs | W5 | 0.8.0 | none |
-| 5 | `src/evals/` parser and T001 to T021 | W1 | 0.9.0 | 2 |
+| 5 | `src/evals/` parser and T001 to T022 | W1 | 0.9.0 | 2 |
 | 6 | `validate --evals --apply-fixes` | W1 | 0.9.0 | 5 |
 | 7 | Plugin hook and skill updates for evals | W5 | 0.9.0 | 5 |
 | 8 | `--eval-set`, `--import`, `--export` | W2 | 0.9.0 | none |

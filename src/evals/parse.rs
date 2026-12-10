@@ -12,6 +12,7 @@ use serde::de::{Deserialize, Deserializer, EnumAccess, MapAccess, SeqAccess, Var
 use serde_yaml_ng::{Mapping, Value};
 
 use crate::fs_util::{is_symlink, read_regular_file_lossy};
+use crate::yaml_guard;
 
 /// The settings part of an eval file: the block at the top of `prompt.md` and of
 /// a grader, or the whole of `case.yaml`.
@@ -186,7 +187,10 @@ impl CaseFile {
                 CaseHeader::Fields(map)
             }
             Ok(_) => CaseHeader::Invalid(format!("{what} does not hold `key: value` settings")),
-            Err(e) => CaseHeader::Invalid(format!("{what} is not valid YAML: {e}")),
+            Err(LoadError::TooCostly(why)) => CaseHeader::Invalid(format!("{what} {why}")),
+            Err(LoadError::Yaml(e)) => {
+                CaseHeader::Invalid(format!("{what} is not valid YAML: {e}"))
+            }
         };
     }
 }
@@ -272,15 +276,24 @@ pub(super) fn has_late_block(content: &str, keys: &[&str], strong_keys: &[&str])
     }
 }
 
+/// Why a text did not give a YAML value.
+enum LoadError {
+    /// It was not parsed, because that could take minutes or gigabytes.
+    TooCostly(&'static str),
+    Yaml(serde_yaml_ng::Error),
+}
+
 /// Parses YAML, accepting repeated keys as the CLI does. Returns the value and
 /// the repeated keys.
-fn load_yaml(text: &str) -> Result<(Value, Vec<String>), serde_yaml_ng::Error> {
+fn load_yaml(text: &str) -> Result<(Value, Vec<String>), LoadError> {
+    yaml_guard::check(text).map_err(LoadError::TooCostly)?;
     let (mut value, duplicates) = match serde_yaml_ng::from_str::<Value>(text) {
         Ok(value) => (value, Vec::new()),
-        Err(e) => match serde_yaml_ng::from_str::<Lenient>(text) {
-            Ok(lenient) if !lenient.duplicates.is_empty() => (lenient.value, lenient.duplicates),
-            _ => return Err(e),
-        },
+        Err(e) if e.to_string().contains("duplicate entry") => {
+            let lenient: Lenient = serde_yaml_ng::from_str(text).map_err(LoadError::Yaml)?;
+            (lenient.value, lenient.duplicates)
+        }
+        Err(e) => return Err(LoadError::Yaml(e)),
     };
     // Merge keys (`<<: *anchor`) are rare; a value that cannot be merged stays as is.
     let _ = value.apply_merge();

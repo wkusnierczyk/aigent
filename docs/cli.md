@@ -117,8 +117,8 @@ Assemble skills into a Claude Code plugin.
 ### `check` flags
 
 Run validate + semantic lint checks (superset of `validate`). Eval cases are checked
-whenever the skill has an `evals/` folder, also with `--no-validate`; see
-[Eval case checks](#eval-case-checks).
+whenever the skill has an `evals/` folder for `claude plugin eval`, also with
+`--no-validate`; see [Eval case checks](#eval-case-checks).
 
 <table>
 <tr><th width="280">Flag</th><th>Description</th></tr>
@@ -647,6 +647,37 @@ $ aigent test my-skill/
 2 passed, 0 failed, 2 total
 ```
 
+#### Lexical-unreliable queries
+
+`aigent test` uses the same lexical match as `probe`: it compares words, and does
+not ask a model. Two kinds of queries are known to defeat it, and their results
+are marked `lexical-unreliable`:
+
+| Expected | Lexical match | Typical query |
+|----------|---------------|---------------|
+| `should_match: false` | Strong or Weak | A near-miss: same words, different task |
+| `should_match: true` | None | A paraphrase: same task, different words |
+
+```
+$ aigent test my-skill/
+[PASS] "extract the text from report.pdf" (score: 0.70)
+[FAIL] "convert this Markdown text to a PDF" (score: 0.70) [lexical-unreliable]
+      → expected no match, got match
+
+1 passed, 1 failed, 2 total
+1 lexical-unreliable: word overlap cannot judge these queries; check these with a model-backed run
+```
+
+The mark does not change the result or the exit code: the case still fails. It
+says that the failure may lie in the method and not in the description, so
+confirm with a model-backed run (for example skill-creator's `run_eval.py`)
+before rewording the description to satisfy the probe. A query that matches but
+scores below its `min_score` or `strength` is not marked.
+
+The categories are the ones `probe` reports (Strong ≥ 0.4, Weak ≥ 0.15), not the
+`strength` thresholds of `tests.yml`. In JSON output each entry of `results` has
+a boolean `lexical_unreliable`.
+
 #### Trigger eval sets
 
 skill-creator's `run_eval.py` and `run_loop.py` read trigger queries from a JSON
@@ -797,7 +828,8 @@ agent files, command files, skill directories, and cross-component consistency
 
 The [eval cases](#eval-case-checks) of each skill are checked with the skill, and the
 plugin's own suite is reported as `<evals>`. That suite is the plugin's `evals/` folder,
-or the one that `experimental.evals` in `plugin.json` names.
+or the one that `experimental.evals` in `plugin.json` names, if it is one that the CLI
+accepts.
 
 ```
 $ aigent validate-plugin my-plugin/
@@ -835,19 +867,26 @@ warning: evals/totals-orders/case.yaml: `max_turns` is ignored by the CLI
 ```
 
 A case is a folder under `evals/`, at any depth, that holds a `prompt.md` or a `case.yaml`.
-`evals/files/` and any `results/`, `mocks/` and `node_modules/` are skipped, and symlinks
-are not followed.
+`evals/files/` and any `results/`, `mocks/`, `node_modules/`, `.claude/` and `.git/` are
+skipped, and symlinks are not followed.
+
+Other tools also keep prompts in an `evals/` folder. When no case has a settings block, a
+`graders/` folder or a `case.yaml`, `check` and `validate-plugin` give a single T022 and
+leave the suite alone. `validate --evals` checks it all the same.
 
 The severity says what the CLI does with the case:
 
-- **error**: the case does not load, never runs, or can only score 0
+- **error**: the case does not load, never runs, or can only score 0. A missing scaffold
+  script (T010) has that effect only in a run with `--scaffold`, and a `baseline_file`
+  that is missing (T018) or an invalid regex (T019) makes only its own grader fail every
+  time
 - **warning**: the case loads, but something in it is ignored or changed
 - **info**: no effect on the CLI
 
 | Code | Severity | Reported when |
 |------|----------|---------------|
 | T001 | warning | The folder name is not lowercase letters, digits and hyphens starting with a letter (skill-creator's convention) |
-| T002 | error | The case is in a folder that the CLI keeps for itself: `mocks`, `results` or `node_modules` |
+| T002 | error | A folder that the CLI keeps for itself is used as a case: `results` or `node_modules` with a `prompt.md` or `case.yaml` directly in it, or `mocks` with one of them in it or a `case.yaml` one level down. Cases deeper in these folders are not reported |
 | | warning | The folder is named `files`, `true`, `false` or `null`, which skill-creator reserves |
 | T003 | error | There is no `prompt.md` and no `execution.prompt` in `case.yaml`, or the settings block cannot be read |
 | | warning | `prompt.md` has no settings block, so the defaults apply |
@@ -868,10 +907,15 @@ The severity says what the CLI does with the case:
 | T015 | warning | Something that looks like part of a case is never read: a case inside another case, a folder with graders but no prompt, `case.yml`, a grader that is not `graders/*.md` |
 | T016 | error | A setting has the wrong type or range, `name` is missing, or `env` sets a variable not named `EVAL_*` |
 | T017 | error | A grader has an unknown, missing or invalid option, or the name of another grader |
-| T018 | error | A path does not exist or leads out of the case folder |
+| T018 | error | A path in the case does not exist or leads out of the case folder, an `add_dirs` entry is not a folder or is one that the CLI refuses (the case itself, `graders`, `mocks`), or a `plugins` entry does not exist or is outside the plugin. Absolute `plugins` paths are not checked |
 | T019 | error | A regex that JavaScript, which the CLI uses, cannot compile |
 | T020 | error | The `TODO:` line of the blank template is still there |
-| T021 | info | A file was not checked because it is a symlink |
+| T021 | info | A file or folder was not checked because it is a symlink |
+| T022 | info | The suite was not checked, because nothing in it belongs to the `claude plugin eval` format (only from `check` and `validate-plugin`) |
+
+A settings block or `case.yaml` that is larger than 256 KiB, very deeply nested, or expands
+to a lot of data through aliases is reported as unreadable (T003, T006 or T008) without
+being parsed.
 
 The rules were checked against Claude Code 2.1.332. Some faults are out of reach of a
 check that only reads files, such as a scaffold script that fails, or an unknown tool name.

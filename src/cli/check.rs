@@ -76,7 +76,7 @@ pub(crate) fn run(
         }
 
         // Check the eval cases, if the skill has any.
-        diags.extend(aigent::validate_cases(dir));
+        diags.extend(aigent::check_cases(dir));
 
         all_diags.push((dir.clone(), diags));
     }

@@ -68,6 +68,7 @@ src/
 ├── test_runner.rs                  # Fixture-based testing (tests.yml)
 ├── trigger_set.rs                  # skill-creator trigger eval sets: run, import, export
 ├── fs_util.rs                      # Symlink-safe filesystem helpers
+├── yaml_guard.rs                   # Limits on untrusted YAML, checked before parsing
 ├── main.rs                         # CLI entry point (clap)
 ├── evals/
 │   ├── mod.rs                      # Eval case discovery, EvalCase, public API

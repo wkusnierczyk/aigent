@@ -21,6 +21,7 @@ Full Rust API documentation with examples is published at
 | `ScoreResult` | `scorer` | Quality score result with structural and semantic categories |
 | `TestResult` | `tester` | Lexical-match probe result (match category, score, diagnostics, token cost) |
 | `TestSuiteResult` | `test_runner` | Fixture-based test suite result (passed, failed, per-case results) |
+| `TestCaseResult` | `test_runner` | Result of one query (score, passed, `lexical_unreliable` flag, reason) |
 | `ImportResult` | `trigger_set` | Outcome of merging an eval set into `tests.yml` (added, already present, conflicts) |
 | `ImportConflict` | `trigger_set` | Query whose expectation differs between the eval set and `tests.yml` |
 | `ExportResult` | `trigger_set` | Outcome of writing `tests.yml` out as an eval set (count, dropped constraints) |
@@ -59,7 +60,8 @@ Full Rust API documentation with examples is published at
 | `import_eval_set(&Path, &Path) -> Result<ImportResult>` | `trigger_set` | Merge a trigger eval set into a skill's `tests.yml` |
 | `export_eval_set(&Path, &Path, bool) -> Result<ExportResult>` | `trigger_set` | Write a skill's `tests.yml` out as a trigger eval set |
 | `validate_structure(&Path) -> Vec<Diagnostic>` | `structure` | Validate directory structure |
-| `validate_cases(&Path) -> Vec<Diagnostic>` | `evals` | Validate every eval case under a skill's or plugin's `evals/` (T001 to T021) |
+| `validate_cases(&Path) -> Vec<Diagnostic>` | `evals` | Validate every eval case under a skill's or plugin's `evals/` (T001 to T022) |
+| `check_cases(&Path) -> Vec<Diagnostic>` | `evals` | The same, but a suite that seems to belong to another tool gives a single Info (T022) |
 | `validate_plugin_cases(&Path) -> Vec<Diagnostic>` | `evals` | Validate a plugin's own eval suite, in `evals/` or the folder its manifest names |
 | `discover_cases(&Path) -> Vec<PathBuf>` | `evals` | List the eval case folders under `evals/` |
 | `parse_case(&Path) -> Result<EvalCase>` | `evals` | Read one eval case folder |

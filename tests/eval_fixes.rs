@@ -107,6 +107,7 @@ fn with_config(config: &str, staged: bool) -> Suite {
             "---\nmax_turns: 5\n---\nAdd up.\n\nInput files: a.csv\n",
         ),
         ("c/graders/a.md", GRADER),
+        ("c/sums/b.csv", "2\n"),
         ("c/case.yaml", config),
     ]);
     if !staged {
@@ -259,9 +260,9 @@ fn stages_input_files() {
         ),
         // A block that is there gets the setting, indented as its other settings.
         (
-            format!("{CONFIG}context: # setup\n    # dirs\n    add_dirs: [graders]\ntags: [a]\n"),
+            format!("{CONFIG}context: # setup\n    # dirs\n    add_dirs: [sums]\ntags: [a]\n"),
             format!(
-                "{CONFIG}context: # setup\n    {line}\n    # dirs\n    add_dirs: [graders]\ntags: [a]\n"
+                "{CONFIG}context: # setup\n    {line}\n    # dirs\n    add_dirs: [sums]\ntags: [a]\n"
             ),
         ),
         (
@@ -333,9 +334,9 @@ fn does_not_stage_files_when_unsure() {
         before
     };
     for context in [
-        "context: { add_dirs: [graders] }\n",
+        "context: { add_dirs: [sums] }\n",
         "context: {}\n",
-        "context: &c\n  add_dirs: [graders]\n",
+        "context: &c\n  add_dirs: [sums]\n",
         "context:\n  scaffold_script: ''\n",
         // Appending would add a line break to the text.
         "description: |\n  no line break here",
