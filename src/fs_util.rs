@@ -105,9 +105,10 @@ pub fn replace_file_text(path: &Path, old: &str, new: &str) -> Result<()> {
         });
     }
     let (temporary, mut file) = create_temporary_beside(&target)?;
+    // Permissions first: the text is never in a file more open than the target.
     let written = file
-        .write_all(new.as_bytes())
-        .and_then(|()| file.set_permissions(permissions))
+        .set_permissions(permissions)
+        .and_then(|()| file.write_all(new.as_bytes()))
         .and_then(|()| file.sync_all());
     drop(file);
     let placed = written.and_then(|()| std::fs::rename(&temporary, &target));
@@ -118,7 +119,8 @@ pub fn replace_file_text(path: &Path, old: &str, new: &str) -> Result<()> {
     Ok(placed?)
 }
 
-/// Creates a new, empty file in the folder of `target`, under a name not in use.
+/// Creates a new, empty file in the folder of `target`, under a name not in use,
+/// on Unix readable and writable by the owner only.
 fn create_temporary_beside(target: &Path) -> Result<(PathBuf, std::fs::File)> {
     let name = target
         .file_name()
@@ -128,11 +130,15 @@ fn create_temporary_beside(target: &Path) -> Result<(PathBuf, std::fs::File)> {
     for attempt in 0..16 {
         let temporary =
             target.with_file_name(format!(".{name}.{}.{attempt}.tmp", std::process::id()));
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        // For the owner only, until it gets the permissions of the target.
+        #[cfg(unix)]
         {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        match options.open(&temporary) {
             Ok(file) => return Ok((temporary, file)),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => last = Some(e),
             Err(e) => return Err(e.into()),
@@ -379,6 +385,16 @@ mod tests {
             return;
         }
         assert_eq!(fs::read_to_string(&file).unwrap(), "old");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn temporary_file_starts_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempdir().unwrap();
+        let (temporary, _file) = create_temporary_beside(&dir.path().join("SKILL.md")).unwrap();
+        let mode = fs::metadata(&temporary).unwrap().permissions().mode();
+        assert_eq!(mode & 0o077, 0, "{mode:o}");
     }
 
     #[cfg(unix)]
