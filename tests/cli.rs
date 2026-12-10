@@ -3091,3 +3091,50 @@ fn test_text_output_marks_lexical_unreliable_and_hints() {
         // The model-backed engine does not exist yet, so no flag is named.
         .stderr(predicate::str::contains("--engine").not());
 }
+
+// ── Costly YAML (#222) ──────────────────────────────────────────────
+
+#[test]
+fn deeply_nested_yaml_is_reported_not_parsed() {
+    let deep = "[".repeat(300_000);
+    let (_parent, dir) = make_skill_dir(
+        "deep-skill",
+        &format!("---\nname: deep-skill\ndescription: {deep}\n---\nBody.\n"),
+    );
+    for command in ["validate", "check", "score"] {
+        aigent().arg(command).arg(&dir).assert().failure();
+    }
+    let output = aigent()
+        .args(["validate", "--format", "json"])
+        .arg(&dir)
+        .output()
+        .unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json[0]["diagnostics"][0]["code"], "E000");
+
+    let (_dir, plugin) = make_plugin_dir(r#"{ "name": "my-plugin" }"#);
+    for (folder, code) in [("agents", "A001"), ("commands", "K001")] {
+        fs::create_dir(plugin.join(folder)).unwrap();
+        let text = format!("---\ndescription: {deep}\n---\nBody.\n");
+        fs::write(plugin.join(folder).join("deep.md"), text).unwrap();
+        aigent()
+            .args(["validate-plugin", "--format", "json"])
+            .arg(&plugin)
+            .assert()
+            .failure()
+            .stdout(predicate::str::contains(code))
+            .stdout(
+                predicate::str::contains("too many brackets")
+                    .or(predicate::str::contains("larger than 256 KiB")),
+            );
+    }
+
+    let (_parent, dir) = make_skill_dir("good-skill", EVAL_SKILL);
+    fs::write(dir.join("tests.yml"), format!("queries: {deep}\n")).unwrap();
+    aigent()
+        .arg("test")
+        .arg(&dir)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("too many brackets"));
+}
