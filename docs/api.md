@@ -36,7 +36,12 @@ Full Rust API documentation with examples is published at
 | `AssembleOptions` | `assembler` | Options for skill-to-plugin assembly (output dir, name, validate) |
 | `AssembleResult` | `assembler` | Assembly output (plugin directory, skill count) |
 | `SkillEntry` | `prompt` | Collected skill entry for prompt generation (name, description, location) |
-| `PluginManifest` | `plugin` | Parsed `plugin.json` manifest with path override accessors |
+| `PluginManifest` | `plugin` | Parsed `plugin.json` manifest; component keys keep their JSON value |
+| `PluginLayout` | `plugin` | Components of a plugin, in the default locations and where the manifest names them |
+| `PluginFile` | `plugin` | File or folder of a plugin: path, and label relative to the plugin root |
+| `EvalCase` | `evals` | Parsed eval case folder (`prompt.md`, `case.yaml`, graders), with accessors for the settings that take effect |
+| `CaseFile` | `evals` | One file of an eval case: raw content, settings, body |
+| `CaseFixes` | `evals` | What `fix_cases` changed, what it could not write, and why it left a suite alone |
 | `AigentError` | `errors` | Error enum: `Parse`, `Validation`, `Build`, `AlreadyExists`, `Io`, `Yaml`, `Probe`, `ProbeStopped` |
 | `Result<T>` | `errors` | Convenience alias for `std::result::Result<T, AigentError>` |
 
@@ -72,14 +77,22 @@ Full Rust API documentation with examples is published at
 | `one_line(&str) -> String` | `probe` | Escape line breaks and other control characters for text output |
 | `catch_interrupt() -> &'static AtomicBool` | `probe` | For programs: make Ctrl-C set a flag that stops a probe |
 | `validate_structure(&Path) -> Vec<Diagnostic>` | `structure` | Validate directory structure |
+| `validate_cases(&Path) -> Vec<Diagnostic>` | `evals` | Validate every eval case under a skill's or plugin's `evals/` (T001 to T022) |
+| `check_cases(&Path) -> Vec<Diagnostic>` | `evals` | The same, but a suite that seems to belong to another tool gives a single Info (T022) |
+| `validate_plugin_cases(&Path) -> Vec<Diagnostic>` | `evals` | Validate a plugin's own eval suite, in `evals/` or the folder its manifest names |
+| `discover_cases(&Path) -> Vec<PathBuf>` | `evals` | List the eval case folders under `evals/` |
+| `parse_case(&Path) -> Result<EvalCase>` | `evals` | Read one eval case folder |
+| `validate_case(&EvalCase) -> Vec<Diagnostic>` | `evals` | Validate one parsed eval case |
+| `fix_cases(&Path) -> CaseFixes` | `evals` | Fix the eval case faults that have one right answer |
 | `detect_conflicts(&[SkillEntry]) -> Vec<Diagnostic>` | `conflict` | Detect cross-skill conflicts |
 | `apply_fixes(&Path, &[Diagnostic]) -> Result<usize>` | `fixer` | Apply automatic fixes |
 | `build_skill(&SkillSpec) -> Result<BuildResult>` | `builder` | Full build pipeline with post-build validation |
 | `derive_name(&str) -> String` | `builder` | Derive kebab-case name from purpose (deterministic) |
 | `assess_clarity(&str) -> ClarityAssessment` | `builder` | Evaluate if purpose is clear enough for generation |
 | `init_skill(&Path, SkillTemplate, bool) -> Result<PathBuf>` | `builder` | Initialize skill directory with template `SKILL.md`; scaffolds `examples/` and `scripts/` unless `minimal` is true |
-| `validate_manifest(&Path) -> Vec<Diagnostic>` | `plugin` | Validate `plugin.json` manifest |
-| `validate_hooks(&Path) -> Vec<Diagnostic>` | `plugin` | Validate `hooks.json` configuration |
+| `validate_manifest(&Path) -> Vec<Diagnostic>` | `plugin` | Validate a plugin manifest (`.claude-plugin/plugin.json`) |
+| `validate_hooks(&Path) -> Vec<Diagnostic>` | `plugin` | Validate a hooks file (`hooks/hooks.json`) |
+| `validate_hook_events(&Value) -> Vec<Diagnostic>` | `plugin` | Validate a map of hook events, such as `hooks` in the manifest |
 | `validate_agent(&Path) -> Vec<Diagnostic>` | `plugin` | Validate agent `.md` file |
 | `validate_command(&Path) -> Vec<Diagnostic>` | `plugin` | Validate command `.md` file |
 | `validate_cross_component(&Path) -> Vec<Diagnostic>` | `plugin` | Run cross-component consistency checks |

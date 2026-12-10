@@ -8,6 +8,12 @@ use std::path::Path;
 // Validate a skill directory
 let errors = aigent::validate(Path::new("my-skill"));
 
+// Check the skill's eval cases (the `claude plugin eval` layout)
+let eval_diags = aigent::validate_cases(Path::new("my-skill"));
+
+// Fix the eval case faults that have one right answer
+let fixes = aigent::fix_cases(Path::new("my-skill"));
+
 // Read skill properties
 let props = aigent::read_properties(Path::new("my-skill")).unwrap();
 
@@ -50,7 +56,8 @@ let spec = aigent::SkillSpec {
 let result = aigent::build_skill(&spec).unwrap();
 
 // Validate a plugin directory (manifest, hooks, agents, commands, skills)
-let manifest_diags = aigent::validate_manifest(Path::new("my-plugin/plugin.json"));
-let hooks_diags = aigent::validate_hooks(Path::new("my-plugin/hooks.json"));
+let layout = aigent::PluginLayout::read(Path::new("my-plugin"));
+let manifest_diags = layout.manifest.map(|file| aigent::validate_manifest(&file.path));
+let hooks_diags: Vec<_> = layout.hooks.iter().map(|file| aigent::validate_hooks(&file.path)).collect();
 let cross_diags = aigent::validate_cross_component(Path::new("my-plugin"));
 ```

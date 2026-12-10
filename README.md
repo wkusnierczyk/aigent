@@ -27,7 +27,7 @@ skill files so you can focus on writing the instructions rather than fighting th
 Beyond individual skills, `aigent` assembles and validates entire
 [Claude Code plugin](https://docs.anthropic.com/en/docs/agents-and-tools/claude-code/extensions)
 directories — building plugins from skills with `aigent build`, and checking
-the `plugin.json` manifest, `hooks.json` configuration, agent and command files,
+the `.claude-plugin/plugin.json` manifest, `hooks/hooks.json` configuration, agent and command files,
 skill subdirectories, and cross-component consistency with `aigent validate-plugin`.
 
 <p align="center">
@@ -121,6 +121,12 @@ aigent validate --structure
 
 # Or specify a path explicitly
 aigent validate my-skill/ --structure
+
+# Check the skill's eval cases (the `claude plugin eval` layout)
+aigent validate my-skill/ --evals
+
+# Fix what has one right answer, also in eval cases
+aigent validate my-skill/ --evals --apply-fixes
 
 # Run validate + semantic quality checks
 aigent check my-skill/
@@ -352,7 +358,7 @@ Features in `aigent` that go beyond the specification and reference implementati
 |---------|-------------|
 | Semantic linting | Quality checks: third-person descriptions, trigger phrases, gerund names, generic names |
 | Quality scoring | Weighted 0–100 score with distinct pass/fail labels per check |
-| Auto-fix | Automatic correction of fixable issues (e.g., name casing) |
+| Auto-fix | Automatic correction of fixable issues (e.g., name casing, [eval cases](docs/cli.md#eval-case-fixes)) |
 | Skill builder | Generate skills from natural language (deterministic + multi-provider LLM) |
 | Interactive build | Step-by-step confirmation mode for skill generation |
 | Skill tester (probe) | Lexical match score between a query and a skill (0.5×description + 0.3×trigger + 0.2×name); a text-similarity measure, not a model trigger prediction |
@@ -361,17 +367,18 @@ Features in `aigent` that go beyond the specification and reference implementati
 | Model-backed trials | `probe` and `test` with `--engine claude` measure how often Claude calls the skill, through the `claude` CLI. **Costs money or plan usage**, varies between runs, and is never on by default ([details](docs/cli.md#model-backed-trials)) |
 | Lexical-unreliable flag | `aigent test` marks near-misses and paraphrases, which word overlap cannot judge |
 | `SKILL.md` formatter | Canonical YAML key ordering, consistent whitespace, idempotent formatting |
-| Skill-to-plugin assembly | Package skill directories into a Claude Code plugin with `plugin.json` manifest |
+| Skill-to-plugin assembly | Package skill directories into a Claude Code plugin with a `.claude-plugin/plugin.json` manifest |
 | Skill upgrade | Detect and apply best-practice upgrades with `--full` mode (validate + lint + fix + upgrade) |
 | Unified check command | `check` = validate + semantic lint; `--no-validate` for lint-only |
-| Directory structure validation | Check for missing references, script permissions, nesting depth |
+| Directory structure validation | Check for missing references, script permissions, nesting depth (the top-level `evals/` folder is exempt) |
+| Eval case validation | Check the `evals/` folders that `claude plugin eval` runs, with [codes T001 to T022](docs/cli.md#eval-case-checks), before a run costs anything |
 | Cross-skill conflict detection | Name collisions, description similarity, token budget analysis |
 | Documentation generation | Markdown skill catalog with diff-aware output |
 | Watch mode | Continuous validation on filesystem changes (optional `notify` feature) |
 | Multi-format prompt output | XML, JSON, YAML, Markdown prompt generation |
 | Multi-format validation output | Text and JSON diagnostic output |
 | Token budget estimation | Per-skill and total token usage reporting |
-| Plugin ecosystem validation | Validate full plugin directories: manifest, hooks, agents, commands, skills, cross-component |
+| Plugin ecosystem validation | Validate full plugin directories: manifest, hooks, agents, commands, skills, eval cases, cross-component |
 | Claude Code plugin | Hybrid skills that work with or without the CLI installed |
 
 ## CLI reference

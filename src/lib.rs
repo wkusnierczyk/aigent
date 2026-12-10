@@ -31,6 +31,8 @@ pub mod conflict;
 pub mod diagnostics;
 /// Error types for skill operations.
 pub mod errors;
+/// Eval case folder validation: the test cases `claude plugin eval` runs.
+pub mod evals;
 /// Auto-fix application for fixable diagnostics.
 pub mod fixer;
 /// SKILL.md formatting: canonical key ordering and markdown cleanup.
@@ -61,6 +63,8 @@ pub mod tester;
 pub mod trigger_set;
 /// Skill directory and metadata validator.
 pub mod validator;
+/// Limits on untrusted YAML, checked before it is parsed.
+pub(crate) mod yaml_guard;
 
 // Re-export key types at crate root for convenience.
 pub use assembler::{assemble_plugin, AssembleOptions, AssembleResult, AssembleWarning};
@@ -69,6 +73,10 @@ pub use conflict::{detect_conflicts, detect_conflicts_with_threshold};
 pub use diagnostics::{Diagnostic, Severity, ValidationTarget};
 #[doc(inline)]
 pub use errors::{AigentError, Result};
+pub use evals::{
+    check_cases, discover_cases, fix_cases, parse_case, validate_case, validate_cases,
+    validate_plugin_cases, CaseFixes, EvalCase,
+};
 pub use fixer::apply_fixes;
 pub use formatter::{diff_skill, format_content, format_skill, FormatResult};
 pub use fs_util::is_regular_file;
@@ -80,8 +88,8 @@ pub use parser::{
     CLAUDE_CODE_KEYS, KNOWN_KEYS,
 };
 pub use plugin::{
-    validate_agent, validate_command, validate_cross_component, validate_hooks, validate_manifest,
-    PluginManifest,
+    validate_agent, validate_command, validate_cross_component, validate_hook_events,
+    validate_hooks, validate_manifest, PluginFile, PluginLayout, PluginManifest,
 };
 pub use prompt::{
     collect_skills, collect_skills_verbose, estimate_tokens, format_budget, format_entries,
