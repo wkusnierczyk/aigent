@@ -27,7 +27,7 @@ skill files so you can focus on writing the instructions rather than fighting th
 Beyond individual skills, `aigent` assembles and validates entire
 [Claude Code plugin](https://docs.anthropic.com/en/docs/agents-and-tools/claude-code/extensions)
 directories — building plugins from skills with `aigent build`, and checking
-the `plugin.json` manifest, `hooks.json` configuration, agent and command files,
+the `.claude-plugin/plugin.json` manifest, `hooks/hooks.json` configuration, agent and command files,
 skill subdirectories, and cross-component consistency with `aigent validate-plugin`.
 
 <p align="center">
@@ -362,7 +362,7 @@ Features in `aigent` that go beyond the specification and reference implementati
 | Trigger eval sets | Run skill-creator's trigger eval JSON directly, or import it into and export it from `tests.yml` |
 | Lexical-unreliable flag | `aigent test` marks near-misses and paraphrases, which word overlap cannot judge |
 | `SKILL.md` formatter | Canonical YAML key ordering, consistent whitespace, idempotent formatting |
-| Skill-to-plugin assembly | Package skill directories into a Claude Code plugin with `plugin.json` manifest |
+| Skill-to-plugin assembly | Package skill directories into a Claude Code plugin with a `.claude-plugin/plugin.json` manifest |
 | Skill upgrade | Detect and apply best-practice upgrades with `--full` mode (validate + lint + fix + upgrade) |
 | Unified check command | `check` = validate + semantic lint; `--no-validate` for lint-only |
 | Directory structure validation | Check for missing references, script permissions, nesting depth (the top-level `evals/` folder is exempt) |

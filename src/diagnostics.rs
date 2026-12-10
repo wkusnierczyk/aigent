@@ -185,7 +185,7 @@ pub const C002: &str = "C002";
 /// Total token budget exceeded.
 pub const C003: &str = "C003";
 
-// ── Plugin manifest codes (P001–P010) ──────────────────────────────────
+// ── Plugin manifest codes (P001–P013) ──────────────────────────────────
 
 /// JSON syntax error in plugin.json.
 pub const P001: &str = "P001";
@@ -207,10 +207,14 @@ pub const P008: &str = "P008";
 pub const P009: &str = "P009";
 /// Missing recommended field (author, homepage, license).
 pub const P010: &str = "P010";
-/// Path traversal (`..`) in plugin path override.
+/// Component path leads outside the plugin, through `..` or a symlink.
 pub const P011: &str = "P011";
+/// Manifest in the plugin root instead of `.claude-plugin/`.
+pub const P012: &str = "P012";
+/// Component path, or definition, in a form that Claude Code rejects.
+pub const P013: &str = "P013";
 
-// ── Hook validation codes (H001–H011) ──────────────────────────────────
+// ── Hook validation codes (H001–H012) ──────────────────────────────────
 
 /// Invalid JSON syntax in hooks file.
 pub const H001: &str = "H001";
@@ -234,6 +238,8 @@ pub const H009: &str = "H009";
 pub const H010: &str = "H010";
 /// Prompt hook on suboptimal event.
 pub const H011: &str = "H011";
+/// `hooks.json` in the plugin root, where Claude Code does not load it.
+pub const H012: &str = "H012";
 
 // ── Agent file validation codes (A001–A010) ────────────────────────────
 
@@ -463,11 +469,12 @@ mod tests {
         let codes = [
             E000, E001, E002, E003, E004, E005, E006, E007, E008, E009, E010, E011, E012, E013,
             E014, E015, E016, E017, E018, W001, W002, S001, S002, S003, S004, S005, S006, C001,
-            C002, C003, P001, P002, P003, P004, P005, P006, P007, P008, P009, P010, P011, H001,
-            H002, H003, H004, H005, H006, H007, H008, H009, H010, H011, A001, A002, A003, A004,
-            A005, A006, A007, A008, A009, A010, K001, K002, K003, K004, K005, K006, K007, X001,
-            X002, X003, X004, X005, X006, T001, T002, T003, T004, T005, T006, T007, T008, T009,
-            T010, T011, T012, T013, T014, T015, T016, T017, T018, T019, T020, T021, T022,
+            C002, C003, P001, P002, P003, P004, P005, P006, P007, P008, P009, P010, P011, P012,
+            P013, H001, H002, H003, H004, H005, H006, H007, H008, H009, H010, H011, H012, A001,
+            A002, A003, A004, A005, A006, A007, A008, A009, A010, K001, K002, K003, K004, K005,
+            K006, K007, X001, X002, X003, X004, X005, X006, T001, T002, T003, T004, T005, T006,
+            T007, T008, T009, T010, T011, T012, T013, T014, T015, T016, T017, T018, T019, T020,
+            T021, T022,
         ];
         let mut seen = std::collections::HashSet::new();
         for code in &codes {

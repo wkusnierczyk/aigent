@@ -46,7 +46,8 @@ let spec = aigent::SkillSpec {
 let result = aigent::build_skill(&spec).unwrap();
 
 // Validate a plugin directory (manifest, hooks, agents, commands, skills)
-let manifest_diags = aigent::validate_manifest(Path::new("my-plugin/plugin.json"));
-let hooks_diags = aigent::validate_hooks(Path::new("my-plugin/hooks.json"));
+let layout = aigent::PluginLayout::read(Path::new("my-plugin"));
+let manifest_diags = layout.manifest.map(|file| aigent::validate_manifest(&file.path));
+let hooks_diags: Vec<_> = layout.hooks.iter().map(|file| aigent::validate_hooks(&file.path)).collect();
 let cross_diags = aigent::validate_cross_component(Path::new("my-plugin"));
 ```

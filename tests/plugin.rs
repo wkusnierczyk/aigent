@@ -27,6 +27,31 @@ fn validate_validator_skill() {
         .success();
 }
 
+#[test]
+fn validate_plugin_passes_on_this_repository() {
+    let output = aigent()
+        .args(["validate-plugin", ".", "--format", "json"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let paths: Vec<_> = json
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|entry| entry["path"].as_str())
+        .collect();
+    for path in [
+        ".claude-plugin/plugin.json",
+        "hooks/hooks.json",
+        "skills/aigent-builder",
+        "skills/aigent-scorer",
+        "skills/aigent-validator",
+    ] {
+        assert!(paths.contains(&path), "{path} not in {paths:?}");
+    }
+}
+
 // ── Plugin manifest tests ───────────────────────────────────────────
 
 fn read_plugin_json() -> serde_json::Value {
