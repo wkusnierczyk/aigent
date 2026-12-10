@@ -757,7 +757,7 @@ mod tests {
             symlink(target, dir.join(MARKER)).unwrap();
         }
 
-        assert_eq!(sweep(project.path()).unwrap(), [stale.clone()]);
+        assert_eq!(sweep(project.path()).unwrap(), [stale.as_path()]);
         assert!(!stale.exists());
         assert!(kept.iter().all(|dir| dir.join("SKILL.md").exists()));
         assert!(running.dir.0.join(MARKER).exists());

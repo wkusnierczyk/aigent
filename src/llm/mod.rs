@@ -1,7 +1,7 @@
 //! Shared LLM support: the provider trait, the providers and provider detection.
 //!
 //! Commands that can use a model (`new`, `test --generate --llm`, `upgrade --llm`)
-//! resolve their provider through [`resolve_provider`], which honours the global
+//! resolve their provider through [`resolve_provider`](crate::llm::resolve_provider), which honours the global
 //! `--no-llm` flag. The old paths `builder::llm::{LlmProvider, detect_provider}` and
 //! `builder::providers` remain as re-exports.
 
