@@ -49,6 +49,10 @@ struct ResponseBody {
 }
 
 impl LlmProvider for OllamaProvider {
+    fn label(&self) -> String {
+        format!("Ollama, model {}", self.model)
+    }
+
     fn generate(&self, system: &str, user: &str) -> Result<String> {
         let url = format!("{}/api/generate", self.base_url.trim_end_matches('/'));
 

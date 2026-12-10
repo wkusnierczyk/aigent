@@ -75,6 +75,10 @@ struct ResponseBody {
 }
 
 impl LlmProvider for AnthropicProvider {
+    fn label(&self) -> String {
+        format!("Anthropic, model {}", self.model)
+    }
+
     fn generate(&self, system: &str, user: &str) -> Result<String> {
         let body = RequestBody {
             model: self.model.clone(),
