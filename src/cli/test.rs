@@ -23,6 +23,7 @@ pub(crate) fn run(
     format: super::Format,
     recursive: bool,
     mode: Mode,
+    llm: bool,
     force: bool,
 ) {
     let Mode {
@@ -61,8 +62,15 @@ pub(crate) fn run(
     }
 
     if generate {
+        let provider = llm.then(llm_provider);
         let mut any_error = false;
         for dir in &dirs {
+            if let Some(provider) = &provider {
+                if !generate_with_llm(dir, provider.as_ref()) {
+                    any_error = true;
+                }
+                continue;
+            }
             match aigent::generate_fixture(dir) {
                 Ok(yaml) => {
                     let fixture_path = dir.join("tests.yml");
@@ -194,4 +202,45 @@ fn run_export(dir: &Path, file: &Path, force: bool) {
         );
     }
     eprintln!("Exported {} queries to {}", result.exported, file.display());
+}
+
+/// The provider for `--generate --llm`; exits when none is configured.
+fn llm_provider() -> Box<dyn aigent::builder::llm::LlmProvider> {
+    let Some(provider) = aigent::builder::llm::detect_provider() else {
+        eprintln!(
+            "aigent test: --llm needs an LLM provider; set ANTHROPIC_API_KEY, OPENAI_API_KEY, \
+             GOOGLE_API_KEY or OLLAMA_HOST (nothing was written)"
+        );
+        std::process::exit(1);
+    };
+    eprintln!("Using {} to draft queries", provider.label());
+    provider
+}
+
+/// Draft `tests.yml` for one skill with a model; false on failure.
+fn generate_with_llm(dir: &Path, provider: &dyn aigent::builder::llm::LlmProvider) -> bool {
+    let fixture_path = dir.join("tests.yml");
+    if fixture_path.exists() {
+        eprintln!("Skipping {} — tests.yml already exists", dir.display());
+        return true;
+    }
+    let yaml = match aigent::generate_fixture_llm(dir, provider) {
+        Ok(yaml) => yaml,
+        Err(e) => {
+            eprintln!("aigent test: {}: {e} (nothing was written)", dir.display());
+            return false;
+        }
+    };
+    if let Err(e) = std::fs::write(&fixture_path, yaml) {
+        eprintln!(
+            "aigent test: failed to write {}: {e}",
+            fixture_path.display()
+        );
+        return false;
+    }
+    eprintln!(
+        "Generated {} (drafted by a model: review the queries)",
+        fixture_path.display()
+    );
+    true
 }

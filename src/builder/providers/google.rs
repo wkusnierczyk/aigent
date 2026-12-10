@@ -75,6 +75,10 @@ struct ResponseBody {
 }
 
 impl LlmProvider for GoogleProvider {
+    fn label(&self) -> String {
+        format!("Google, model {}", self.model)
+    }
+
     fn generate(&self, system: &str, user: &str) -> Result<String> {
         let url = format!(
             "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent",

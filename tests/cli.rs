@@ -2866,3 +2866,163 @@ fn test_text_output_marks_lexical_unreliable_and_hints() {
         // The model-backed engine does not exist yet, so no flag is named.
         .stderr(predicate::str::contains("--engine").not());
 }
+
+// ── test --generate --llm ───────────────────────────────────────────
+
+const LLM_SKILL: &str =
+    "---\nname: llm-gen\ndescription: Processes documents. Use when handling files.\n---\nBody.\n";
+
+/// `aigent test --generate --llm` with every provider variable cleared.
+fn llm_cmd(dir: &std::path::Path) -> Command {
+    let mut cmd = aigent();
+    cmd.args(["test", dir.to_str().unwrap(), "--generate", "--llm"]);
+    for var in [
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_MODEL",
+        "OPENAI_API_KEY",
+        "OPENAI_API_BASE",
+        "OPENAI_BASE_URL",
+        "OPENAI_MODEL",
+        "GOOGLE_API_KEY",
+        "GOOGLE_MODEL",
+        "OLLAMA_HOST",
+        "OLLAMA_MODEL",
+    ] {
+        cmd.env_remove(var);
+    }
+    cmd
+}
+
+/// Serve one canned Ollama reply on localhost; returns the base URL.
+fn stub_ollama(reply: String) -> String {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            // Read the whole request: headers, then Content-Length bytes.
+            let mut data = Vec::new();
+            let mut buf = [0u8; 4096];
+            loop {
+                let n = stream.read(&mut buf).unwrap_or(0);
+                data.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&data).to_string();
+                if let Some(pos) = text.find("\r\n\r\n") {
+                    let len = text[..pos]
+                        .lines()
+                        .find_map(|l| {
+                            l.to_lowercase()
+                                .strip_prefix("content-length:")
+                                .map(|v| v.trim().parse::<usize>().unwrap_or(0))
+                        })
+                        .unwrap_or(0);
+                    if data.len() >= pos + 4 + len {
+                        break;
+                    }
+                }
+                if n == 0 {
+                    break;
+                }
+            }
+            let body = serde_json::json!({ "response": reply }).to_string();
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+        }
+    });
+    url
+}
+
+fn llm_answer(t: usize, m: usize) -> String {
+    let list = |p: &str, n: usize| {
+        (0..n)
+            .map(|i| format!("\"{p} {i}\""))
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    format!(
+        "```json\n{{\"should_trigger\":[{}],\"near_miss\":[{}]}}\n```",
+        list("merge the pdf", t),
+        list("convert the docx", m)
+    )
+}
+
+#[test]
+fn llm_requires_generate() {
+    let (_parent, dir) = make_skill_dir("llm-gen", LLM_SKILL);
+    aigent()
+        .args(["test", dir.to_str().unwrap(), "--llm"])
+        .assert()
+        .failure();
+}
+
+#[test]
+fn llm_without_provider_fails_and_writes_nothing() {
+    let (_parent, dir) = make_skill_dir("llm-gen", LLM_SKILL);
+    llm_cmd(&dir)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("needs an LLM provider"));
+    assert!(!dir.join("tests.yml").exists());
+}
+
+#[test]
+fn llm_generate_writes_a_reviewable_fixture() {
+    let (_parent, dir) = make_skill_dir("llm-gen", LLM_SKILL);
+    let url = stub_ollama(llm_answer(9, 8));
+    llm_cmd(&dir)
+        .env("OLLAMA_HOST", url)
+        .env("OLLAMA_MODEL", "stub-model")
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("Ollama, model stub-model"))
+        .stderr(predicate::str::contains("Generated"));
+    let content = fs::read_to_string(dir.join("tests.yml")).unwrap();
+    assert!(content.contains("drafted by a model"));
+    assert!(!content.contains("strength"));
+    assert!(!content.contains("min_score"));
+    assert_eq!(content.matches("should_match: true").count(), 9);
+    assert_eq!(content.matches("should_match: false").count(), 8);
+}
+
+#[test]
+fn llm_generate_refuses_a_short_answer_and_writes_nothing() {
+    let (_parent, dir) = make_skill_dir("llm-gen", LLM_SKILL);
+    let url = stub_ollama(llm_answer(9, 3));
+    llm_cmd(&dir)
+        .env("OLLAMA_HOST", url)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("near-miss"));
+    assert!(!dir.join("tests.yml").exists());
+}
+
+#[test]
+fn llm_generate_with_unreachable_provider_fails() {
+    let (_parent, dir) = make_skill_dir("llm-gen", LLM_SKILL);
+    llm_cmd(&dir)
+        .env("OLLAMA_HOST", "http://127.0.0.1:1")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("nothing was written"));
+    assert!(!dir.join("tests.yml").exists());
+}
+
+#[test]
+fn llm_generate_keeps_an_existing_tests_yml() {
+    let (_parent, dir) = make_skill_dir("llm-gen", LLM_SKILL);
+    fs::write(dir.join("tests.yml"), "queries: []\n").unwrap();
+    // The provider is never called, so an unreachable one is fine.
+    llm_cmd(&dir)
+        .env("OLLAMA_HOST", "http://127.0.0.1:1")
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("already exists"));
+    assert_eq!(
+        fs::read_to_string(dir.join("tests.yml")).unwrap(),
+        "queries: []\n"
+    );
+}
