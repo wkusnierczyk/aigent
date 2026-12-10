@@ -17,8 +17,8 @@
 //! - A reply that ends by itself (`end_turn`) with text and no tool call: not triggered.
 //!
 //! A call is complete when the CLI prints the `assistant` message that holds it, or its
-//! `content_block_stop`. Both come before the tool runs, but only just, so the process has to be
-//! killed at once. A call that an API error breaks off decides nothing, whatever the tool: the CLI
+//! `content_block_stop`. Both come before the tool runs, but only just, so the runner does not rely
+//! on killing the process in time: it also makes the CLI deny every call (`install.rs`). A call that an API error breaks off decides nothing, whatever the tool: the CLI
 //! drops it and repeats the request, and the new reply may call another tool.
 //!
 //! A reply that ends in any other way decides nothing, because the CLI goes on after it: it
