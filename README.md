@@ -144,6 +144,7 @@ aigent test my-skill/ --import trigger-evals.json
 # Ask Claude instead of comparing words. Costs money or plan usage
 # (3 model calls per query), and results vary between runs
 aigent test my-skill/ --engine claude
+aigent test my-skill/ --engine claude --in-project my-app/  # next to its other skills
 
 # Check for upgrade opportunities
 aigent upgrade my-skill/

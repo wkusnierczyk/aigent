@@ -4,14 +4,22 @@
 //! `name` in the frontmatter changed to match. All trials of a run share it: nothing that the model
 //! asks for is run, so they cannot change it, and with one copy per trial each model would see all
 //! of them.
+//!
+//! With `--in-project <dir>` the copy goes to `<dir>/.claude/skills/<name>-<8-hex>/` instead. That is
+//! the user's directory, so nothing there is removed unless it is certainly a copy that aigent made:
+//! a file in the copy, [`MARKER`], holds its name, and the running aigent holds a lock on that file.
+//! The system releases the lock however the process ends. A copy whose lock is free was left behind
+//! by an aigent that was killed, and the next run in the project removes it.
 
 use std::collections::hash_map::RandomState;
+use std::fs::File;
 use std::hash::{BuildHasher, Hasher};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use crate::assembler::MAX_RECURSION_DEPTH;
 use crate::errors::{AigentError, Result};
-use crate::fs_util::{is_regular_dir, is_regular_file};
+use crate::fs_util::{is_regular_dir, is_regular_file, is_symlink};
 use crate::models::SkillProperties;
 use crate::parser::{
     find_skill_md, parse_frontmatter, read_file_checked, read_properties, MAX_FILE_SIZE,
@@ -21,8 +29,11 @@ use crate::parser::{
 const MAX_NAME_LENGTH: usize = 64;
 
 /// Entries at the top of a skill that are not copied: the files that hold the queries with the
-/// expected answers, and the repository if the skill is one.
-const LEFT_OUT: [&str; 3] = ["evals", "tests.yml", ".git"];
+/// expected answers, and the repository and the project settings if the skill is a project itself.
+const LEFT_OUT: [&str; 4] = ["evals", "tests.yml", ".git", ".claude"];
+
+/// File in a copy in a project that tells who made it. See the module docs.
+const MARKER: &str = ".aigent-probe";
 
 /// A skill installed for one run. Dropping it removes the copy.
 #[derive(Debug)]
@@ -35,28 +46,52 @@ pub(super) struct Install {
     pub(super) settings: PathBuf,
     /// Files that were not copied because of their size.
     pub(super) too_large: Vec<PathBuf>,
+    /// Copies that earlier runs had left in the project and that are removed now.
+    pub(super) swept: Vec<PathBuf>,
+    // Dropped in this order: the copy first, then the directory it is in.
+    _copy: Option<MarkedDir>,
+    _skills: Option<EmptyDir>,
     _temp: OwnedDir,
 }
 
 impl Install {
-    /// Installs `skill_dir` in a new temporary directory. `eval_set` is the file the queries came
-    /// from, which is left out if it is in the skill.
+    /// Installs `skill_dir` in `project`, or in a new temporary directory. `eval_set` is the file
+    /// the queries came from, which is left out if it is in the skill.
     ///
     /// # Errors
     ///
-    /// Returns an error if the skill cannot be read or copied, or if the model could never call it.
-    pub(super) fn temporary(
+    /// Returns an error if the skill cannot be read or copied, or if [`check_project`] fails.
+    pub(super) fn new(
         skill_dir: &Path,
         props: &SkillProperties,
         eval_set: Option<&Path>,
+        project: Option<&Path>,
     ) -> Result<Self> {
         let name = unique_name(&props.name)?;
         // The longer suffix keeps this name different from the skill's.
         let temp =
             OwnedDir::create(std::env::temp_dir().join(format!("aigent-probe-{:016x}", random())))?;
-        let project = temp.0.join("project");
-        let target = project.join(".claude").join("skills").join(&name);
-        std::fs::create_dir_all(&target)?;
+        let (mut copy, mut made_skills, mut swept) = (None, None, Vec::new());
+        let project = match project {
+            Some(project) => {
+                check_project(project)?;
+                let skills = skills_dir(project);
+                if !skills.exists() {
+                    std::fs::create_dir(&skills)?;
+                    made_skills = Some(EmptyDir(skills.clone()));
+                }
+                swept = sweep(&skills)?;
+                copy = Some(MarkedDir::create(&skills, &name)?);
+                // Relative to the working directory of aigent, which `claude` does not have.
+                std::path::absolute(project)?
+            }
+            None => {
+                let project = temp.0.join("project");
+                std::fs::create_dir_all(skills_dir(&project).join(&name))?;
+                project
+            }
+        };
+        let target = skills_dir(&project).join(&name);
         let too_large = copy_skill(skill_dir, &props.name, &name, &target, eval_set)?;
 
         let settings = temp.0.join("settings.json");
@@ -66,8 +101,127 @@ impl Install {
             project,
             settings,
             too_large,
+            swept,
+            _copy: copy,
+            _skills: made_skills,
             _temp: temp,
         })
+    }
+}
+
+fn skills_dir(project: &Path) -> PathBuf {
+    project.join(".claude").join("skills")
+}
+
+/// Checks that a copy can be installed in a project. Changes nothing.
+///
+/// # Errors
+///
+/// Returns an error if the directory is not a project with a `.claude` directory, if it is the
+/// user's home directory, whose `.claude` holds the personal skills, or if `.claude` or
+/// `.claude/skills` is a symbolic link.
+pub(super) fn check_project(project: &Path) -> Result<()> {
+    let refuse = |reason: &str| {
+        let project = project.display();
+        Err(probe_error(format!(
+            "cannot install in project {project}: {reason}"
+        )))
+    };
+    let config = project.join(".claude");
+    if !project.is_dir() {
+        return refuse("it is not a directory");
+    }
+    if is_symlink(&config) || is_symlink(&skills_dir(project)) {
+        return refuse("its .claude or .claude/skills is a symbolic link");
+    }
+    if !is_regular_dir(&config) {
+        return refuse("it has no .claude directory");
+    }
+    if skills_dir(project).exists() && !is_regular_dir(&skills_dir(project)) {
+        return refuse("its .claude/skills is not a directory");
+    }
+    let personal = [
+        std::env::home_dir().map(|home| home.join(".claude")),
+        std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from),
+    ];
+    let config = config.canonicalize()?;
+    let same = |dir: PathBuf| dir.canonicalize().is_ok_and(|dir| dir == config);
+    if personal.into_iter().flatten().any(same) {
+        return refuse("its .claude directory holds your personal skills, not those of a project");
+    }
+    Ok(())
+}
+
+/// Removes the copies in a project that a killed aigent has left behind, and returns their paths.
+fn sweep(skills: &Path) -> Result<Vec<PathBuf>> {
+    let mut swept = Vec::new();
+    for entry in std::fs::read_dir(skills)? {
+        let dir = entry?.path();
+        if is_left_behind(&dir) && std::fs::remove_dir_all(&dir).is_ok() {
+            swept.push(dir);
+        }
+    }
+    Ok(swept)
+}
+
+/// Whether a directory is certainly a copy made by an aigent that is gone. In doubt, it is not.
+fn is_left_behind(dir: &Path) -> bool {
+    let marker = dir.join(MARKER);
+    let Some(name) = dir.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    let unique = name.rsplit_once('-').is_some_and(|(_, suffix)| {
+        suffix.len() == 8 && suffix.chars().all(|c| c.is_ascii_hexdigit())
+    });
+    if !unique || !is_regular_dir(dir) || !is_regular_file(&marker) {
+        return false;
+    }
+    // Where its lock is held, Windows does not let it be read either.
+    let is_free = |file: File| file.try_lock().is_ok();
+    File::open(&marker).is_ok_and(is_free)
+        && std::fs::read_to_string(&marker).is_ok_and(|content| content == marker_content(name))
+}
+
+/// The name makes the marker useless in a directory that somebody has copied or renamed to keep.
+fn marker_content(name: &str) -> String {
+    format!("{name}\nMade by 'aigent --in-project' for its trials, and removed at the end.\n")
+}
+
+/// A directory in a project that holds a [`MARKER`]. Dropping it removes it with everything in it.
+#[derive(Debug)]
+struct MarkedDir {
+    // Dropped first: Windows does not remove a locked file.
+    _lock: File,
+    _dir: OwnedDir,
+}
+
+impl MarkedDir {
+    fn create(skills: &Path, name: &str) -> Result<Self> {
+        let dir = OwnedDir::create(skills.join(name))?;
+        // The marker gets its name only when it is locked, or another aigent could take it for one
+        // that was left behind.
+        let unlocked = dir.0.join(format!("{MARKER}.new"));
+        let mut lock = File::create_new(&unlocked)?;
+        lock.write_all(marker_content(name).as_bytes())?;
+        lock.try_lock()
+            .map_err(|e| probe_error(format!("cannot lock {}: {e}", unlocked.display())))?;
+        std::fs::rename(&unlocked, dir.0.join(MARKER))?;
+        // Keeps the copy out of `git status`, which `claude` shows to the model.
+        std::fs::write(dir.0.join(".gitignore"), "*\n")?;
+        Ok(Self {
+            _lock: lock,
+            _dir: dir,
+        })
+    }
+}
+
+/// A directory made by this process that others may use too. Dropping it removes it if it is empty.
+#[derive(Debug)]
+struct EmptyDir(PathBuf);
+
+impl Drop for EmptyDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir(&self.0);
     }
 }
 
@@ -362,7 +516,7 @@ mod tests {
         fs::write(&large, vec![0; MAX_FILE_SIZE as usize + 1]).unwrap();
 
         let eval_set = dir.path().join("triggers.json");
-        let install = Install::temporary(dir.path(), &props, Some(&eval_set)).unwrap();
+        let install = Install::new(dir.path(), &props, Some(&eval_set), None).unwrap();
         let skills = install.project.join(".claude/skills");
         let name = &install.name;
         assert_eq!(
@@ -394,7 +548,7 @@ mod tests {
         symlink(outside.path(), dir.path().join("dir")).unwrap();
         symlink(outside.path().join("secret"), dir.path().join("file")).unwrap();
 
-        let install = Install::temporary(dir.path(), &props, None).unwrap();
+        let install = Install::new(dir.path(), &props, None, None).unwrap();
         assert_eq!(files(&install.project).len(), 1);
 
         // Nor are they when the directory is removed.
@@ -413,7 +567,7 @@ mod tests {
     fn the_copy_is_removed_on_a_panic_and_on_an_error() {
         let dir = tempdir().unwrap();
         let props = skill(dir.path(), SKILL);
-        let install = Install::temporary(dir.path(), &props, None).unwrap();
+        let install = Install::new(dir.path(), &props, None, None).unwrap();
         let temp = install._temp.0.clone();
         assert!(temp.exists());
         let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
@@ -428,8 +582,67 @@ mod tests {
             deep.push("d");
         }
         fs::create_dir_all(&deep).unwrap();
-        let error = Install::temporary(dir.path(), &props, None).unwrap_err();
+        let error = Install::new(dir.path(), &props, None, None).unwrap_err();
         assert!(error.to_string().contains("deeper than"), "{error}");
+    }
+
+    #[test]
+    fn only_a_marked_copy_whose_owner_is_gone_is_swept() {
+        let project = tempdir().unwrap();
+        let skills = skills_dir(project.path());
+        fs::create_dir_all(&skills).unwrap();
+        let make = |name: &str, marker: Option<&str>| {
+            let dir = skills.join(name);
+            fs::create_dir(&dir).unwrap();
+            fs::write(dir.join("SKILL.md"), SKILL).unwrap();
+            if let Some(content) = marker {
+                fs::write(dir.join(MARKER), content).unwrap();
+            }
+            dir
+        };
+        let of = |name: &str| marker_content(name);
+        let stale = make("my-skill-00000001", Some(&of("my-skill-00000001")));
+        let kept = [
+            make("my-skill-00000002", None),
+            make("my-skill-00000003", Some("")),
+            // A copy of a copy under another name
+            make("my-skill-00000004", Some(&of("my-skill-00000001"))),
+            make("my-skill", Some(&of("my-skill"))),
+            make("my-skill-0000000x", Some(&of("my-skill-0000000x"))),
+        ];
+        let running = MarkedDir::create(&skills, "my-skill-00000005").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            // Links to a directory and to a marker that would be swept themselves
+            let name = "my-skill-00000006";
+            let outside = project.path().join(name);
+            fs::create_dir(&outside).unwrap();
+            fs::write(outside.join(MARKER), of(name)).unwrap();
+            symlink(&outside, skills.join(name)).unwrap();
+            let dir = make("my-skill-00000007", None);
+            let target = project.path().join("marker");
+            fs::write(&target, of("my-skill-00000007")).unwrap();
+            symlink(target, dir.join(MARKER)).unwrap();
+        }
+
+        assert_eq!(sweep(&skills).unwrap(), [stale.clone()]);
+        assert!(!stale.exists());
+        assert!(kept.iter().all(|dir| dir.join("SKILL.md").exists()));
+        assert!(running._dir.0.join(MARKER).exists());
+        #[cfg(unix)]
+        {
+            assert!(skills.join("my-skill-00000006").join(MARKER).exists());
+            assert!(skills.join("my-skill-00000007").exists());
+        }
+
+        let dir = running._dir.0.clone();
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let _running = running;
+            panic!("on purpose");
+        }));
+        assert!(panicked.is_err());
+        assert!(!dir.exists());
     }
 
     #[test]

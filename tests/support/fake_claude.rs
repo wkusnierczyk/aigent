@@ -53,8 +53,13 @@ fn answer(exe: &Path, dir: &Path, args: &[String]) {
     let value = |key: &str| words.iter().find_map(|w| w.strip_prefix(key));
 
     let skills = PathBuf::from(".claude/skills");
-    let skill = fs::read_dir(&skills).unwrap().next().unwrap().unwrap();
-    let skill = skill.file_name().into_string().unwrap();
+    // In a project there may be others, and copies that an earlier run has left.
+    let newest = fs::read_dir(&skills)
+        .unwrap()
+        .map(|entry| entry.unwrap())
+        .filter(|entry| entry.file_name().to_str().unwrap().starts_with("trip-planner-"))
+        .max_by_key(|entry| entry.metadata().unwrap().modified().unwrap());
+    let skill = newest.unwrap().file_name().into_string().unwrap();
     log_call(dir, args, &skills.join(&skill));
 
     if has("noise") {

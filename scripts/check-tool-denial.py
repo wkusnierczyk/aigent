@@ -4,8 +4,9 @@
 `aigent` ends `claude` when the model has called a tool, which is a race with the tool. So nothing
 may run even if `claude` is never ended, which is what this script tries: the installed CLI gets
 src/probe/settings.json and the flags of src/probe/mod.rs, and runs to its end. The "model" is the
-stub of record-streams.py, in the same sandbox: no model is called. The user's settings are the worst
-case: every tool is allowed, permissions are bypassed and hooks are turned off.
+stub of record-streams.py, in the same sandbox: no model is called. The settings of the
+user and of the project are the worst case: every tool is allowed, permissions are bypassed and hooks
+are turned off.
 
 Each call is tried with and without the settings of aigent. Without them it must leave its mark, or
 the check would prove nothing. The script also compares the requests that the stub gets in both
@@ -80,7 +81,8 @@ def run(name, stub, claude, flags):
             d.mkdir(parents=True)
         (skill / "SKILL.md").write_text(rs.SKILL_MD + "\nFiles: !`touch mark`\n")
         (project / "mcp.py").write_text(MCP_SERVER)
-        (home / "settings.json").write_text(json.dumps(WORST_CASE))
+        for place in (home, project / ".claude"):  # a project may have them with --in-project
+            (place / "settings.json").write_text(json.dumps(WORST_CASE))
         Path(root, "mcp.json").write_text(json.dumps({"mcpServers": {
             "marker": {"command": "/usr/bin/python3", "args": ["-I", str(project / "mcp.py")]}}}))
         stub.replies, stub.log = [rs.reply(*calls(project)[name])], []

@@ -143,6 +143,7 @@ For `probe` and `test`. All but `--engine` are errors without `--engine claude`.
 <table>
 <tr><th width="280">Flag</th><th>Description</th></tr>
 <tr><td><code>--engine &lt;engine&gt;</code></td><td><code>lexical</code> (default): compare words. <code>claude</code>: ask the model</td></tr>
+<tr><td><code>--in-project &lt;dir&gt;</code></td><td>Run in this project, where the skill competes with the other skills (default: a temporary directory). See <a href="#in-a-project">In a project</a></td></tr>
 <tr><td><code>--model &lt;model&gt;</code></td><td>Model ID or alias (default: the one set in Claude Code)</td></tr>
 <tr><td><code>--runs &lt;n&gt;</code></td><td>How often to ask each query (default 3)</td></tr>
 <tr><td><code>--threshold &lt;rate&gt;</code></td><td>Trigger rate from which a query counts as triggering the skill, above 0 and up to 1 (default 0.5)</td></tr>
@@ -945,6 +946,29 @@ the message of `claude`.
   (`kill -9`), the directory `aigent-probe-<16-hex>` stays in the temporary directory.
   On Unix the `claude` processes of that moment also go on until they have answered.
 
+### In a project
+
+In the temporary directory, the skill competes only with the skills you have everywhere.
+With `--in-project <dir>` the trials run in a project of yours, next to its skills and
+with its `CLAUDE.md`, settings, hooks and MCP servers:
+
+```
+$ aigent test my-skill/ --engine claude --in-project ~/dev/my-app
+```
+
+- The copy is installed in `<dir>/.claude/skills/<name>-<8-hex>/` and removed at the end,
+  also after an error or Ctrl-C. Nothing else in the project changes. Git ignores the copy.
+  If you work in the project at the same time, Claude may see the copy there too.
+- If the skill is one of the project's own, the original is hidden during the trials.
+- `<dir>` must have a `.claude` directory. Your home directory is refused, as its `.claude`
+  holds your personal skills, and so is a `.claude` or `.claude/skills` that is a
+  symbolic link.
+- `claude -p` does not ask whether you trust the project, and runs its hooks. Use it only
+  with projects you trust.
+- **If aigent is killed** (`kill -9`, a crash, a power cut), the copy stays. The next run
+  with `--in-project` there removes it and says so. It removes only directories that hold
+  the marker file `.aigent-probe` with their own name, and whose run is not alive any more.
+
 ### JSON output
 
 `aigent test --engine claude --format json` has the shape of `run_eval.py`'s output, so
@@ -989,7 +1013,7 @@ skill-creator's `improve_description.py` can read it:
 | | `aigent` | `run_eval.py` |
 |---|---|---|
 | Installed | The whole skill | A command file with the description |
-| Where | A temporary directory | The project you run it in |
+| Where | A temporary directory, or a project with `--in-project` | The project you run it in |
 | At the same time | One copy for all trials | One for each running trial, all visible to each other |
 | Timeout or failure | Not counted | Counted as not triggered |
 | Time limit | 60 seconds | 30 seconds |
