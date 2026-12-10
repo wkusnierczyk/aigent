@@ -23,7 +23,9 @@ pub(crate) fn run(skill_dirs: Vec<PathBuf>, output: PathBuf, name: Option<String
             );
         }
         Err(e) => {
-            eprintln!("aigent build: {e}", e = super::error(&e));
+            // The assembler lists the problems of several skills, a line for each: the line
+            // breaks stay, every other control character is escaped.
+            eprintln!("aigent build: {e}", e = super::lines(&e));
             std::process::exit(1);
         }
     }
