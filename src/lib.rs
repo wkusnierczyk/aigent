@@ -35,12 +35,16 @@ pub mod errors;
 pub mod fixer;
 /// SKILL.md formatting: canonical key ordering and markdown cleanup.
 pub mod formatter;
+/// Byte-preserving edits of `SKILL.md` frontmatter.
+pub mod frontmatter;
 /// Symlink-safe filesystem helpers.
 pub(crate) mod fs_util;
 /// Semantic lint checks for skill quality improvement.
 pub mod linter;
 /// Shared LLM support: provider trait, providers and detection.
 pub mod llm;
+/// LLM review of a skill for `aigent upgrade --llm`.
+pub mod llm_upgrade;
 /// Data model for SKILL.md frontmatter properties.
 pub mod models;
 /// SKILL.md frontmatter parser.
@@ -71,15 +75,16 @@ pub use conflict::{detect_conflicts, detect_conflicts_with_threshold};
 pub use diagnostics::{Diagnostic, Severity, ValidationTarget};
 #[doc(inline)]
 pub use errors::{AigentError, Result};
-pub use fixer::apply_fixes;
+pub use fixer::{apply_fixes, fix_content};
 pub use formatter::{diff_skill, format_content, format_skill, FormatResult};
 pub use fs_util::is_regular_file;
 pub use linter::lint;
+pub use llm_upgrade::{review_skill, LlmReview, LlmRule, LlmSuggestion};
 #[doc(inline)]
 pub use models::SkillProperties;
 pub use parser::{
-    find_skill_md, parse_frontmatter, parse_optional_frontmatter, read_body, read_properties,
-    CLAUDE_CODE_KEYS, KNOWN_KEYS,
+    find_skill_md, parse_frontmatter, parse_optional_frontmatter, parse_skill, read_body,
+    read_properties, CLAUDE_CODE_KEYS, KNOWN_KEYS,
 };
 pub use plugin::{
     validate_agent, validate_command, validate_cross_component, validate_hooks, validate_manifest,
@@ -89,7 +94,7 @@ pub use prompt::{
     collect_skills, collect_skills_verbose, estimate_tokens, format_budget, format_entries,
     to_prompt, to_prompt_format, PromptFormat, SkillEntry,
 };
-pub use scorer::{score, ScoreResult};
+pub use scorer::{score, score_content, ScoreResult};
 pub use structure::validate_structure;
 pub use test_runner::{
     format_text as format_test_suite, generate_fixture, run_test_suite, MatchStrength,
@@ -102,8 +107,8 @@ pub use trigger_set::{
     ImportConflict, ImportResult,
 };
 pub use validator::{
-    discover_skills, discover_skills_verbose, known_keys_for, validate, validate_metadata,
-    validate_metadata_with_target, validate_with_target, DiscoveryWarning,
+    discover_skills, discover_skills_verbose, known_keys_for, validate, validate_content,
+    validate_metadata, validate_metadata_with_target, validate_with_target, DiscoveryWarning,
 };
 
 #[doc(inline)]

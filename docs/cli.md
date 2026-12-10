@@ -95,7 +95,7 @@ what "success" means for each command.
 | `properties` | Properties printed | Parse error |
 | `score` | Perfect score (100/100) | Score below 100 |
 | `test` | All test cases pass | Any test case fails |
-| `upgrade` | No suggestions, or all fixes applied | Unapplied fix suggestions remain, or error |
+| `upgrade` | No suggestions, only informational ones, or all fixes applied | Unapplied fix suggestions remain, or error (with `--llm`: also no provider, a failed call or an unusable answer) |
 | `validate` | No errors | Errors found (warnings do not affect exit code) |
 | `validate-plugin` | No errors | Errors found in manifest, hooks, agents, commands, skills, or cross-component checks |
 
@@ -110,7 +110,7 @@ Options that go before the subcommand and apply to every command.
 
 `--no-llm` is accepted before the subcommand only (`aigent --no-llm new "..."`); after it
 (`aigent new "..." --no-llm`) it is an error. Commands that use no LLM accept it and ignore it.
-Combined with `--llm` (`test --generate --llm`) it is an error. It concerns the configured
+Combined with `--llm` (`test --generate --llm`, `upgrade --llm`) it is an error. It concerns the configured
 provider, not `--engine claude`. Provider detection is shared: Anthropic, OpenAI, Google,
 Ollama, in that order.
 
@@ -206,13 +206,15 @@ Check a skill for upgrade opportunities. Suggestions are tagged `[fix]`
 <tr><td><code>--dry-run</code></td><td>Preview suggestions without modifying files (default behavior; cannot be combined with <code>--apply</code>)</td></tr>
 <tr><td><code>--format &lt;format&gt;</code></td><td>Output format: <code>text</code> or <code>json</code></td></tr>
 <tr><td><code>--full</code></td><td>Run validate + lint before upgrade (with <code>--apply</code>, also fix errors first)</td></tr>
+<tr><td><code>--llm</code></td><td>Also run the rules U004 to U007 with the configured LLM provider, which is sent the text of <code>SKILL.md</code> (an error with the global <code>--no-llm</code>)</td></tr>
+<tr><td><code>--rules &lt;codes&gt;</code></td><td>Check and apply only these rules, as comma-separated codes, e.g. <code>U001,U004</code> (default: all; does not affect the checks of <code>--full</code>)</td></tr>
 </table>
 
 **Scope and boundaries:**
 
-- Appends missing optional fields to frontmatter; never removes or rewrites existing fields
-- Never modifies the markdown body
-- Never changes field values that already exist
+- Appends missing optional fields to frontmatter; never removes existing fields
+- Never modifies the markdown body and never creates files
+- Never changes field values that already exist, except the description with `--llm --apply`
 - All suggestions are spec-compliant (no non-spec fields)
 
 **Upgrade rules:**
@@ -222,6 +224,10 @@ Check a skill for upgrade opportunities. Suggestions are tagged `[fix]`
 | U001 | Missing `compatibility` field | fix | Appends `compatibility: claude-code` to frontmatter |
 | U002 | Missing "Use when..." trigger phrase | info | Nothing (advisory) |
 | U003 | Body exceeds 500 lines | info | Nothing (advisory) |
+| U004 | Description rewritten for better triggering (`--llm`) | fix | Replaces the value of `description` |
+| U005 | Description and body do not match (`--llm`) | info | Nothing (advisory) |
+| U006 | Missing or thin examples, with a suggested example (`--llm`) | info | Nothing (advisory) |
+| U007 | Overlong or poorly organised body, with a proposed split into reference files (`--llm`) | info | Nothing (advisory) |
 
 `--apply` only acts on `fix`-kind rules. Informational suggestions are always
 advisory — they appear in output but are never auto-applied.
@@ -801,6 +807,79 @@ $ aigent upgrade --full --apply skills/aigent-validator
 [full] Applied 1 validation/lint fix(es)
 [fix] U001: Missing 'compatibility' field — recommended for multi-platform skills.
 ```
+
+Select the rules to check and apply with `--rules`:
+
+```
+$ aigent upgrade --rules U001 --apply my-skill/
+```
+
+#### Suggestions from a model
+
+With `--llm`, a model reads the skill and answers for the rules U004 to U007, beside
+the heuristic rules U001 to U003. The provider and its model are chosen as for `new`
+(Anthropic, OpenAI, Google, Ollama, in that order) and are named before the call. **The
+text of `SKILL.md` is sent to that provider**, at most its first 32,000 characters; when
+the text had to be cut, a warning says so. No other file of the skill is sent.
+
+The default is a preview: the suggestions, and a unified diff of everything `--apply`
+would write.
+
+```
+$ aigent upgrade --llm reading-pdfs/
+Using Anthropic, model <model>: the text of reading-pdfs/SKILL.md is sent to it
+[info] U002: Description lacks 'Use when...' trigger phrase — helps Claude activate the skill.
+[fix] U004: The description does not say when to use the skill.
+[info] U006: The skill shows no example.
+  Suggested example:
+    Input: "What does page 3 of report.pdf say?"
+    Output: the text of page 3
+
+--- reading-pdfs/SKILL.md
++++ reading-pdfs/SKILL.md (upgraded)
+@@ -1,6 +1,6 @@
+ ---
+ name: reading-pdfs
+-description: Reads PDF files
++description: Extracts text from PDF files. Use when a PDF must be read or searched.
+ compatibility: claude-code
+ ---
+ Read the file.
+
+Run with --apply to apply 1 fix(es). 2 informational suggestion(s) shown above.
+```
+
+- **Only the description can be applied.** `--llm --apply` replaces the value of
+  `description`; the other fields, comments, line endings and the body stay byte for
+  byte. (U001, and the fixes of `--full`, are applied as well unless `--rules` leaves
+  them out; `--rules U004` applies the description alone.) The example of U006 and the
+  split of U007 are for you to act on.
+- **The answer is checked.** A proposed description must pass the checks of `validate`
+  and `check` that concern it (length, no XML tags, third person, a trigger phrase,
+  enough detail), must have no invisible characters and must not lower `aigent score`.
+  Otherwise it is discarded with a warning; the other suggestions are kept, and the exit
+  code is the one for those. The checks are about form: read the text before you keep it.
+- **Failures write nothing.** Without a provider, or when the call fails or the answer is
+  not the requested JSON, the command exits 1 and leaves the file alone, with
+  `--full --apply` too. The same goes for a file that was edited during the call, and for
+  a `description` written in a YAML form that cannot be edited safely (an anchor, a tag).
+- **Repeated runs.** The model is told to leave an adequate description alone and not to
+  reword it for style, and a proposal with the same words as the present text is ignored.
+  So a run after `--apply` should find nothing to improve. A model's answers can still
+  differ between runs: `--apply` asks the model again, so it may write another text than
+  the last preview showed. It prints the diff of what it wrote.
+
+With `--format json`, the output has the same shape as without `--llm`, plus:
+
+| Where | Field | Content |
+|-------|-------|---------|
+| U004 suggestion | `proposed` | The proposed description |
+| U006 suggestion | `example` | The suggested example |
+| U007 suggestion | `split` | List of `{"file", "content"}`: the proposed files and what moves there |
+| top level | `llm` | `provider` (with model), `text_cut` (boolean), `discarded_description` (the reason, or `null`) |
+
+With `--llm`, JSON is printed also when there are no suggestions, and `applied` says
+whether the file was written.
 
 ### `validate` — Check skill directories for specification conformance
 

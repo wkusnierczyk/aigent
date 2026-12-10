@@ -2874,8 +2874,14 @@ const LLM_SKILL: &str =
 
 /// `aigent test --generate --llm` with every provider variable cleared.
 fn llm_cmd(dir: &std::path::Path) -> Command {
-    let mut cmd = aigent();
+    let mut cmd = aigent_without_provider();
     cmd.args(["test", dir.to_str().unwrap(), "--generate", "--llm"]);
+    cmd
+}
+
+/// `aigent` with every provider variable cleared.
+fn aigent_without_provider() -> Command {
+    let mut cmd = aigent();
     for var in [
         "ANTHROPIC_API_KEY",
         "ANTHROPIC_MODEL",
@@ -2895,6 +2901,11 @@ fn llm_cmd(dir: &std::path::Path) -> Command {
 
 /// Serve one canned Ollama reply on localhost; returns the base URL.
 fn stub_ollama(reply: String) -> String {
+    stub_ollama_seeing(reply, |_| {})
+}
+
+/// Like [`stub_ollama`]; `seen` gets the raw request before the reply is sent.
+fn stub_ollama_seeing(reply: String, seen: impl FnOnce(&str) + Send + 'static) -> String {
     use std::io::{Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -2924,6 +2935,7 @@ fn stub_ollama(reply: String) -> String {
                     break;
                 }
             }
+            seen(&String::from_utf8_lossy(&data));
             let body = serde_json::json!({ "response": reply }).to_string();
             let _ = write!(
                 stream,
@@ -3139,4 +3151,302 @@ fn help_describes_no_llm_as_the_configured_provider_switch() {
         .success()
         .stdout(predicate::str::contains("--no-llm"))
         .stdout(predicate::str::contains("configured LLM provider"));
+}
+
+// ── upgrade --llm and --rules ───────────────────────────────────────
+
+const UPGRADE_SKILL: &str = "---\n# keep me\nname: reading-pdfs\ndescription: Reads PDF files # why\nlicense:   'MIT'\ncompatibility: claude-code\n---\n# Reading  \n\n\ndescription: not this one\n";
+const BETTER: &str = "Extracts text from PDF files. Use when a PDF must be read or searched.";
+
+/// `aigent upgrade --llm` with every provider variable cleared.
+fn upgrade_llm(dir: &std::path::Path) -> Command {
+    let mut cmd = aigent_without_provider();
+    cmd.args(["upgrade", dir.to_str().unwrap(), "--llm"]);
+    cmd
+}
+
+/// An answer for all rules with the given description and no other problem.
+fn description_answer(proposed: &str) -> String {
+    serde_json::json!({
+        "description": {"reason": "It says nothing about when to use it.", "proposed": proposed},
+        "mismatch": null, "examples": null, "structure": null,
+    })
+    .to_string()
+}
+
+const NOTHING: &str = r#"{"description":null,"mismatch":null,"examples":null,"structure":null}"#;
+
+fn skill_text(dir: &std::path::Path) -> String {
+    fs::read_to_string(dir.join("SKILL.md")).unwrap()
+}
+
+#[test]
+fn upgrade_llm_previews_a_diff_and_changes_nothing() {
+    let (_parent, dir) = make_skill_dir("reading-pdfs", UPGRADE_SKILL);
+    upgrade_llm(&dir)
+        .env("OLLAMA_HOST", stub_ollama(description_answer(BETTER)))
+        .env("OLLAMA_MODEL", "stub-model")
+        .assert()
+        .code(1)
+        .stdout("")
+        .stderr(predicate::str::contains("Ollama, model stub-model"))
+        .stderr(predicate::str::contains("is sent to it"))
+        .stderr(predicate::str::contains("[fix] U004: It says nothing"))
+        .stderr(predicate::str::contains(
+            "-description: Reads PDF files # why",
+        ))
+        .stderr(predicate::str::contains(format!(
+            "+description: {BETTER} # why"
+        )))
+        .stderr(predicate::str::contains("--apply to apply 1 fix(es)"));
+    assert_eq!(skill_text(&dir), UPGRADE_SKILL);
+}
+
+#[test]
+fn upgrade_llm_apply_changes_only_the_description() {
+    for content in [
+        UPGRADE_SKILL.to_string(),
+        UPGRADE_SKILL.replace('\n', "\r\n"),
+    ] {
+        let (_parent, dir) = make_skill_dir("reading-pdfs", &content);
+        upgrade_llm(&dir)
+            .arg("--apply")
+            .env("OLLAMA_HOST", stub_ollama(description_answer(BETTER)))
+            .assert()
+            .success()
+            .stderr(predicate::str::contains("Applied upgrades"))
+            .stderr(predicate::str::contains("[info] U002").not());
+        assert_eq!(skill_text(&dir), content.replace("Reads PDF files", BETTER));
+    }
+}
+
+#[test]
+fn upgrade_llm_apply_also_applies_the_heuristic_fix_in_one_write() {
+    let content = UPGRADE_SKILL.replace("compatibility: claude-code\n", "");
+    let (_parent, dir) = make_skill_dir("reading-pdfs", &content);
+    upgrade_llm(&dir)
+        .arg("--apply")
+        .env("OLLAMA_HOST", stub_ollama(description_answer(BETTER)))
+        .assert()
+        .success();
+    assert_eq!(
+        skill_text(&dir),
+        UPGRADE_SKILL.replace("Reads PDF files", BETTER)
+    );
+}
+
+#[test]
+fn upgrade_llm_with_nothing_to_improve_succeeds() {
+    let content = UPGRADE_SKILL.replace("Reads PDF files", BETTER);
+    let (_parent, dir) = make_skill_dir("reading-pdfs", &content);
+    upgrade_llm(&dir)
+        .arg("--apply")
+        .env("OLLAMA_HOST", stub_ollama(NOTHING.to_string()))
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("No upgrade suggestions"));
+    assert_eq!(skill_text(&dir), content);
+}
+
+#[test]
+fn upgrade_llm_failures_write_nothing_even_with_full_and_apply() {
+    // --full has an uppercase name to fix, and U001 applies too.
+    let content = "---\nname: Reading-PDFs\ndescription: Reads PDF files\n---\nBody.\n";
+    let (_parent, dir) = make_skill_dir("reading-pdfs", content);
+    let run = |host: Option<String>| {
+        let mut cmd = upgrade_llm(&dir);
+        cmd.args(["--full", "--apply"]);
+        if let Some(host) = host {
+            cmd.env("OLLAMA_HOST", host);
+        }
+        let assert = cmd.assert().failure().stdout("");
+        assert_eq!(skill_text(&dir), content);
+        String::from_utf8_lossy(&assert.get_output().stderr).to_string()
+    };
+    assert!(run(None).contains("needs an LLM provider"));
+    let failed_call = run(Some("http://127.0.0.1:1".to_string()));
+    assert!(failed_call.contains("request failed"), "{failed_call}");
+    assert!(failed_call.contains("nothing was written"));
+    let unusable = run(Some(stub_ollama("Looks good to me!".to_string())));
+    assert!(unusable.contains("not usable"), "{unusable}");
+
+    // The same run with a usable answer makes all three changes.
+    upgrade_llm(&dir)
+        .args(["--full", "--apply"])
+        .env("OLLAMA_HOST", stub_ollama(description_answer(BETTER)))
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("[full] Applied 1"));
+    assert_eq!(
+        skill_text(&dir),
+        format!("---\nname: reading-pdfs\ndescription: {BETTER}\ncompatibility: claude-code\n---\nBody.\n")
+    );
+}
+
+#[test]
+fn upgrade_llm_discards_a_bad_description() {
+    let (_parent, dir) = make_skill_dir("reading-pdfs", UPGRADE_SKILL);
+    upgrade_llm(&dir)
+        .args(["--apply", "--rules", "U004"])
+        .env(
+            "OLLAMA_HOST",
+            stub_ollama(
+                r#"{"description":{"reason":"a","proposed":"I read <b>PDFs</b>"}}"#.to_string(),
+            ),
+        )
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("was discarded"))
+        .stderr(predicate::str::contains("XML"));
+    assert_eq!(skill_text(&dir), UPGRADE_SKILL);
+}
+
+#[test]
+fn upgrade_llm_does_not_overwrite_a_file_edited_meanwhile() {
+    let (_parent, dir) = make_skill_dir("reading-pdfs", UPGRADE_SKILL);
+    let path = dir.join("SKILL.md");
+    let host = stub_ollama_seeing(description_answer(BETTER), move |_| {
+        fs::write(&path, "edited").unwrap();
+    });
+    upgrade_llm(&dir)
+        .arg("--apply")
+        .env("OLLAMA_HOST", host)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("changed while"));
+    assert_eq!(skill_text(&dir), "edited");
+}
+
+#[test]
+fn upgrade_llm_says_when_the_text_is_cut() {
+    let content = format!("{UPGRADE_SKILL}{}END", "x".repeat(40_000));
+    let (_parent, dir) = make_skill_dir("reading-pdfs", &content);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let host = stub_ollama_seeing(NOTHING.to_string(), move |request| {
+        tx.send(request.to_string()).unwrap();
+    });
+    upgrade_llm(&dir)
+        .env("OLLAMA_HOST", host)
+        .assert()
+        .stderr(predicate::str::contains("the text is cut"));
+    let request = rx.recv().unwrap();
+    assert!(request.contains("The text is cut after"));
+    assert!(!request.contains("xEND"));
+}
+
+#[test]
+fn upgrade_llm_json_has_the_proposals() {
+    let answer = serde_json::json!({
+        "description": {"reason": "Vague.", "proposed": BETTER},
+        "mismatch": {"reason": "The body says \u{1b}[31mmore."},
+        "examples": {"reason": "None.", "example": "Input: a.pdf"},
+        "structure": {"reason": "Long.", "split": [
+            {"file": "references/forms.md", "content": "Forms"}
+        ]},
+    });
+    let (_parent, dir) = make_skill_dir("reading-pdfs", UPGRADE_SKILL);
+    let output = upgrade_llm(&dir)
+        .args(["--format", "json", "--rules", "u004,U005,U006,U007"])
+        .env("OLLAMA_HOST", stub_ollama(answer.to_string()))
+        .env("OLLAMA_MODEL", "stub-model")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        json,
+        serde_json::json!({
+            "applied": false,
+            "llm": {
+                "provider": "Ollama, model stub-model",
+                "text_cut": false,
+                "discarded_description": null,
+            },
+            "suggestions": [
+                {"code": "U004", "kind": "fix", "message": "Vague.", "proposed": BETTER},
+                {"code": "U005", "kind": "info", "message": "The body says [31mmore."},
+                {"code": "U006", "kind": "info", "message": "None.", "example": "Input: a.pdf"},
+                {"code": "U007", "kind": "info", "message": "Long.", "split": [
+                    {"file": "references/forms.md", "content": "Forms"}
+                ]},
+            ],
+        })
+    );
+}
+
+#[test]
+fn upgrade_llm_info_suggestions_exit_zero_and_are_never_applied() {
+    let answer = r#"{"examples":{"reason":"None.","example":"Input: a.pdf\nOutput: text"},"structure":{"reason":"Long.","split":[{"file":"references/forms.md","content":"Forms"}]}}"#;
+    let (_parent, dir) = make_skill_dir("reading-pdfs", UPGRADE_SKILL);
+    upgrade_llm(&dir)
+        .args(["--apply", "--rules", "U006,U007"])
+        .env("OLLAMA_HOST", stub_ollama(answer.to_string()))
+        .assert()
+        .success()
+        .stderr(predicate::str::contains(
+            "    Input: a.pdf\n    Output: text",
+        ))
+        .stderr(predicate::str::contains("references/forms.md: Forms"))
+        .stderr(predicate::str::contains("Applied").not());
+    assert_eq!(skill_text(&dir), UPGRADE_SKILL);
+    assert!(!dir.join("references").exists());
+}
+
+#[test]
+fn upgrade_llm_contradicts_no_llm() {
+    let (_parent, dir) = make_skill_dir("reading-pdfs", UPGRADE_SKILL);
+    aigent_with_dead_ollama()
+        .args(["--no-llm", "upgrade", dir.to_str().unwrap(), "--llm"])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("contradict each other"));
+}
+
+#[test]
+fn upgrade_rules_select_heuristic_rules() {
+    let content = "---\nname: reading-pdfs\ndescription: Reads PDF files\n---\nBody.\n";
+    let (_parent, dir) = make_skill_dir("reading-pdfs", content);
+    let upgrade = |args: &[&str]| {
+        let mut cmd = aigent_with_dead_ollama();
+        cmd.args(["upgrade", dir.to_str().unwrap()]).args(args);
+        cmd.assert()
+    };
+    // Without U001 there is nothing to apply.
+    upgrade(&["--rules", "U002,U003", "--apply"])
+        .success()
+        .stderr(predicate::str::contains("[info] U002"))
+        .stderr(predicate::str::contains("U001").not());
+    assert_eq!(skill_text(&dir), content);
+    upgrade(&["--rules", "U003"])
+        .success()
+        .stderr(predicate::str::contains("from the selected rules"));
+    upgrade(&["--rules", "U009"])
+        .code(2)
+        .stderr(predicate::str::contains("U007"));
+    upgrade(&["--rules", "U004"])
+        .code(1)
+        .stderr(predicate::str::contains("rule U004 needs --llm"));
+    upgrade(&["--rules", "U001", "--llm"])
+        .code(1)
+        .stderr(predicate::str::contains("needs at least one"));
+    upgrade(&["--rules", "u001", "--apply"])
+        .success()
+        .stderr(predicate::str::contains("U002").not());
+    assert!(skill_text(&dir).contains("compatibility: claude-code"));
+}
+
+#[test]
+fn upgrade_without_llm_never_calls_the_provider() {
+    let (_parent, dir) = make_skill_dir("reading-pdfs", UPGRADE_SKILL);
+    let run = |mut cmd: Command| {
+        let out = cmd
+            .args(["upgrade", dir.to_str().unwrap()])
+            .output()
+            .unwrap();
+        (out.status.code(), out.stdout, out.stderr)
+    };
+    assert_eq!(
+        run(aigent_with_dead_ollama()),
+        run(aigent_without_provider())
+    );
 }

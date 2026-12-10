@@ -276,6 +276,18 @@ enum Commands {
         /// Run validate + lint before upgrade (with --apply, also fix errors first)
         #[arg(long)]
         full: bool,
+        /// Also ask the configured LLM provider for suggestions (rules U004 to U007); sends it the text of SKILL.md
+        #[arg(long)]
+        llm: bool,
+        /// Check and apply only these rules (comma-separated codes) [default: all]
+        #[arg(
+            long,
+            value_enum,
+            value_delimiter = ',',
+            value_name = "CODES",
+            ignore_case = true
+        )]
+        rules: Vec<upgrade::Rule>,
         /// Output format
         #[arg(long, value_enum, default_value_t = Format::Text)]
         format: Format,
@@ -410,8 +422,16 @@ pub fn run(cli: Cli) {
             apply,
             dry_run,
             full,
+            llm,
+            rules,
             format,
-        }) => upgrade::run(skill_dir, apply, dry_run, full, format),
+        }) => {
+            if llm && cli.no_llm {
+                eprintln!("aigent upgrade: --llm and --no-llm contradict each other; use one");
+                std::process::exit(1);
+            }
+            upgrade::run(skill_dir, apply, dry_run, full, llm, &rules, format)
+        }
         Some(Commands::Format {
             skill_dirs,
             check,
@@ -446,6 +466,17 @@ fn print_about() {
         env!("CARGO_PKG_REPOSITORY"),
         env!("CARGO_PKG_LICENSE"),
     );
+}
+
+/// The provider for a command's `--llm`; exits when none is configured.
+fn require_llm_provider(command: &str) -> Box<dyn aigent::llm::LlmProvider> {
+    aigent::llm::detect_provider().unwrap_or_else(|| {
+        eprintln!(
+            "aigent {command}: --llm needs an LLM provider; set ANTHROPIC_API_KEY, \
+             OPENAI_API_KEY, GOOGLE_API_KEY or OLLAMA_HOST (nothing was written)"
+        );
+        std::process::exit(1);
+    })
 }
 
 /// If path points to a SKILL.md file, resolve to its parent directory.
