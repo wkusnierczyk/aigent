@@ -1,0 +1,27 @@
+# Dependabot opens pull requests against the default branch. Changes reach `main` only
+# through a `dev-<version>` branch, so retarget each one to the current `dev-*` branch
+# before merging (see docs/development.md).
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      # One pull request for the compatible updates; a new major version comes alone.
+      cargo-compatible:
+        update-types: [minor, patch]
+    ignore:
+      # Held below 3.6 on purpose (TLS backend, see Cargo.toml).
+      - dependency-name: ureq
+        versions: [">=3.6"]
+
+  # Keeps the commit hashes that pin the actions current, with the version comment.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]

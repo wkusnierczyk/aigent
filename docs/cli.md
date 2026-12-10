@@ -1069,6 +1069,29 @@ files, and scripts that hooks run.
   checked, with a warning (P012): Claude Code ignores it there. A `hooks.json` in the root gives
   a warning too (H012).
 - The events of a hooks file must be under a top-level `hooks` key (H002).
+- A credential written into the manifest is an error (P008). A string is reported when
+  its key names a credential (`API_KEY`, `GITHUB_TOKEN`, `client_secret`, `password`,
+  `Authorization` and the like), when it starts like the token of a well-known provider,
+  or when it holds `key = "value"` text. A value with a reference such as `${API_KEY}` is
+  not reported, and the message gives the place, never the value:
+
+  ```json
+  "env": { "API_KEY": "not-a-real-key" }
+  ```
+
+  ```json
+  "env": { "API_KEY": "${API_KEY}" }
+  ```
+
+  The first form is reported, the second is not.
+- A field of the wrong type in the manifest is an error (P001) and ends the checks of
+  the typed fields, but not those of component paths, credentials and MCP server URLs.
+- `model` in an agent takes `sonnet`, `opus`, `haiku`, `fable`, `inherit` or a full model
+  ID such as `claude-opus-5-5`; in a command it takes the values of `/model` (also
+  `default`, `best`, `opusplan`, and a `[1m]` suffix) or `inherit`. Any other value is a
+  warning (A007, K003), not an error: it may be a model that aigent does not know yet.
+- Length limits (name, description and system prompt of an agent, description of a
+  command) count characters, not bytes.
 
 The [eval cases](#eval-case-checks) of each skill are checked with the skill, and the
 plugin's own suite is reported as `<evals>`. That suite is the plugin's `evals/` folder,

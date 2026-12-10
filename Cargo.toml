@@ -29,7 +29,10 @@ serde_yaml_ng = "0.10"
 similar = "2"
 thiserror = "2"
 unicode-normalization = "0.1"
-ureq = { version = "3", features = ["json"] }
+# Held below 3.6: from 3.6.0 the default TLS backend is aws-lc-rs, which needs a C toolchain and
+# CMake on every build host (the release targets, `cargo install`). Versions up to 3.5 use ring.
+# Raise it on purpose, with a release build of all five targets, not through a routine update.
+ureq = { version = "~3.5", features = ["json"] }
 notify = { version = "8", optional = true }
 
 # Ending the process tree of a `claude -p` trial and stopping on Ctrl-C (src/probe/process.rs).
