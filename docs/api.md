@@ -31,10 +31,13 @@ Full Rust API documentation with examples is published at
 | `LlmSuggestion` | `llm_upgrade` | Suggestion from a model, with the data of its rule (proposed description, example, split) |
 | `SplitFile` | `llm_upgrade` | Reference file proposed by `LlmRule::Structure` (path, what moves there) |
 | `ClaudeProbe` | `probe` | Model-backed trigger probe; each trial is a billed model call |
-| `ClaudeOptions` | `probe` | Its settings (runs, threshold, workers, model, timeout, trial limit, project, program, cancel flag) |
+| `ClaudeOptions` | `probe` | Its settings (runs, threshold, workers, model, timeout, trial limit, project, program, cancel flag, progress callback, directory to keep the streams in) |
 | `ProbeQuery` | `probe` | Query with its expectation, if any |
-| `ProbeReport` | `probe` | Results of a probe in the shape of `run_eval.py`, with model ID and CLI version |
-| `QueryReport` | `probe` | Trigger rate of one query, with timed-out and failed trials and the other tools called |
+| `ProbeReport` | `probe` | Results of a probe in the shape of `run_eval.py`, with model ID and CLI version, whether the run was stopped (`incomplete`, `stopped`), and the trials, tokens and cost |
+| `QueryReport` | `probe` | Trigger rate of one query, with timed-out and failed trials, the other tools called with the other skills and files, and the trials answered without a tool |
+| `TrialCount` | `probe` | Number of trials of a run, and of those that finished |
+| `TokenUsage` | `probe` | Tokens that `claude` reported, summed over the trials that reported any |
+| `Cost` | `probe` | Cost that `claude` reported, summed over the trials that reported one |
 | `ProbeSummary` | `probe` | Number of queries passed, failed and undecided |
 | `FormatResult` | `formatter` | `SKILL.md` formatting result (changed flag, formatted content) |
 | `AssembleOptions` | `assembler` | Options for skill-to-plugin assembly (output dir, name, validate) |
@@ -81,7 +84,7 @@ Full Rust API documentation with examples is published at
 | `import_eval_set(&Path, &Path) -> Result<ImportResult>` | `trigger_set` | Merge a trigger eval set into a skill's `tests.yml` |
 | `export_eval_set(&Path, &Path, bool) -> Result<ExportResult>` | `trigger_set` | Write a skill's `tests.yml` out as a trigger eval set |
 | `ClaudeProbe::new(ClaudeOptions) -> Result<ClaudeProbe>` | `probe` | Check the options and managed settings and find the `claude` CLI (no model call) |
-| `ClaudeProbe::run(&Path, &[ProbeQuery], Option<&Path>) -> Result<ProbeReport>` | `probe` | Ask Claude each query; costs money or plan usage, and varies between runs |
+| `ClaudeProbe::run(&Path, &[ProbeQuery], Option<&Path>) -> Result<ProbeReport>` | `probe` | Ask Claude each query; costs money or plan usage, and varies between runs. A run that is stopped after a trial was decided returns its report with `incomplete` set |
 | `trigger_queries(&Path) -> Result<Vec<ProbeQuery>>` | `probe` | Read the queries of a skill's `tests.yml` |
 | `eval_set_queries(&Path) -> Result<Vec<ProbeQuery>>` | `probe` | Read the queries of a trigger eval set |
 | `check_skill(&Path) -> Result<()>` | `probe` | Check that a skill can be probed (no model call) |

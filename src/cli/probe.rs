@@ -124,5 +124,12 @@ fn to_json(report: &ProbeReport) -> serde_json::Value {
     json["description"] = report.description.clone().into();
     json["model"] = report.model.clone().into();
     json["claude_version"] = report.claude_version.clone().into();
+    // What is about the run and not about the query: whether it was stopped, and what it used.
+    let run = serde_json::to_value(report).unwrap();
+    for key in ["incomplete", "stopped", "trials", "usage", "cost"] {
+        if let Some(value) = run.get(key) {
+            json[key] = value.clone();
+        }
+    }
     json
 }

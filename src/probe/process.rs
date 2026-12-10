@@ -105,6 +105,11 @@ pub(crate) fn run(
             Err(RecvTimeoutError::Disconnected) => break,
         }
     }
+    // On Unix a signal ends the command before anything here has looked at the flag. That is a
+    // cancellation, not an output that ended by itself.
+    if cancelled() {
+        return Ok(End::Cancelled);
+    }
     // The output closes just before the command exits.
     let status = match exited {
         Some((status, _)) => Some(status),

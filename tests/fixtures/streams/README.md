@@ -44,7 +44,9 @@ The trial skill is `trip-planner-1a2b3c4d`. After the replies listed, the stub a
 
 The script replaces the temporary directory with `/work`, the stub's port with 8182 and every UUID
 with zeros; drops timestamps and durations; and keeps only a few fields of the `init` event (not the
-tools, commands, skills, agents and plugins) and of the `result` event.
+tools, commands, skills, agents and plugins) and of the `result` event. The cost and the usage of
+the `result` event are among what is dropped, and the tokens of the replies are those of the stub
+(one in, one out).
 
 ## Recording again
 
