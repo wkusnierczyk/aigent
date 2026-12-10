@@ -1381,7 +1381,11 @@ fn a_run_gives_up_when_the_api_goes_on_refusing() {
 
     // Also when every trial has started: the two that hang are not waited for.
     let setup = Setup::new();
-    let texts: Vec<String> = (0..12).map(|n| format!("{n} stream=api-error")).collect();
+    // The refusals come late, so that the decided trial is the first to finish: otherwise the
+    // rule for the first trials of a run may stop it.
+    let texts: Vec<String> = (0..12)
+        .map(|n| format!("{n} stream=api-error delay=300"))
+        .collect();
     let mut queries = vec![
         ("first stream=skill", true),
         ("x stream=hang", true),
