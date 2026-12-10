@@ -7,7 +7,7 @@ description: >-
   creating new skills, generating SKILL.md files, or scaffolding skill
   directories.
 context: fork
-allowed-tools: Bash(aigent new *), Bash(aigent --no-llm new *), Bash(aigent init *), Bash(aigent validate *), Bash(command -v *), Write, Read, Glob
+allowed-tools: Bash(aigent --no-llm new *), Bash(aigent init *), Bash(aigent validate *), Bash(command -v *), Read, Glob
 argument-hint: "[skill-description]"
 ---
 
@@ -25,10 +25,12 @@ command -v aigent
 
 If `aigent` is on `$PATH`, use the CLI for authoritative skill generation:
 
-1. Build the skill:
+1. Build the skill, in deterministic mode (no model call, no API key needed):
    ```bash
-   aigent new "<purpose>" --dir .claude/skills/<name>/
+   aigent --no-llm new "<purpose>" --dir .claude/skills/<name>/
    ```
+   `--no-llm` is a global option: it goes before the subcommand, and is not
+   accepted after `new`.
 
 2. Validate the result:
    ```bash
@@ -37,9 +39,13 @@ If `aigent` is on `$PATH`, use the CLI for authoritative skill generation:
 
 3. If validation reports errors, fix the SKILL.md and re-validate.
 
-Use the global `--no-llm` option, before the subcommand (`aigent --no-llm new "<purpose>" --dir ...`),
-to force deterministic mode (no API keys needed). It is not accepted after `new`.
 Use `--name <name>` to override the derived skill name.
+
+Without `--no-llm`, `aigent new` asks a model provider to write the skill when an
+API key is set in the environment, which costs money. Run it that way only if the
+user asks for it, and tell them first that it calls a paid provider. That command
+is not pre-approved, so it shows a permission prompt. So does writing or editing a
+file directly.
 
 The CLI defaults to outputting in `./<name>/` in the current directory. The
 `--dir` flag above overrides this to place skills in `.claude/skills/`, which

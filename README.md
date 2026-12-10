@@ -283,7 +283,27 @@ another model.
 | Ollama | `OLLAMA_HOST` | `DEFAULT_MODEL` in [`ollama.rs`](src/llm/providers/ollama.rs) | `OLLAMA_MODEL` |
 
 OpenAI-compatible endpoints (vLLM, LM Studio, etc.) are supported via
-`OPENAI_API_BASE` or `OPENAI_BASE_URL`.
+`OPENAI_API_BASE` or `OPENAI_BASE_URL`. The first of the two that holds a value is used; a
+variable that is set but empty counts as not set. When the requests do not go to
+`api.openai.com`, the provider is named `OpenAI-compatible server at <host>`, with a note when
+the API key and the text travel over plain `http` to another machine.
+
+`OLLAMA_HOST` is read as Ollama reads it: a URL (`http://127.0.0.1:11434`), or `host:port`,
+`host` or `:port` without a scheme (then `http`, and port 11434 when none is given). `0.0.0.0`
+is called at `127.0.0.1`.
+
+### Provider calls
+
+- **Time limits.** One request may take 120 seconds (300 for Ollama, which may have to load
+  the model), of which at most 10 to connect. After that the call fails; it is not sent again,
+  because the provider may have run it.
+- **Retries.** An answer with status 429 or 5xx is tried again, at most twice, after 1 and
+  2 seconds or after the time the provider names in `Retry-After`. When it names more than
+  10 seconds, the call fails at once and the message says how long to wait.
+- **Errors.** A failed request shows the status and the provider's own reason, for example
+  `Anthropic API request failed: HTTP 400: Your credit balance is too low`.
+- **Cut-off replies.** A reply that stops at the output limit is an error, as is a refusal; a
+  partial text is never used.
 
 Use the global option `--no-llm`, before the subcommand (`aigent --no-llm new ...`), to ignore the
 configured providers and give the deterministic result. It does not combine with `--llm`. It

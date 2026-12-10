@@ -1917,6 +1917,8 @@ fn format_alias_works() {
 
 // ── M12: watch mode (no-feature build) ───────────────────────────
 
+// With the feature the command watches until it is interrupted, so this runs without it only.
+#[cfg(not(feature = "watch"))]
 #[test]
 fn watch_flag_without_feature_exits_with_message() {
     let (_parent, dir) = make_skill_dir(
@@ -2507,7 +2509,7 @@ fn validate_plugin_discovers_agents() {
         .assert()
         .failure()
         .stderr(predicate::str::contains("agents/bad.md"))
-        .stderr(predicate::str::contains("`model` is not valid"));
+        .stderr(predicate::str::contains("`model` is not a known value"));
 }
 
 #[test]
@@ -3392,6 +3394,12 @@ fn stub_ollama(reply: String) -> String {
 
 /// Like [`stub_ollama`]; `seen` gets the raw request before the reply is sent.
 fn stub_ollama_seeing(reply: String, seen: impl FnOnce(&str) + Send + 'static) -> String {
+    let body = serde_json::json!({ "response": reply }).to_string();
+    stub_http(200, body, seen)
+}
+
+/// Serve one HTTP reply with this status and JSON body on localhost; returns the base URL.
+fn stub_http(status: u16, body: String, seen: impl FnOnce(&str) + Send + 'static) -> String {
     use std::io::Write;
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -3399,10 +3407,9 @@ fn stub_ollama_seeing(reply: String, seen: impl FnOnce(&str) + Send + 'static) -
         if let Ok((mut stream, _)) = listener.accept() {
             let data = read_http_request(&mut stream);
             seen(&String::from_utf8_lossy(&data));
-            let body = serde_json::json!({ "response": reply }).to_string();
             let _ = write!(
                 stream,
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                "HTTP/1.1 {status} Stub\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                 body.len(),
                 body
             );
@@ -3472,6 +3479,49 @@ fn llm_generate_refuses_a_short_answer_and_writes_nothing() {
         .assert()
         .failure()
         .stderr(predicate::str::contains("near-miss"));
+    assert!(!dir.join("tests.yml").exists());
+}
+
+#[test]
+fn llm_generate_accepts_ollama_host_without_a_scheme() {
+    let (_parent, dir) = make_skill_dir("llm-gen", LLM_SKILL);
+    let url = stub_ollama(llm_answer(9, 8));
+    // Ollama's own form of the variable: `host:port`.
+    llm_cmd(&dir)
+        .env("OLLAMA_HOST", url.trim_start_matches("http://"))
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("Generated"));
+    assert!(dir.join("tests.yml").exists());
+}
+
+#[test]
+fn llm_generate_refuses_a_reply_cut_off_at_the_token_limit() {
+    let (_parent, dir) = make_skill_dir("llm-gen", LLM_SKILL);
+    let body = serde_json::json!({
+        "response": llm_answer(9, 8),
+        "done": true,
+        "done_reason": "length"
+    });
+    llm_cmd(&dir)
+        .env("OLLAMA_HOST", stub_http(200, body.to_string(), |_| {}))
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("cut off"));
+    assert!(!dir.join("tests.yml").exists());
+}
+
+#[test]
+fn llm_generate_shows_the_reason_the_provider_gives_for_an_error() {
+    let (_parent, dir) = make_skill_dir("llm-gen", LLM_SKILL);
+    let body = serde_json::json!({ "error": "model 'stub-model' not found\u{1b}[2J" });
+    llm_cmd(&dir)
+        .env("OLLAMA_HOST", stub_http(404, body.to_string(), |_| {}))
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("HTTP 404"))
+        .stderr(predicate::str::contains("model 'stub-model' not found"))
+        .stderr(predicate::str::contains("\u{1b}").not());
     assert!(!dir.join("tests.yml").exists());
 }
 
