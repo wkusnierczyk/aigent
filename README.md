@@ -27,7 +27,7 @@ skill files so you can focus on writing the instructions rather than fighting th
 Beyond individual skills, `aigent` assembles and validates entire
 [Claude Code plugin](https://docs.anthropic.com/en/docs/agents-and-tools/claude-code/extensions)
 directories — building plugins from skills with `aigent build`, and checking
-the `plugin.json` manifest, `hooks.json` configuration, agent and command files,
+the `.claude-plugin/plugin.json` manifest, `hooks/hooks.json` configuration, agent and command files,
 skill subdirectories, and cross-component consistency with `aigent validate-plugin`.
 
 <p align="center">
@@ -122,6 +122,12 @@ aigent validate --structure
 # Or specify a path explicitly
 aigent validate my-skill/ --structure
 
+# Check the skill's eval cases (the `claude plugin eval` layout)
+aigent validate my-skill/ --evals
+
+# Fix what has one right answer, also in eval cases
+aigent validate my-skill/ --evals --apply-fixes
+
 # Run validate + semantic quality checks
 aigent check my-skill/
 
@@ -140,6 +146,11 @@ aigent test my-skill/
 # Run a skill-creator trigger eval set, or merge it into tests.yml
 aigent test my-skill/ --eval-set trigger-evals.json
 aigent test my-skill/ --import trigger-evals.json
+
+# Ask Claude instead of comparing words. Costs money or plan usage
+# (at least 3 model calls per query), and results vary between runs
+aigent test my-skill/ --engine claude
+aigent test my-skill/ --engine claude --in-project my-app/  # next to its other skills
 
 # Check for upgrade opportunities
 aigent upgrade my-skill/
@@ -348,6 +359,29 @@ Use `plugin-dev` to learn patterns; use `aigent` to enforce them.
 
 For a complete comparison, see [docs/plugin-dev.md](docs/plugin-dev.md).
 
+### `aigent` vs. `skill-creator`
+
+Anthropic's **`skill-creator`** (in [anthropics/skills](https://github.com/anthropics/skills))
+is a skill that drafts, runs and tunes skills with Claude; `aigent` is the deterministic
+check that every change passes through. They overlap in the middle, and complement each
+other at the ends.
+
+| Layer | **`aigent`** | **`skill-creator`** |
+|---|---|---|
+| Static checks | `validate`, `validate-plugin`: typed codes, JSON, `--target claude-code`, auto-fix. Free | `quick_validate.py`: a short list of frontmatter rules; rejects Claude Code fields such as `argument-hint`. Free |
+| Lint and score | `check`, `score` (0 to 100), `format`. Free | None as scripts; Claude applies the advice in the skill |
+| Triggering | `probe`, `test`: lexical match, free; with `--engine claude` it asks Claude (**costs plan usage**); does not rewrite the description | `run_eval.py` asks Claude (**plan usage**); `run_loop.py` also rewrites the description, tested on a held-out set |
+| Output evals | None; `validate --evals` checks `claude plugin eval` case files, free | With-skill against baseline runs, graded, benchmarked, with a review viewer (**plan usage**) |
+| Packaging | `build`: a Claude Code plugin directory | `package_skill.py`: a `.skill` file |
+
+Recommended pipeline: **`aigent` on every edit and in CI** (free, repeatable), and
+**`skill-creator` before a release** (its model-backed runs cost plan usage, so they pay
+off when a release is at stake). The same trigger queries serve both:
+`aigent test --eval-set`, `--import` and `--export` read and write skill-creator's eval
+sets, and the bundled `aigent-tester` skill asks you before any run that costs money.
+
+For the details, see [docs/skill-creator.md](docs/skill-creator.md).
+
 ### Extras
 
 Features in `aigent` that go beyond the specification and reference implementation.
@@ -356,27 +390,29 @@ Features in `aigent` that go beyond the specification and reference implementati
 |---------|-------------|
 | Semantic linting | Quality checks: third-person descriptions, trigger phrases, gerund names, generic names |
 | Quality scoring | Weighted 0–100 score with distinct pass/fail labels per check |
-| Auto-fix | Automatic correction of fixable issues (e.g., name casing) |
+| Auto-fix | Automatic correction of fixable issues (e.g., name casing, [eval cases](docs/cli.md#eval-case-fixes)) |
 | Skill builder | Generate skills from natural language (deterministic + multi-provider LLM) |
 | Interactive build | Step-by-step confirmation mode for skill generation |
 | Skill tester (probe) | Lexical match score between a query and a skill (0.5×description + 0.3×trigger + 0.2×name); a text-similarity measure, not a model trigger prediction |
 | Fixture-based testing | Run test suites from `tests.yml` with expected match/no-match and minimum score thresholds |
 | Trigger eval sets | Run skill-creator's trigger eval JSON directly, or import it into and export it from `tests.yml` |
+| Model-backed trials | `probe` and `test` with `--engine claude` measure how often Claude calls the skill, through the `claude` CLI. **Costs money or plan usage**, varies between runs, and is never on by default ([details](docs/cli.md#model-backed-trials)) |
 | Lexical-unreliable flag | `aigent test` marks near-misses and paraphrases, which word overlap cannot judge |
 | `SKILL.md` formatter | Canonical YAML key ordering, consistent whitespace, idempotent formatting |
-| Skill-to-plugin assembly | Package skill directories into a Claude Code plugin with `plugin.json` manifest |
+| Skill-to-plugin assembly | Package skill directories into a Claude Code plugin with a `.claude-plugin/plugin.json` manifest |
 | Skill upgrade | Detect and apply best-practice upgrades with `--full` mode (validate + lint + fix + upgrade); select rules with `--rules` |
 | LLM upgrade | `upgrade --llm`: a better description (diff first, checked, applied on request), description/body mismatches, missing examples, a proposed split of the body |
 | Unified check command | `check` = validate + semantic lint; `--no-validate` for lint-only |
-| Directory structure validation | Check for missing references, script permissions, nesting depth |
+| Directory structure validation | Check for missing references, script permissions, nesting depth (the top-level `evals/` folder is exempt) |
+| Eval case validation | Check the `evals/` folders that `claude plugin eval` runs, with [codes T001 to T022](docs/cli.md#eval-case-checks), before a run costs anything |
 | Cross-skill conflict detection | Name collisions, description similarity, token budget analysis |
 | Documentation generation | Markdown skill catalog with diff-aware output |
 | Watch mode | Continuous validation on filesystem changes (optional `notify` feature) |
 | Multi-format prompt output | XML, JSON, YAML, Markdown prompt generation |
 | Multi-format validation output | Text and JSON diagnostic output |
 | Token budget estimation | Per-skill and total token usage reporting |
-| Plugin ecosystem validation | Validate full plugin directories: manifest, hooks, agents, commands, skills, cross-component |
-| Claude Code plugin | Hybrid skills that work with or without the CLI installed |
+| Plugin ecosystem validation | Validate full plugin directories: manifest, hooks, agents, commands, skills, eval cases, cross-component |
+| Claude Code plugin | Four hybrid skills (`aigent-builder`, `-validator`, `-scorer`, `-tester`) that work with or without the CLI installed; `aigent-tester` asks before any run that costs money |
 
 ## CLI reference
 
@@ -388,7 +424,7 @@ See [docs/api.md](docs/api.md). Full Rust API documentation is at [docs.rs/aigen
 
 ## Claude Code plugin
 
-See [docs/plugin.md](docs/plugin.md).
+Skills `aigent-builder`, `aigent-validator`, `aigent-scorer` and `aigent-tester`, and a hook that validates on every edit. See [docs/plugin.md](docs/plugin.md).
 
 ## Development
 
@@ -417,7 +453,7 @@ See [docs/development.md](docs/development.md).
 
 ```
 aigent: Rust AI Agent Skills Tool
-├─ version:    0.8.0
+├─ version:    0.9.0
 ├─ author:     Wacław Kuśnierczyk
 ├─ developer:  mailto:waclaw.kusnierczyk@gmail.com
 ├─ source:     https://github.com/wkusnierczyk/aigent

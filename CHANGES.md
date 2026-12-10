@@ -1,5 +1,39 @@
 # Changes
 
+## [0.9.0] — 2026-12-10
+
+Eval files: aigent checks and repairs the eval cases that `claude plugin eval` runs, shares trigger queries with skill-creator, and follows the plugin layout of Claude Code.
+
+Eval cases:
+
+- `validate --evals` checks the eval cases of a skill before a run costs anything, with the codes T001 to T022, measured against `claude plugin eval` (#213)
+- **Breaking:** `check` and `validate-plugin` check eval cases too, so a skill with an `evals/` folder can get new diagnostics, and exit 1 for a case that cannot run. A suite of another tool gives a single info line (#213)
+- `--apply-fixes` repairs eval cases where there is one right answer: it quotes `schema_version`, stages `files/`, adds a placeholder grader and moves a late settings block to the top (#223)
+- `--structure` no longer reports the `evals/` folder as nested too deep (#215)
+
+Trigger queries:
+
+- `test --eval-set` runs a skill-creator trigger eval set, `--import` merges one into `tests.yml`, and `--export` writes `tests.yml` out as one (#210, #230)
+- `test` marks queries that word overlap cannot judge as `lexical-unreliable`, in text and JSON (#211)
+
+Plugins:
+
+- **Breaking:** `build` writes the manifest to `.claude-plugin/plugin.json`, where Claude Code reads it, instead of `plugin.json` (#233)
+- **Breaking:** `validate-plugin` reads the standard layout, which it used to reject: `.claude-plugin/plugin.json` (optional) and `hooks/hooks.json`. A manifest or hooks file in the plugin root gives a warning. Labels in the output are paths from the plugin root (#233)
+- **Breaking:** a hooks file needs the top-level `hooks` key, and component paths in the manifest must start with `./`, as in Claude Code (#233)
+- `validate-plugin` checks the hooks and files that the manifest names, knows the current hook events, and checks skills with the `claude-code` target (#233)
+- The plugin's hook validates eval cases when a file under `evals/` is edited (#218), and now shows errors to Claude, which never saw them before (#221)
+
+Other fixes:
+
+- Extreme nesting or alias expansion in YAML gives an error at once instead of a hang (#226)
+- The drift report names codes whose number of occurrences changed (#230)
+
+Library:
+
+- New: `evals` (`validate_cases`, `check_cases`, `fix_cases`, `EvalCase` and others), `run_eval_set`, `import_eval_set`, `export_eval_set`, `PluginLayout`, `PluginFile`, `validate_hook_events`
+- **Breaking:** `TestCaseResult` has the new field `lexical_unreliable` (#211); the component fields of `PluginManifest` are JSON values (#233)
+
 ## [0.8.0] — 2026-12-10
 
 Ground truth: the checks, fixtures and wording brought up to what Anthropic's skills, spec and tools look like now.

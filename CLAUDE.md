@@ -26,14 +26,18 @@ src/
 ├── tester.rs       # Skill activation probing
 ├── test_runner.rs  # Fixture-based test runner
 ├── trigger_set.rs  # skill-creator trigger eval sets (run, import, export)
+├── probe/          # Model-backed trigger probe: claude.rs (event streams), install.rs, policy.rs, process.rs
 ├── prompt.rs       # XML prompt generation
 ├── assembler.rs    # Skill assembly into plugins
-├── builder/        # Skill builder: deterministic, llm, template, providers/ (anthropic, google, ollama, openai)
+├── evals/          # Eval case folders: T001 to T022 (parse, rules, graders, fix, js_regex, legacy)
+├── llm/            # LLM provider trait, detection, providers/ (anthropic, google, ollama, openai)
+├── builder/        # Skill builder: deterministic, llm, template
 ├── plugin/         # Plugin validation (manifest, agent, command, hooks, cross-checks)
+├── yaml_guard.rs   # Limits on untrusted YAML, checked before parsing
 └── fs_util.rs      # Internal file helpers
-tests/              # cli.rs, plugin.rs, anthropics_skills.rs, fixtures/
+tests/              # cli.rs, plugin.rs, evals.rs, eval_fixes.rs, anthropics_skills.rs, fixtures/
 docs/               # api, cli, library, plugin, development, plan-skill-creator-gaps
-skills/             # Claude Code plugin skills (aigent-builder, -scorer, -validator)
+skills/             # Claude Code plugin skills (aigent-builder, -scorer, -tester, -validator)
 ```
 
 ## Commands
