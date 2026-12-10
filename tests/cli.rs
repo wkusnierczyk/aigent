@@ -1917,6 +1917,8 @@ fn format_alias_works() {
 
 // ── M12: watch mode (no-feature build) ───────────────────────────
 
+// With the feature the command watches until it is interrupted, so this runs without it only.
+#[cfg(not(feature = "watch"))]
 #[test]
 fn watch_flag_without_feature_exits_with_message() {
     let (_parent, dir) = make_skill_dir(
