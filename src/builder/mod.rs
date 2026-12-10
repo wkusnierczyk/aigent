@@ -66,6 +66,7 @@ fn build_error(message: String) -> AigentError {
 /// Create a new file with the given content, failing if anything is at `path`.
 ///
 /// Uses `create_new(true)`, which neither replaces a file nor follows a symlink.
+/// A file that cannot be written in full is removed again.
 /// Returns a descriptive error including the file path on failure.
 fn write_exclusive(path: &Path, content: &[u8], executable: bool) -> Result<()> {
     let mut options = OpenOptions::new();
@@ -86,8 +87,13 @@ fn write_exclusive(path: &Path, content: &[u8], executable: bool) -> Result<()> 
             build_error(format!("cannot create {}: {e}", path.display()))
         }
     })?;
-    file.write_all(content)
-        .map_err(|e| build_error(format!("cannot write {}: {e}", path.display())))
+    if let Err(e) = file.write_all(content) {
+        // The file is this call's (it was created just now): do not leave a part of it.
+        drop(file);
+        let _ = std::fs::remove_file(path);
+        return Err(build_error(format!("cannot write {}: {e}", path.display())));
+    }
+    Ok(())
 }
 
 /// The parts of a relative path that stays inside its folder, or `None`.
