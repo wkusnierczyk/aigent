@@ -75,6 +75,7 @@ src/
 │   ├── parse.rs                    # prompt.md, case.yaml and grader files
 │   ├── rules.rs                    # Rules about folders, settings and paths
 │   ├── graders.rs                  # Rules about graders
+│   ├── fix.rs                      # Fixes for --apply-fixes
 │   ├── js_regex.rs                 # Regexes that JavaScript cannot compile
 │   └── legacy.rs                   # The older evals.json format
 ├── plugin/
