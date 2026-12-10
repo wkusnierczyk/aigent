@@ -324,6 +324,11 @@ fn stage_files(case: &EvalCase) -> Vec<Change> {
     if !has(&diags, Severity::Warning, T010, "scaffold_script") {
         return Vec::new();
     }
+    // Claude can read some of the files where they are. The others may have been left
+    // out on purpose, such as the expected results.
+    if rules::names_input_folder(case) {
+        return Vec::new();
+    }
     // A script that is there but not named may be the one the author meant.
     let listing = Listing::read(&case.dir);
     let scripts: Vec<&String> = listing

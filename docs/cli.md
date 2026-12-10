@@ -943,6 +943,8 @@ a generated one. Everything else is left for you, and its diagnostic stays:
 - a wrong name, key, value or version, or an empty prompt
 - a late block that has only `name`, `description` or `model`, because the prompt may be
   quoting a skill, or one whose settings would stop the case from loading
+- input files of which `context.add_dirs` covers only some, because the others may be left
+  out on purpose
 - input files beside a shell script that `case.yaml` does not name, because it may be the
   one you meant
 - a `case.yaml` that cannot be edited with certainty, such as one with `context: { ... }` on

@@ -358,6 +358,9 @@ fn does_not_stage_files_when_unsure() {
     }
     refused("{ schema_version: \"1.1\", name: c }\n", &[]);
     refused("a: [", &[]);
+    let partly = format!("{CONFIG}context:\n  add_dirs: [files/in]\n");
+    let codes = refused(&partly, &[("c/files/in/b.csv", "1\n")]);
+    assert!(codes.contains(&"T010W".to_string()));
     // The files are readable, or copied by a script of the author.
     refused(&format!("{CONFIG}context:\n  add_dirs: [files]\n"), &[]);
     let named = format!("{CONFIG}context:\n  scaffold_script: setup.sh\n");
