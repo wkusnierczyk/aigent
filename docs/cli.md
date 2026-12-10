@@ -316,7 +316,7 @@ Validate skill directories against the specification.
 <tr><td><code>--recursive</code></td><td>Discover skills recursively</td></tr>
 <tr><td><code>--structure</code></td><td>Run directory structure checks</td></tr>
 <tr><td><code>--target &lt;target&gt;</code></td><td>Validation target profile (see below)</td></tr>
-<tr><td><code>--watch</code></td><td>Watch for changes and re-validate (see <a href="#watch-mode">Watch mode</a>)</td></tr>
+<tr><td><code>--watch</code></td><td>Watch for changes and re-validate; text output only (see <a href="#watch-mode">Watch mode</a>)</td></tr>
 </table>
 
 **Validation targets** control which frontmatter fields are considered known:
@@ -1626,6 +1626,39 @@ trial as not triggered, so use `--num-workers 1` to compare the two.
 The `--watch` flag on `validate` monitors skill directories for filesystem
 changes and re-validates automatically on each edit — a live feedback loop
 while developing skills.
+
+```
+$ aigent validate --watch --recursive skills/
+skills/other-skill:
+  name contains uppercase characters [E003]
+    suggestion: Use lowercase: 'other-skill'
+
+2 skills: 1 ok, 1 errors, 0 warnings only
+Watching for changes... (press Ctrl+C to stop)
+```
+
+- **Each pass is a plain `validate`.** It takes the same options (`--recursive`,
+  `--structure`, `--evals`, `--target`, `--apply-fixes`) and prints the same report,
+  cross-skill conflicts and warnings included. In a terminal the screen is cleared
+  before each new report; when the output goes to a file or a pipe, the reports
+  follow each other, each one ended by the `Watching for changes...` line.
+- **What is watched** is each path you gave, with everything below it (for a path to
+  a `SKILL.md` file, its folder). Nothing beside it is watched. With `--recursive`,
+  the skills are looked up again on every pass, so a skill added later is noticed,
+  also when there was none at the start.
+- **A pass waits for the changes to stop.** A save is often several writes: the pass
+  starts when nothing has changed for 300 ms (at the latest 2 seconds after the first
+  change), so it shows the last state and not a half-written file. A change made while
+  a pass runs causes another pass. Reading a file causes none.
+- **A path that cannot be watched** (one that does not exist, for example) ends the
+  command with exit code 1 before anything is validated.
+- **`--format json` is rejected** with `--watch` (exit code 2): a report after each
+  change is not one JSON document. Run `validate --format json` without `--watch`
+  for output a program reads.
+- **`--apply-fixes`** fixes on every pass. A fix changes a watched file, so it is
+  followed by one more pass.
+
+Watch mode runs until it is interrupted (Ctrl+C).
 
 Watch mode is behind a **Cargo feature gate** because it pulls in
 platform-specific filesystem notification libraries (`notify`, `fsevent-sys`
