@@ -72,8 +72,8 @@ pub use diagnostics::{Diagnostic, Severity, ValidationTarget};
 #[doc(inline)]
 pub use errors::{AigentError, Result};
 pub use evals::{
-    check_cases, discover_cases, parse_case, validate_case, validate_cases, validate_plugin_cases,
-    EvalCase,
+    check_cases, discover_cases, fix_cases, parse_case, validate_case, validate_cases,
+    validate_plugin_cases, CaseFixes, EvalCase,
 };
 pub use fixer::apply_fixes;
 pub use formatter::{diff_skill, format_content, format_skill, FormatResult};

@@ -75,6 +75,7 @@ src/
 │   ├── parse.rs                    # prompt.md, case.yaml and grader files
 │   ├── rules.rs                    # Rules about folders, settings and paths
 │   ├── graders.rs                  # Rules about graders
+│   ├── fix.rs                      # Fixes for --apply-fixes
 │   ├── js_regex.rs                 # Regexes that JavaScript cannot compile
 │   └── legacy.rs                   # The older evals.json format
 ├── plugin/
@@ -183,6 +184,10 @@ The `PIN` file next to it names the upstream commit and describes how to update 
 `.github/workflows/drift.yml` runs weekly (Monday, 05:17 UTC) and on demand. It builds aigent,
 clones `anthropics/skills` HEAD, and compares `aigent check` with the snapshot through
 `scripts/drift.sh`. Skills under `excluded` in `expected.json` are ignored.
+
+`aigent check` also checks the eval cases of every skill that has an `evals/` folder (the T-codes
+appear in the same JSON output), so the job needs no separate `validate --evals` step: a skill
+whose cases start to fail shows up as a changed set of codes.
 
 ```bash
 scripts/drift.sh <aigent-binary> <clone-of-anthropics-skills>   # Markdown report on stdout

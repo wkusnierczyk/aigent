@@ -105,6 +105,13 @@ pub(super) fn is_run_setting(key: &str) -> bool {
     SETTINGS.iter().any(|s| s.run && s.key == key)
 }
 
+/// True for a setting that shows a block to be the settings of an eval case, and not
+/// the top of a file that the prompt quotes: `name`, `description` and `model` also
+/// begin skills and agents.
+pub(super) fn is_case_only(key: &str) -> bool {
+    !matches!(key, "name" | "description" | "model") && SETTINGS.iter().any(|s| s.key == key)
+}
+
 /// True if `prompt.md` has a settings block, even one that is faulty or misplaced.
 pub(super) fn has_settings_block(prompt: &CaseFile) -> bool {
     match &prompt.header {
@@ -938,6 +945,17 @@ fn covers_files(case_dir: &Path, add_dirs: &[&str]) -> bool {
         .iter()
         .any(|dir| dir.as_os_str().is_empty() || dir.starts_with("files"))
         && is_covered(case_dir, Path::new("files"), &given, 0)
+}
+
+/// True if a folder in `add_dirs` is in `files/`, so that the author chose which of the
+/// input files Claude can read.
+pub(super) fn names_input_folder(case: &EvalCase) -> bool {
+    let dirs = case.context("add_dirs").and_then(Value::as_sequence);
+    dirs.into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter_map(inner_parts)
+        .any(|parts| parts.first().is_some_and(|part| *part == "files"))
 }
 
 /// True if `path`, a file or folder of the case, is in one of the folders `given`.

@@ -232,12 +232,18 @@ the same platform as plugin-dev:
 | `aigent-validator` skill | `skills/aigent-validator/SKILL.md` | Teaches Claude to validate via `aigent validate` |
 | `aigent-scorer` skill | `skills/aigent-scorer/SKILL.md` | Teaches Claude to score via `aigent score` |
 | `aigent-builder` skill | `skills/aigent-builder/SKILL.md` | Teaches Claude to create via `aigent new` |
-| PostToolUse hook | `hooks/hooks.json` | Auto-validates SKILL.md on every Write/Edit |
+| PostToolUse hook | `hooks/hooks.json` | Auto-validates SKILL.md on every Write/Edit, and the eval cases (`validate --evals`) when the edited file is under a skill's `evals/` folder |
 
 When both plugins are installed, Claude Code has plugin-dev's guidance skills
 *and* aigent's CLI-backed skills. The hook gives aigent continuous automated
 validation without the user asking — something plugin-dev's LLM-driven agents
 cannot do.
+
+The hook finds the skill by walking up from the edited file to the folder that holds
+`SKILL.md`, and checks the cases only when the file is under that skill's own `evals/` folder.
+A plugin's top-level `evals/` folder has no `SKILL.md` above it, so the hook does nothing there:
+run `aigent validate-plugin` for the plugin's own suite. The hook also does nothing when `jq` or
+`aigent` is not installed.
 
 Each aigent skill includes a "Without aigent CLI" fallback that teaches Claude
 the rules directly, so the skills remain useful even if the `aigent` binary
