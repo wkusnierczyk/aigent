@@ -57,6 +57,9 @@ pub fn find_skill_md(dir: &Path) -> Option<PathBuf> {
 /// - `AigentError::Parse` if the content does not start with `---`, the closing
 ///   `---` delimiter is missing, the YAML parses to a non-mapping value, or a
 ///   mapping key is not a string.
+/// - `AigentError::Parse` if the YAML is larger than 256 KiB, nested too deeply or
+///   expands to too much data through aliases. It is then not parsed, because that
+///   could take minutes or gigabytes.
 /// - `AigentError::Yaml` if the YAML between delimiters has syntax errors
 ///   (propagated naturally via `?` to preserve line/column info).
 pub fn parse_frontmatter(content: &str) -> Result<(HashMap<String, Value>, String)> {
@@ -92,6 +95,10 @@ pub fn parse_frontmatter(content: &str) -> Result<(HashMap<String, Value>, Strin
         .take(yaml_end_line - 1)
         .collect::<Vec<_>>()
         .join("\n");
+
+    crate::yaml_guard::check(&yaml_str).map_err(|why| AigentError::Parse {
+        message: format!("frontmatter {why}"),
+    })?;
 
     // The `?` operator converts serde_yaml_ng::Error → AigentError::Yaml via #[from].
     let parsed: Value = serde_yaml_ng::from_str(&yaml_str)?;
@@ -582,6 +589,33 @@ custom-key: value
         let dir = write_skill_md(content);
         let props = read_properties(dir.path()).unwrap();
         assert!(props.metadata.is_none());
+    }
+
+    #[test]
+    fn costly_frontmatter_is_not_parsed() {
+        let deep = format!("a: {}", "[".repeat(100_000));
+        let aliases = format!(
+            "a: &a [{}]\nb: [{}]",
+            "1,".repeat(10_000),
+            "*a,".repeat(10_000)
+        );
+        let large = format!("a: {}", "x ".repeat(200_000));
+        for (yaml, why) in [
+            (deep, "nested too deeply"),
+            (aliases, "too much data"),
+            (large, "larger than 256 KiB"),
+        ] {
+            let content = format!("---\nname: x\n{yaml}\n---\nBody\n");
+            let err = parse_frontmatter(&content).unwrap_err();
+            assert!(matches!(err, AigentError::Parse { .. }), "{err}");
+            assert!(err.to_string().contains(why), "{err}");
+        }
+    }
+
+    #[test]
+    fn brackets_in_the_body_do_not_count() {
+        let content = format!("---\nname: x\n---\n{}", "[".repeat(1000));
+        assert!(parse_frontmatter(&content).is_ok());
     }
 
     // ── read_file_checked tests ───────────────────────────────────────

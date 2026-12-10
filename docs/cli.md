@@ -773,6 +773,11 @@ Validates one or more skill directories against the Anthropic specification.
 Exit code 0 means valid; non-zero means errors were found (warnings do not affect exit code). For
 combined validation + semantic quality checks, use `check` instead.
 
+Frontmatter that is larger than 256 KiB, very deeply nested, or expands to a lot of data
+through aliases is reported as an error without being parsed, as that could take minutes.
+The same holds for `tests.yml` (without the size limit) and for the agent and command files
+of a plugin.
+
 ```
 $ aigent validate my-skill/
 (no output — skill is valid)

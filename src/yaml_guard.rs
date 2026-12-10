@@ -36,6 +36,12 @@ pub(crate) fn check(text: &str) -> Result<(), &'static str> {
     if text.len() > MAX_SIZE {
         return Err("is larger than 256 KiB");
     }
+    check_cost(text)
+}
+
+/// Like [`check`], but without a limit on the size, for files that programs write and
+/// that may be long.
+pub(crate) fn check_cost(text: &str) -> Result<(), &'static str> {
     let mut opened = 0usize;
     let mut open = 0usize;
     for byte in text.bytes() {
@@ -147,7 +153,7 @@ impl<'de> Visitor<'de> for Counter<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::check;
+    use super::{check, check_cost};
 
     #[test]
     fn ordinary_text_passes() {
@@ -172,6 +178,7 @@ mod tests {
     fn large_text() {
         assert!(check(&"a".repeat(256 * 1024)).is_ok());
         assert!(check(&"a".repeat(256 * 1024 + 1)).is_err());
+        assert!(check_cost(&"a".repeat(1024 * 1024)).is_ok());
     }
 
     #[test]
