@@ -4,10 +4,15 @@
 //! process group on Unix and its own job object on Windows. This file holds the system calls for
 //! that, and for noticing Ctrl-C: a process group of its own also means that Ctrl-C in the terminal
 //! no longer reaches the command, so aigent has to pass it on.
+//!
+//! On Unix the signal handler itself ends the running groups. It does not leave that to the threads
+//! that wait for them, because the process may be ended before they get to it.
 
 use std::io::{BufRead, BufReader, Read};
-use std::process::{Child, ChildStderr, ChildStdout, Command, ExitStatus, Stdio};
+use std::process::{Child, ChildStderr, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(unix)]
+use std::sync::atomic::{AtomicI32, AtomicU64};
 use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -16,6 +21,8 @@ use std::time::{Duration, Instant};
 const TICK: Duration = Duration::from_millis(50);
 /// How long to wait for output after the command has exited. Its pipes normally close at once.
 const GRACE: Duration = Duration::from_secs(2);
+/// Longest line that is kept in memory. The events of `claude` are far shorter.
+const MAX_LINE: usize = 16 << 20;
 /// How much of the end of the standard error is kept.
 const STDERR_TAIL: usize = 4096;
 
@@ -38,8 +45,9 @@ pub(crate) enum End {
 }
 
 /// Runs a command with its standard input closed and passes each line of its output to `on_line`
-/// until that returns true. However it ends, every process it started is gone afterwards, except
-/// those that left its process group (Unix).
+/// until that returns true. Then it is ended, and `on_line` still gets the lines it had written by
+/// then, as it does after the time limit. However the command ends, every process it started is gone
+/// afterwards, except those that left its process group (Unix).
 ///
 /// # Errors
 ///
@@ -65,14 +73,25 @@ pub(crate) fn run(
             return Ok(End::Cancelled);
         }
         let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return Ok(End::TimedOut);
-        }
         match lines.recv_timeout(left.min(TICK)) {
-            Ok(line) => {
+            // A line counts from when it arrived, however long it waited here.
+            Ok((line, at)) if at <= deadline => {
                 if on_line(&line) {
+                    tree.kill();
+                    pass_rest(&lines, on_line);
                     return Ok(End::Stopped);
                 }
+            }
+            Ok((line, _)) => {
+                tree.kill();
+                on_line(&line);
+                pass_rest(&lines, on_line);
+                return Ok(End::TimedOut);
+            }
+            Err(RecvTimeoutError::Timeout) if left.is_zero() => {
+                tree.kill();
+                pass_rest(&lines, on_line);
+                return Ok(End::TimedOut);
             }
             Err(RecvTimeoutError::Timeout) => match exited {
                 Some((_, at)) if at.elapsed() > GRACE => break,
@@ -94,6 +113,18 @@ pub(crate) fn run(
     })
 }
 
+/// Passes on the lines that a command had written when it was ended. The pipe closes with it, unless
+/// a process that has left its group holds it open.
+fn pass_rest(lines: &Receiver<Line>, mut on_line: impl FnMut(&[u8]) -> bool) {
+    let end = Instant::now() + GRACE;
+    while let Ok((line, at)) = lines.recv_timeout(TICK) {
+        on_line(&line);
+        if at > end {
+            break;
+        }
+    }
+}
+
 /// Polls for up to [`GRACE`].
 fn wait_until<T>(mut poll: impl FnMut() -> Option<T>) -> Option<T> {
     let start = Instant::now();
@@ -106,23 +137,42 @@ fn wait_until<T>(mut poll: impl FnMut() -> Option<T>) -> Option<T> {
     }
 }
 
+/// A line of output and when it arrived.
+type Line = (Vec<u8>, Instant);
+
 /// Reads lines on a thread of their own. The thread ends with the pipe, or when the receiver is
 /// dropped and the next line comes. It is not joined, so nothing can keep it from going away.
-fn read_lines(stdout: Option<ChildStdout>) -> Receiver<Vec<u8>> {
+fn read_lines(stdout: Option<impl Read + Send + 'static>) -> Receiver<Line> {
     let (sender, receiver) = sync_channel(64);
     if let Some(stdout) = stdout {
         std::thread::spawn(move || {
             let mut reader = BufReader::new(stdout);
-            loop {
-                let mut line = Vec::new();
-                match reader.read_until(b'\n', &mut line) {
-                    Ok(1..) if sender.send(line).is_ok() => {}
-                    _ => break,
+            while let Some(line) = read_line(&mut reader, MAX_LINE) {
+                if sender.send((line, Instant::now())).is_err() {
+                    break;
                 }
             }
         });
     }
     receiver
+}
+
+/// Reads a line, of which no more than `limit` bytes are kept. Returns `None` at the end.
+fn read_line(reader: &mut impl BufRead, limit: usize) -> Option<Vec<u8>> {
+    let mut line = Vec::new();
+    let mut part = Vec::new();
+    loop {
+        part.clear();
+        let read = reader.take(64 << 10).read_until(b'\n', &mut part).ok()?;
+        let space = limit.saturating_sub(line.len());
+        line.extend_from_slice(&part[..part.len().min(space)]);
+        if part.ends_with(b"\n") || (read == 0 && !line.is_empty()) {
+            return Some(line);
+        }
+        if read == 0 {
+            return None;
+        }
+    }
 }
 
 /// Reads the standard error to its end, so that the command never waits for a full pipe, and keeps
@@ -187,13 +237,16 @@ impl Tree {
     /// The exit status if the process has exited. Then the processes it left behind are ended, so
     /// that its pipes close.
     fn exit_status(&mut self) -> Option<ExitStatus> {
-        let status = self.child.try_wait().ok().flatten()?;
+        if !self.ended && !Group::has_exited(&mut self.child) {
+            return None;
+        }
         self.kill();
-        Some(status)
+        self.child.try_wait().ok().flatten()
     }
 
     fn kill(&mut self) {
-        // Once only: after that, the number of the process group may belong to another one.
+        // Once only, and before the process is waited for: after that, the number of the process
+        // group may belong to another one.
         if !std::mem::replace(&mut self.ended, true) {
             self.group.kill();
             let _ = self.child.kill();
@@ -208,6 +261,14 @@ impl Drop for Tree {
     }
 }
 
+/// Number of commands that can run at the same time.
+pub(crate) const MAX_RUNNING: usize = 256;
+
+/// The process groups that are running, for the signal handler. Zero is a free place.
+#[cfg(unix)]
+static RUNNING: [AtomicI32; MAX_RUNNING] = [const { AtomicI32::new(0) }; MAX_RUNNING];
+
+/// The number of a process group, which is in [`RUNNING`].
 #[cfg(unix)]
 struct Group(libc::pid_t);
 
@@ -218,16 +279,42 @@ impl Group {
     }
 
     fn of(child: &Child) -> std::io::Result<Self> {
-        match libc::pid_t::try_from(child.id()) {
+        let id = match libc::pid_t::try_from(child.id()) {
             // Zero and one would stand for aigent's own group and for every process there is.
-            Ok(id) if id > 1 => Ok(Self(id)),
-            _ => Err(std::io::Error::other("unexpected process ID")),
+            Ok(id) if id > 1 => id,
+            _ => return Err(std::io::Error::other("unexpected process ID")),
+        };
+        let free = |place: &AtomicI32| {
+            place
+                .compare_exchange(0, id, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+        };
+        // A signal that came just before this has not ended the group, but it has set the flag that
+        // `run` looks at next.
+        if RUNNING.iter().any(free) {
+            Ok(Self(id))
+        } else {
+            Err(std::io::Error::other("too many commands at the same time"))
+        }
+    }
+
+    /// Whether the process has exited. It is not waited for, so its number stays taken.
+    fn has_exited(child: &mut Child) -> bool {
+        // SAFETY: all zeros is a valid `siginfo_t`, and the pointer to it is valid for the call.
+        unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+            let result = libc::waitid(libc::P_PID, child.id() as libc::id_t, &mut info, options);
+            result == 0 && info.si_signo != 0
         }
     }
 
     fn kill(&self) {
         // SAFETY: `kill` has no memory effects. A negative ID stands for the process group.
         unsafe { libc::kill(-self.0, libc::SIGKILL) };
+        for place in &RUNNING {
+            let _ = place.compare_exchange(self.0, 0, Ordering::SeqCst, Ordering::SeqCst);
+        }
     }
 }
 
@@ -274,6 +361,10 @@ impl Group {
         }
     }
 
+    fn has_exited(child: &mut Child) -> bool {
+        matches!(child.try_wait(), Ok(Some(_)))
+    }
+
     fn kill(&self) {
         use std::os::windows::io::AsRawHandle;
         // SAFETY: the handle is open as long as `self` is.
@@ -283,16 +374,41 @@ impl Group {
     }
 }
 
+/// The name of this machine.
+#[cfg(unix)]
+pub(crate) fn host_name() -> Option<String> {
+    let mut name = [0_u8; 256];
+    // SAFETY: the pointer and the size describe `name`.
+    let result = unsafe { libc::gethostname(name.as_mut_ptr().cast(), name.len()) };
+    let name = std::ffi::CStr::from_bytes_until_nul(&name).ok()?;
+    let name = name.to_str().ok().filter(|name| !name.is_empty())?;
+    (result == 0).then(|| name.to_string())
+}
+
+/// The name of this machine.
+#[cfg(not(unix))]
+pub(crate) fn host_name() -> Option<String> {
+    std::env::var("COMPUTERNAME")
+        .ok()
+        .filter(|name| !name.is_empty())
+}
+
 static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 
+/// How long after the first signal another Ctrl-C ends the process without cleaning up. Signals
+/// that come together are one wish: a shell that closes may send two at once, and `kill` with the
+/// process and its group another two.
+const DELIBERATE_MS: u64 = 1000;
+
 /// Makes Ctrl-C and the other signals that end a process set the returned flag instead, so that a
-/// run can stop its trials and clean up. A second signal ends the process at once.
+/// run can stop its trials and clean up. On Unix they also end the running `claude` processes at
+/// once. Another Ctrl-C, a second or more later, ends the process without cleaning up.
 ///
 /// For programs, not for libraries: it replaces the signal handlers of the whole process. Pass the
 /// flag on as [`ClaudeOptions::cancel`](super::ClaudeOptions::cancel).
 pub fn catch_interrupt() -> &'static AtomicBool {
     #[cfg(unix)]
-    for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+    for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT] {
         // SAFETY: the handler does only what a signal handler may do, see there.
         unsafe {
             // A signal that was ignored from the start, as `nohup` does, stays ignored.
@@ -309,24 +425,82 @@ pub fn catch_interrupt() -> &'static AtomicBool {
     &INTERRUPTED
 }
 
+/// When the first signal came, in milliseconds of the monotonic clock. Zero: none came.
+#[cfg(unix)]
+static FIRST_SIGNAL: AtomicU64 = AtomicU64::new(0);
+
+/// Runs in the middle of anything, so it does nothing but use atomics and call functions that are
+/// async-signal-safe: `clock_gettime`, `kill` and `_exit`.
 #[cfg(unix)]
 extern "C" fn on_signal(signal: libc::c_int) {
-    // Runs in the middle of anything: only an atomic and an async-signal-safe call.
-    if INTERRUPTED.swap(true, Ordering::SeqCst) {
-        // SAFETY: `_exit` may be called from a signal handler.
-        unsafe { libc::_exit(128 + signal) };
+    // SAFETY: `clock_gettime` gets a valid pointer, and `kill` has no memory effects. `errno` is
+    // put back for the code that was interrupted.
+    unsafe {
+        let errno = errno_location();
+        let before = errno.map(|errno| *errno);
+        let mut now: libc::timespec = std::mem::zeroed();
+        libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now);
+        let now = (now.tv_sec as u64) * 1000 + (now.tv_nsec as u64) / 1_000_000;
+
+        INTERRUPTED.store(true, Ordering::SeqCst);
+        for place in &RUNNING {
+            let group = place.load(Ordering::SeqCst);
+            if group > 1 {
+                libc::kill(-group, libc::SIGKILL);
+            }
+        }
+        let first = FIRST_SIGNAL.compare_exchange(0, now, Ordering::SeqCst, Ordering::SeqCst);
+        if let Err(first) = first {
+            if signal == libc::SIGINT && now.saturating_sub(first) >= DELIBERATE_MS {
+                libc::_exit(128 + signal);
+            }
+        }
+        if let (Some(errno), Some(before)) = (errno, before) {
+            *errno = before;
+        }
     }
 }
 
+/// Where the calling thread keeps `errno`, on the systems where that is known here.
+#[cfg(unix)]
+unsafe fn errno_location() -> Option<*mut libc::c_int> {
+    #[cfg(target_os = "linux")]
+    return Some(libc::__errno_location());
+    #[cfg(any(target_vendor = "apple", target_os = "freebsd"))]
+    return Some(libc::__error());
+    #[cfg(not(any(target_os = "linux", target_vendor = "apple", target_os = "freebsd")))]
+    None
+}
+
+/// Runs on a thread of its own. The running commands need nothing here: their job ends with aigent.
 #[cfg(windows)]
 unsafe extern "system" fn on_console_event(event: u32) -> windows_sys::core::BOOL {
     use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT};
-    if INTERRUPTED.swap(true, Ordering::SeqCst) {
-        std::process::exit(130);
-    }
+    static FIRST_EVENT: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    INTERRUPTED.store(true, Ordering::SeqCst);
+    let first = FIRST_EVENT.get_or_init(Instant::now);
     if event != CTRL_C_EVENT && event != CTRL_BREAK_EVENT {
         // The window closes or the user logs off. Windows ends the process once this returns.
         std::thread::sleep(Duration::from_secs(4));
+    } else if first.elapsed() >= Duration::from_millis(DELIBERATE_MS) {
+        std::process::exit(130);
     }
     1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_lines_are_cut_and_the_next_one_is_whole() {
+        let text = format!("{}\nnext\nlast", "x".repeat(200_000));
+        let mut reader = BufReader::new(text.as_bytes());
+        assert_eq!(read_line(&mut reader, 100).unwrap(), [b'x'; 100]);
+        assert_eq!(read_line(&mut reader, 100).unwrap(), b"next\n");
+        assert_eq!(read_line(&mut reader, 100).unwrap(), b"last");
+        assert_eq!(read_line(&mut reader, 100), None);
+        let mut reader = BufReader::new(text.as_bytes());
+        assert_eq!(read_line(&mut reader, MAX_LINE).unwrap().len(), 200_001);
+    }
 }

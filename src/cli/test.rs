@@ -171,7 +171,7 @@ fn run_claude(
 
     let several = skills.len() > 1;
     let eval_set = eval_set.as_deref();
-    ok &= super::engine::run("aigent test", options, skills, eval_set, |report, dir| {
+    let code = super::engine::run("aigent test", options, skills, eval_set, |report, dir| {
         ok &= report.summary.failed == 0;
         match format {
             super::Format::Text => {
@@ -185,8 +185,8 @@ fn run_claude(
             }
         }
     });
-    if !ok {
-        std::process::exit(1);
+    if code != 0 || !ok {
+        std::process::exit(code.max(1));
     }
 }
 

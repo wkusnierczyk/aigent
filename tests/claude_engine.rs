@@ -50,7 +50,7 @@ impl Setup {
     fn new() -> Self {
         // On the file system of the stand-in, so that it can be linked.
         let root = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
-        for dir in ["bin", "tmp", "trip-planner/references"] {
+        for dir in ["bin", "config", "tmp", "trip-planner/references"] {
             std::fs::create_dir_all(root.path().join(dir)).unwrap();
         }
         let setup = Self { root };
@@ -98,6 +98,8 @@ impl Setup {
             .env("TMPDIR", self.path("tmp"))
             .env("TMP", self.path("tmp"))
             .env("TEMP", self.path("tmp"))
+            .env("USERPROFILE", self.path("tmp"))
+            .env("CLAUDE_CONFIG_DIR", self.path("config"))
             .env("CLAUDECODE", "1")
             .stdin(Stdio::null());
         command
@@ -273,7 +275,7 @@ fn the_text_output_names_the_other_tools() {
     );
     assert_eq!(code, Some(1));
     for part in [
-        "9 model calls (queries: 3, runs of each: 3) with your default model",
+        "9 trials (queries: 3, runs of each: 3), each at least one model call, with your default model",
         "They use your Claude plan or API credit",
         "[PASS] \"a stream=skill\" (triggered 3/3)\n",
         "(triggered 0/2)\n      → expected the skill to trigger\n",
@@ -283,7 +285,7 @@ fn the_text_output_names_the_other_tools() {
     ] {
         assert!(err.contains(part), "missing {part:?} in\n{err}");
     }
-    assert!(err.starts_with("aigent test: 9 model calls"), "{err}");
+    assert!(err.starts_with("aigent test: 9 trials"), "{err}");
 }
 
 #[test]
@@ -307,7 +309,7 @@ fn probe_gives_a_rate_and_no_verdict() {
     let asked = "go stream=skill,other-tool-first";
     let (code, out, err) = setup.run(&[&args[..], &[asked, "--runs", "4"]].concat());
     assert_eq!(code, Some(0), "{err}");
-    assert!(err.contains("4 model calls"), "{err}");
+    assert!(err.contains("4 trials"), "{err}");
     for part in [
         "Skill:        trip-planner\n",
         "Trigger rate: 0.50 (the model called the skill in 2 of 4 trials)\n",
@@ -355,9 +357,7 @@ fn nothing_but_the_flag_selects_claude() {
         }
         let output = command.output().unwrap();
         assert!(output.status.success());
-        assert!(!String::from_utf8(output.stderr)
-            .unwrap()
-            .contains("model call"));
+        assert!(!String::from_utf8(output.stderr).unwrap().contains("trials"));
     }
     assert!(setup.calls().is_empty());
 }
@@ -392,9 +392,15 @@ fn the_options_need_the_claude_engine() {
 #[test]
 fn unusable_input_is_refused_before_any_call() {
     let setup = Setup::new();
-    for (flag, value) in [("--threshold", "0"), ("--runs", "0"), ("--workers", "0")] {
+    for (flag, value) in [
+        ("--threshold", "0"),
+        ("--threshold", "1.01"),
+        ("--threshold", "NaN"),
+        ("--runs", "0"),
+        ("--workers", "0"),
+    ] {
         let (code, _, err) = setup.test(&[("stream=skill", true)], &[flag, value]);
-        assert_ne!(code, Some(0), "{err}");
+        assert_eq!(code, Some(2), "{err}");
     }
     let (code, _, err) = setup.test(&[], &[]);
     assert_eq!(code, Some(1));
@@ -643,6 +649,20 @@ fn a_directory_that_is_not_a_project_is_refused() {
     assert!(setup.calls().is_empty());
 }
 
+#[test]
+fn a_copy_of_another_run_and_hooks_of_the_project_give_a_warning() {
+    let setup = Setup::new();
+    std::fs::create_dir_all(setup.path("app/.claude")).unwrap();
+    setup.write("app/.claude/settings.json", r#"{"disableAllHooks": true}"#);
+    let queries = [("stream=skill rival", true)];
+    let (code, _, err) = setup.test(&queries, &["--in-project", "app"]);
+    assert_eq!(code, Some(0), "{err}");
+    assert!(err.starts_with("warning: disableAllHooks in "), "{err}");
+    let warning = "warning: another run has its copy of the skill in the same project, \
+                   'trip-planner-0000000a'";
+    assert!(err.contains(warning), "{err}");
+}
+
 #[cfg(unix)]
 #[test]
 fn the_next_run_removes_what_a_killed_one_has_left() {
@@ -679,11 +699,18 @@ fn the_next_run_removes_what_a_killed_one_has_left() {
     killed.kill().unwrap();
     killed.wait().unwrap();
     assert_eq!(copies(), 1);
-    let err = run();
+    // Also said if the run then fails
+    let args = "probe trip-planner --engine claude --in-project app --runs 20 -q stream=login";
+    let output = setup
+        .aigent(&args.split(' ').collect::<Vec<_>>())
+        .output()
+        .unwrap();
+    let err = String::from_utf8(output.stderr).unwrap();
     assert!(
-        err.contains("warning: removed what a killed run had left: "),
+        err.starts_with("warning: removed what a killed run had left: "),
         "{err}"
     );
+    assert!(err.contains("of 20 trials, which all failed"), "{err}");
     assert_eq!(copies(), 0);
 }
 
@@ -729,34 +756,193 @@ fn one_decided_trial_keeps_the_run_going() {
     assert_eq!(setup.calls().len(), 6);
 }
 
+#[test]
+fn one_bad_skill_does_not_stop_the_others_and_is_found_first() {
+    let setup = Setup::new();
+    for (name, content) in [
+        ("folded", "---\nname: >-\n  folded\ndescription: D\n---\n"),
+        ("broken", "no frontmatter"),
+    ] {
+        std::fs::create_dir_all(setup.path(name)).unwrap();
+        setup.write(&format!("{name}/SKILL.md"), content);
+    }
+    let args = "probe folded trip-planner broken --engine claude --runs 1 --format json -q";
+    let args: Vec<&str> = args.split(' ').chain(["stream=skill"]).collect();
+    let (code, out, err) = setup.run(&args);
+    assert_eq!(code, Some(1));
+    assert_eq!(json(&out)[0]["trigger_rate"], 1.0);
+    assert_eq!(json(&out).as_array().unwrap().len(), 1);
+    let at = |text: &str| {
+        err.find(text)
+            .unwrap_or_else(|| panic!("no {text:?} in {err}"))
+    };
+    assert!(at("folded: cannot change the name") < at("1 trials"));
+    assert!(at("broken: ") < at("1 trials"));
+}
+
+#[test]
+fn what_was_paid_for_is_printed_when_a_later_skill_fails() {
+    let setup = Setup::new();
+    for name in ["second", "third"] {
+        std::fs::create_dir_all(setup.path(name)).unwrap();
+        let skill = "---\nname: trip-planner\ndescription: D\n---\n";
+        setup.write(&format!("{name}/SKILL.md"), skill);
+    }
+    // The first skill gets the first four answers.
+    let query = "stream=skill,skill,skill,skill,login,login,login,login";
+    let args = "probe trip-planner second third --engine claude --runs 4 --workers 1";
+    let args: Vec<&str> = args
+        .split(' ')
+        .chain(["--format", "json", "-q", query])
+        .collect();
+    let (code, out, err) = setup.run(&args);
+    assert_eq!(code, Some(1), "{err}");
+    assert_eq!(json(&out).as_array().unwrap().len(), 1, "{out}");
+    assert!(err.contains("second: stopped after 3 of 4 trials"), "{err}");
+    assert!(err.contains("not run: third"), "{err}");
+}
+
+#[test]
+fn a_query_cannot_print_a_line_of_its_own() {
+    let setup = Setup::new();
+    let (_, _, err) = setup.test(&[("stream=text-only\n[PASS] \"x\"", true)], &[]);
+    assert!(err.contains("[FAIL] \"stream=text-only\\n[PASS]"), "{err}");
+    assert!(!err.contains("\n[PASS]"), "{err}");
+}
+
+// ── Keeping tools from running ────────────────────────────────────────
+
+#[test]
+fn a_run_stops_at_once_when_a_tool_has_run() {
+    for stream in ["other-tool-first", "skill"] {
+        let setup = Setup::new();
+        let queries: Vec<String> = (0..20)
+            .map(|i| format!("{i} stream={stream} allowed"))
+            .collect();
+        let queries: Vec<(&str, bool)> = queries.iter().map(|q| (q.as_str(), true)).collect();
+        let (code, out, err) = setup.test(&queries, &["--workers", "1", "--format", "json"]);
+        assert_eq!(code, Some(1), "{err}");
+        assert!(err.contains("claude has run a tool"), "{err}");
+        assert_eq!(out, "");
+        assert!(setup.calls().len() < 5, "{}", setup.calls().len());
+    }
+}
+
+#[test]
+fn managed_settings_that_turn_the_hook_off_are_refused() {
+    let setup = Setup::new();
+    setup.write(
+        "config/remote-settings.json",
+        r#"{"allowManagedHooksOnly": true}"#,
+    );
+    let (code, _, err) = setup.test(&[("stream=skill", true)], &[]);
+    assert_eq!(code, Some(1));
+    assert!(err.contains("cannot keep tools from running"), "{err}");
+    assert!(err.contains("remote-settings.json"), "{err}");
+    assert!(setup.calls().is_empty());
+}
+
+#[test]
+fn hooks_that_are_turned_on_again_give_a_warning() {
+    let setup = Setup::new();
+    setup.write("config/settings.json", r#"{"disableAllHooks": true}"#);
+    let (code, _, err) = setup.test(&[("stream=skill", true)], &[]);
+    assert_eq!(code, Some(0), "{err}");
+    assert!(err.starts_with("warning: disableAllHooks in "), "{err}");
+}
+
+// ── Signals ───────────────────────────────────────────────────────────
+
+/// Starts a run that hangs, with a child process of `claude`, and waits until that is there.
+#[cfg(unix)]
+fn start_hanging(setup: &Setup, more: &[&str]) -> std::process::Child {
+    setup.eval_set(&[("stream=hang child", true), ("b stream=hang", true)]);
+    let args = "test trip-planner --engine claude --eval-set evals.json --runs 1";
+    let child = setup
+        .aigent(
+            &args
+                .split(' ')
+                .chain(more.iter().copied())
+                .collect::<Vec<_>>(),
+        )
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    while !setup.path("bin/heartbeat").exists() && start.elapsed() < Duration::from_secs(20) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    child
+}
+
+#[cfg(unix)]
+fn signal(child: &std::process::Child, signal: libc::c_int) {
+    // SAFETY: `kill` has no memory effects, and the child has not been waited for.
+    assert_eq!(unsafe { libc::kill(child.id() as i32, signal) }, 0);
+}
+
 #[cfg(unix)]
 #[test]
-fn ctrl_c_ends_claude_and_cleans_up() {
-    for signal in ["INT", "TERM"] {
+fn a_signal_ends_claude_and_cleans_up() {
+    use libc::{SIGHUP, SIGINT, SIGQUIT, SIGTERM};
+    // The second ones come at once, as from a shell that closes, or are of another kind.
+    for signals in [
+        &[SIGINT][..],
+        &[SIGQUIT],
+        &[SIGHUP, SIGHUP],
+        &[SIGINT, SIGINT, SIGINT],
+        &[SIGHUP, SIGTERM, SIGINT],
+    ] {
         let setup = Setup::new();
-        setup.eval_set(&[("stream=hang child", true), ("b stream=hang", true)]);
-        let args = "test trip-planner --engine claude --eval-set evals.json";
-        let child = setup
-            .aigent(&args.split(' ').collect::<Vec<_>>())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let start = Instant::now();
-        while !setup.path("bin/heartbeat").exists() && start.elapsed() < Duration::from_secs(20) {
-            std::thread::sleep(Duration::from_millis(10));
+        let child = start_hanging(&setup, &[]);
+        for number in signals {
+            signal(&child, *number);
+            std::thread::sleep(Duration::from_millis(1));
         }
-        let kill = Command::new("/bin/kill")
-            .args([&format!("-{signal}"), &child.id().to_string()])
-            .status();
-        assert!(kill.unwrap().success());
         let output = child.wait_with_output().unwrap();
-        assert_eq!(output.status.code(), Some(130));
-        assert!(String::from_utf8(output.stderr)
-            .unwrap()
-            .contains("interrupted"));
+        assert_eq!(output.status.code(), Some(130), "{signals:?}");
+        let err = String::from_utf8(output.stderr).unwrap();
+        assert!(err.contains("interrupted"), "{err}");
         setup.assert_clean();
         setup.assert_child_ended();
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn ctrl_c_during_the_second_skill_keeps_the_result_of_the_first() {
+    let setup = Setup::new();
+    let args = "probe trip-planner trip-planner --engine claude --runs 1 --format json -q";
+    let args: Vec<&str> = args.split(' ').chain(["stream=skill,hang"]).collect();
+    let child = setup
+        .aigent(&args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    while setup.calls().len() < 2 && start.elapsed() < Duration::from_secs(20) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    signal(&child, libc::SIGINT);
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(130));
+    let out = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(json(&out)[0]["trigger_rate"], 1.0);
+    setup.assert_clean();
+}
+
+/// The handler itself has to end `claude`: here the rest of aigent gets no chance to.
+#[cfg(unix)]
+#[test]
+fn claude_ends_even_if_aigent_is_killed_right_after_a_signal() {
+    let setup = Setup::new();
+    let mut child = start_hanging(&setup, &[]);
+    signal(&child, libc::SIGHUP);
+    std::thread::sleep(Duration::from_millis(1));
+    signal(&child, libc::SIGKILL);
+    child.wait().unwrap();
+    setup.assert_child_ended();
 }
 
 // ── Library ───────────────────────────────────────────────────────────

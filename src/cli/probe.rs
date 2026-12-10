@@ -82,41 +82,34 @@ fn run_claude(
         query,
         should_trigger: None,
     };
+    // Each result is printed as soon as it is there. For several skills the objects are in an
+    // array, which is closed whatever happens.
+    let json = matches!(format, super::Format::Json);
+    let array = json && dirs.len() > 1;
     let skills = dirs.into_iter().map(|dir| (dir, vec![query.clone()]));
-    let mut reports = Vec::new();
-    let ok = super::engine::run(
+    let mut separator = if array { "[\n" } else { "" };
+    let code = super::engine::run(
         "aigent probe",
         options,
         skills.collect(),
         None,
         |report, _| {
-            reports.push(report);
+            if json {
+                let object = serde_json::to_string_pretty(&to_json(&report)).unwrap();
+                println!("{separator}{object}");
+                separator = ",";
+            } else {
+                print!("{separator}{}", format_rate(&report));
+                separator = "\n";
+            }
         },
     );
-    // Highest rate first, as with the lexical engine
-    reports.sort_by(|a, b| rate(b).total_cmp(&rate(a)));
-    match format {
-        super::Format::Text => {
-            let texts: Vec<String> = reports.iter().map(format_rate).collect();
-            print!("{}", texts.join("\n"));
-        }
-        super::Format::Json => {
-            let json: Vec<_> = reports.iter().map(to_json).collect();
-            if json.len() == 1 {
-                println!("{}", serde_json::to_string_pretty(&json[0]).unwrap());
-            } else {
-                println!("{}", serde_json::to_string_pretty(&json).unwrap());
-            }
-        }
+    if array {
+        println!("{}", if separator == "," { "]" } else { "[]" });
     }
-    if !ok {
-        std::process::exit(1);
+    if code != 0 {
+        std::process::exit(code);
     }
-}
-
-fn rate(report: &ProbeReport) -> f64 {
-    let rate = report.results.first().and_then(|r| r.trigger_rate);
-    rate.unwrap_or(-1.0)
 }
 
 /// One flat object, with the names the lexical engine uses where it has the same values.

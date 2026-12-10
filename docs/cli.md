@@ -94,7 +94,7 @@ what "success" means for each command. A wrong command line gives 2, and a run w
 | `init` | Template created | `SKILL.md` already exists or I/O error |
 | `new` | Skill created | Build error |
 | `probe` | At least one result printed | All directories failed to parse |
-| `probe --engine claude` | A rate for every skill | No trial of a skill was decided, or an error |
+| `probe --engine claude` | A rate for every skill | A skill has no decided trial, or an error |
 | `prompt` | Prompt generated | No valid skills found |
 | `properties` | Properties printed | Parse error |
 | `score` | Perfect score (100/100) | Score below 100 |
@@ -877,9 +877,11 @@ Cross-component:
 `probe` and `test` with `--engine claude` measure whether Claude calls the skill. The
 method is that of skill-creator's `run_eval.py`.
 
-> **This costs money or plan usage.** Each trial is a call to a model through the
+> **This costs money or plan usage.** Each trial calls a model through the
 > `claude` CLI, which must be installed and logged in. aigent prints the number of
-> calls (queries × runs) before it starts, and does not ask for confirmation.
+> trials (queries × runs) before it starts, and does not ask for confirmation. A trial is
+> at least one model call. It is more if `claude` repeats a call after an API error or goes
+> on after a reply that was cut, and `claude` may start another call just before aigent ends it.
 >
 > **Results vary between runs.** A model does not always give the same answer, and
 > with the default of 3 runs one different answer moves a rate by a third. Use more
@@ -888,7 +890,7 @@ method is that of skill-creator's `run_eval.py`.
 
 ```
 $ aigent test my-skill/ --eval-set trigger-evals.json --engine claude
-aigent test: 6 model calls (queries: 2, runs of each: 3) with your default model, through claude 2.1.332. They use your Claude plan or API credit.
+aigent test: 6 trials (queries: 2, runs of each: 3), each at least one model call, with your default model, through claude 2.1.332. They use your Claude plan or API credit.
 [PASS] "pull the tables out of this PDF" (triggered 2/3)
       → first tool instead: Bash (1)
 [FAIL] "convert this Markdown text to a PDF" (triggered 3/3)
@@ -902,7 +904,7 @@ claude-opus-5-5, claude 2.1.332
 
 ```
 $ aigent probe my-skill/ --engine claude --runs 5 --query "pull the tables out of this PDF"
-aigent probe: 5 model calls (queries: 1, runs of each: 5) with your default model, through claude 2.1.332. They use your Claude plan or API credit.
+aigent probe: 5 trials (queries: 1, runs of each: 5), each at least one model call, with your default model, through claude 2.1.332. They use your Claude plan or API credit.
 Skill:        my-skill
 Description:  Extracts text and tables from PDF files. ...
 Query:        "pull the tables out of this PDF"
@@ -935,16 +937,34 @@ the message of `claude`.
 - Your own Claude Code setup applies as in any session: personal skills, plugins,
   hooks, MCP servers and settings. If the skill is also installed as a personal skill,
   that one is hidden during the trials. One from a plugin cannot be hidden; aigent
-  warns about it.
-- Nothing that the model asks for is run. `claude` is ended as soon as the trial is
-  decided, but this does not depend on being fast enough: a `PreToolUse` hook for the
-  trials denies every tool call, whatever your permission settings allow. The model sees
-  the same tools as without it. The exception is a hook, plugin or MCP server of your
-  own that acts without being asked by the model, as in any session.
+  warns about it. There is one exception: if you have turned hooks off with
+  `disableAllHooks`, they are on during the trials, yours too, because aigent needs
+  a hook. aigent warns about that.
+- The tools that the model asks for are denied. `claude` is ended as soon as the trial is
+  decided, but the denial does not depend on being fast enough: a `PreToolUse` hook for the
+  trials denies every tool call, also those that your permission settings allow. The
+  model sees the same tools as without it. Your own hooks, plugins and MCP servers may
+  still do things that the model did not ask for, as in any session.
+- The **managed settings** of an organization can turn such a hook off
+  (`allowManagedHooksOnly`, `disableAllHooks`). aigent looks for them on your machine and
+  refuses to start if it finds that. It cannot see settings that `claude` gets from a
+  server for the first time during the run. So it also watches the output of `claude`,
+  and if that shows that a tool has run, the whole run stops with an error. That comes
+  after the fact: the tool has run then.
 - Sessions are not saved, so they do not show up in `claude --resume`.
-- The copy is removed at the end, also after an error or Ctrl-C. If aigent is killed
-  (`kill -9`), the directory `aigent-probe-<16-hex>` stays in the temporary directory.
-  On Unix the `claude` processes of that moment also go on until they have answered.
+- The copy is removed at the end, also after an error, and after Ctrl-C or another signal
+  that ends a program, which also ends `claude` at once. It stays if aigent is killed
+  (`kill -9`), or if you press Ctrl-C again a second or more after the first time, which
+  ends aigent without waiting: then the directory `aigent-probe-<16-hex>` stays in the
+  temporary directory. After `kill -9` on Unix, the `claude` processes of that moment also
+  go on until they have answered.
+
+### Several skills
+
+Every skill is checked before the first trial. One that cannot be read or copied is
+reported and left out; the others are run. Each result is printed as soon as it is there,
+in the order of the arguments. If a run stops early, the skills that were not run are
+named, and the results of those before stay.
 
 ### In a project
 
@@ -956,18 +976,25 @@ with its `CLAUDE.md`, settings, hooks and MCP servers:
 $ aigent test my-skill/ --engine claude --in-project ~/dev/my-app
 ```
 
-- The copy is installed in `<dir>/.claude/skills/<name>-<8-hex>/` and removed at the end,
-  also after an error or Ctrl-C. Nothing else in the project changes. Git ignores the copy.
-  If you work in the project at the same time, Claude may see the copy there too.
+- The copy is installed in `<dir>/.claude/skills/<name>-<8-hex>/`, and removed when a
+  copy in the temporary directory would be (see above). aigent changes nothing else in
+  the project. If `.claude/skills` is missing it is created, and removed at the end, but
+  it can stay behind empty if several runs overlap. The project's own hooks and MCP
+  servers, and `claude` itself, may write where they always do.
+- Git ignores the copy. If you work in the project at the same time, Claude may see it
+  there too. If several runs work on the same skill in the same project, their models see
+  all the copies, and the rates may be too low; aigent warns about that.
 - If the skill is one of the project's own, the original is hidden during the trials.
 - `<dir>` must have a `.claude` directory. Your home directory is refused, as its `.claude`
   holds your personal skills, and so is a `.claude` or `.claude/skills` that is a
   symbolic link.
-- `claude -p` does not ask whether you trust the project, and runs its hooks. Use it only
-  with projects you trust.
+- `claude -p` does not ask whether you trust the project, and runs its hooks, also if the
+  project has `disableAllHooks`. Use it only with projects you trust.
 - **If aigent is killed** (`kill -9`, a crash, a power cut), the copy stays. The next run
-  with `--in-project` there removes it and says so. It removes only directories that hold
-  the marker file `.aigent-probe` with their own name, and whose run is not alive any more.
+  with `--in-project` there, on the same machine, removes it before its first trial and
+  says so. It removes only directories that hold the marker file `.aigent-probe` with
+  their own name and the name of the machine, and whose run is not alive any more. In
+  doubt, the directory stays, and you can remove it yourself.
 
 ### JSON output
 
@@ -1006,7 +1033,7 @@ skill-creator's `improve_description.py` can read it:
 
 `aigent probe --engine claude --format json` gives one object per skill with `name`,
 `description`, `query`, `model`, `claude_version` and the keys above from
-`trigger_rate` to `errors`, without `pass`.
+`trigger_rate` to `errors`, without `pass`. For several skills the objects are in an array.
 
 ### Differences from `run_eval.py`
 
