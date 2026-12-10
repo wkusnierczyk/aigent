@@ -21,6 +21,7 @@ Full Rust API documentation with examples is published at
 | `ScoreResult` | `scorer` | Quality score result with structural and semantic categories |
 | `TestResult` | `tester` | Lexical-match probe result (match category, score, diagnostics, token cost) |
 | `TestSuiteResult` | `test_runner` | Fixture-based test suite result (passed, failed, per-case results) |
+| `TestCaseResult` | `test_runner` | Result of one query (score, passed, `lexical_unreliable` flag, reason) |
 | `ImportResult` | `trigger_set` | Outcome of merging an eval set into `tests.yml` (added, already present, conflicts) |
 | `ImportConflict` | `trigger_set` | Query whose expectation differs between the eval set and `tests.yml` |
 | `ExportResult` | `trigger_set` | Outcome of writing `tests.yml` out as an eval set (count, dropped constraints) |

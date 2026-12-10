@@ -2808,3 +2808,61 @@ fn test_eval_set_modes_take_one_skill() {
     }
     assert!(!dir.join("tests.yml").exists());
 }
+
+// ── Lexical-unreliable queries (#187) ──────────────────────────────
+
+#[test]
+fn test_flags_near_misses_and_paraphrases_as_lexical_unreliable() {
+    let (_parent, dir, set) = trigger_eval_fixture();
+    let output = aigent()
+        .arg("test")
+        .arg(&dir)
+        .arg("--eval-set")
+        .arg(&set)
+        .args(["--format", "json"])
+        .output()
+        .unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let flagged: Vec<&str> = json["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|result| result["lexical_unreliable"].as_bool().unwrap())
+        .map(|result| result["input"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        flagged,
+        [
+            // Paraphrases: the skill is wanted, but no words overlap.
+            "my landlord sent the lease as a scan, can you get me something i can edit?",
+            "here's what I need:\n- copy the wording of the brochure\n- keep the headings\n\nit's only two pages",
+            // Near-misses: the words overlap, but another tool is wanted.
+            "merge these three PDF files into one, don't touch the text",
+            "convert this Markdown text to a PDF",
+            "extract the text columns from users.csv into a table",
+        ]
+    );
+}
+
+#[test]
+fn test_text_output_marks_lexical_unreliable_and_hints() {
+    let (_parent, dir, set) = trigger_eval_fixture();
+    aigent()
+        .arg("test")
+        .arg(&dir)
+        .arg("--eval-set")
+        .arg(&set)
+        .assert()
+        .code(1)
+        .stderr(predicate::str::is_match(
+            r#"\[FAIL\] "convert this Markdown text to a PDF" \(score: [0-9.]+\) \[lexical-unreliable\]"#,
+        ).unwrap())
+        .stderr(predicate::str::is_match(
+            r#""extract the text from report.pdf" \(score: [0-9.]+\)\r?\n"#,
+        ).unwrap())
+        .stderr(predicate::str::contains(
+            "5 lexical-unreliable: word overlap cannot judge these queries; check these with a model-backed run",
+        ))
+        // The model-backed engine does not exist yet, so no flag is named.
+        .stderr(predicate::str::contains("--engine").not());
+}

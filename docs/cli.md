@@ -642,6 +642,37 @@ $ aigent test my-skill/
 2 passed, 0 failed, 2 total
 ```
 
+#### Lexical-unreliable queries
+
+`aigent test` uses the same lexical match as `probe`: it compares words, and does
+not ask a model. Two kinds of queries are known to defeat it, and their results
+are marked `lexical-unreliable`:
+
+| Expected | Lexical match | Typical query |
+|----------|---------------|---------------|
+| `should_match: false` | Strong or Weak | A near-miss: same words, different task |
+| `should_match: true` | None | A paraphrase: same task, different words |
+
+```
+$ aigent test my-skill/
+[PASS] "extract the text from report.pdf" (score: 0.70)
+[FAIL] "convert this Markdown text to a PDF" (score: 0.70) [lexical-unreliable]
+      → expected no match, got match
+
+1 passed, 1 failed, 2 total
+1 lexical-unreliable: word overlap cannot judge these queries; check these with a model-backed run
+```
+
+The mark does not change the result or the exit code: the case still fails. It
+says that the failure may lie in the method and not in the description, so
+confirm with a model-backed run (for example skill-creator's `run_eval.py`)
+before rewording the description to satisfy the probe. A query that matches but
+scores below its `min_score` or `strength` is not marked.
+
+The categories are the ones `probe` reports (Strong ≥ 0.4, Weak ≥ 0.15), not the
+`strength` thresholds of `tests.yml`. In JSON output each entry of `results` has
+a boolean `lexical_unreliable`.
+
 #### Trigger eval sets
 
 skill-creator's `run_eval.py` and `run_loop.py` read trigger queries from a JSON

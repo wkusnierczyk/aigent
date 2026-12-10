@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use crate::errors::{AigentError, Result};
 use crate::parser::read_file_checked;
-use crate::tester;
+use crate::tester::{self, QueryMatch};
 
 /// Result of running a full test suite.
 #[derive(Debug, serde::Serialize)]
@@ -34,9 +34,35 @@ pub struct TestCaseResult {
     pub score: f64,
     /// Whether the test case passed.
     pub passed: bool,
+    /// Whether the lexical probe is known not to judge this query well: a
+    /// near-miss (no match expected, but the words overlap) or a paraphrase
+    /// (match expected, but they do not). Such a result says little about
+    /// whether a model would use the skill. It does not change `passed`.
+    pub lexical_unreliable: bool,
     /// Optional failure reason.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+}
+
+/// Marker for lexical-unreliable queries in text output.
+const LEXICAL_UNRELIABLE: &str = "lexical-unreliable";
+
+/// What to do about lexical-unreliable queries, shown after the results.
+///
+/// No model-backed engine exists yet. When one lands (`--engine`, #190), name
+/// its flag here and in the `test` section of `docs/cli.md`.
+const LEXICAL_UNRELIABLE_HINT: &str =
+    "word overlap cannot judge these queries; check these with a model-backed run";
+
+/// Whether the lexical result for a query is one that word overlap is known
+/// not to predict a model's choice for.
+///
+/// Uses the probe's own categories, not the [`MatchStrength`] thresholds.
+fn is_lexical_unreliable(should_match: bool, query_match: &QueryMatch) -> bool {
+    match query_match {
+        QueryMatch::Strong | QueryMatch::Weak => !should_match,
+        QueryMatch::None => should_match,
+    }
 }
 
 /// Expected match strength for a test query.
@@ -155,7 +181,7 @@ pub(crate) fn run_queries(skill_dir: &Path, queries: &[TriggerQuery]) -> Result<
     for query in queries {
         let probe_result = tester::test_skill(skill_dir, &query.input)?;
 
-        let actual_match = !matches!(probe_result.query_match, tester::QueryMatch::None);
+        let actual_match = !matches!(probe_result.query_match, QueryMatch::None);
         let score = probe_result.score;
 
         let mut case_passed = actual_match == query.should_match;
@@ -194,6 +220,10 @@ pub(crate) fn run_queries(skill_dir: &Path, queries: &[TriggerQuery]) -> Result<
             actual_match,
             score,
             passed: case_passed,
+            lexical_unreliable: is_lexical_unreliable(
+                query.should_match,
+                &probe_result.query_match,
+            ),
             reason,
         });
     }
@@ -247,10 +277,14 @@ pub fn format_text(result: &TestSuiteResult) -> String {
     for case in &result.results {
         let status = if case.passed { "PASS" } else { "FAIL" };
         out.push_str(&format!(
-            "[{status}] \"{input}\" (score: {score:.2})\n",
+            "[{status}] \"{input}\" (score: {score:.2})",
             input = case.input,
             score = case.score,
         ));
+        if case.lexical_unreliable {
+            out.push_str(&format!(" [{LEXICAL_UNRELIABLE}]"));
+        }
+        out.push('\n');
         if let Some(reason) = &case.reason {
             out.push_str(&format!("      → {reason}\n"));
         }
@@ -262,6 +296,17 @@ pub fn format_text(result: &TestSuiteResult) -> String {
         failed = result.failed,
         total = result.passed + result.failed,
     ));
+
+    let unreliable = result
+        .results
+        .iter()
+        .filter(|case| case.lexical_unreliable)
+        .count();
+    if unreliable > 0 {
+        out.push_str(&format!(
+            "{unreliable} {LEXICAL_UNRELIABLE}: {LEXICAL_UNRELIABLE_HINT}\n"
+        ));
+    }
 
     out
 }
@@ -464,6 +509,7 @@ mod tests {
                     actual_match: true,
                     score: 0.75,
                     passed: true,
+                    lexical_unreliable: false,
                     reason: None,
                 },
                 TestCaseResult {
@@ -472,6 +518,7 @@ mod tests {
                     actual_match: false,
                     score: 0.1,
                     passed: false,
+                    lexical_unreliable: true,
                     reason: Some("expected a match, got no match".into()),
                 },
             ],
@@ -480,5 +527,41 @@ mod tests {
         assert!(text.contains("[PASS]"));
         assert!(text.contains("[FAIL]"));
         assert!(text.contains("1 passed, 1 failed"));
+        assert!(text.contains("\"query one\" (score: 0.75)\n"));
+        assert!(text.contains("\"query two\" (score: 0.10) [lexical-unreliable]\n"));
+        assert!(text.contains("1 lexical-unreliable: "));
+    }
+
+    // ── lexical-unreliable ────────────────────────────────────────────
+
+    #[test]
+    fn lexical_unreliable_follows_probe_categories() {
+        for (should_match, query_match, expected) in [
+            (false, QueryMatch::Strong, true),
+            (false, QueryMatch::Weak, true),
+            (false, QueryMatch::None, false),
+            (true, QueryMatch::Strong, false),
+            (true, QueryMatch::Weak, false),
+            (true, QueryMatch::None, true),
+        ] {
+            assert_eq!(
+                is_lexical_unreliable(should_match, &query_match),
+                expected,
+                "should_match: {should_match}, {query_match:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn score_below_minimum_is_not_lexical_unreliable() {
+        let (_parent, dir) = make_skill_with_tests(
+            "my-skill",
+            "---\nname: my-skill\ndescription: Processes PDF files and generates reports. Use when working with documents.\n---\nBody.\n",
+            "queries:\n  - input: \"process PDF files\"\n    should_match: true\n    min_score: 0.99\n",
+        );
+        let result = run_test_suite(&dir).unwrap();
+        assert!(!result.results[0].passed);
+        assert!(!result.results[0].lexical_unreliable);
+        assert!(!format_text(&result).contains("lexical-unreliable"));
     }
 }
