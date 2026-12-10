@@ -30,7 +30,8 @@ src/
 ├── prompt.rs       # XML prompt generation
 ├── assembler.rs    # Skill assembly into plugins
 ├── evals/          # Eval case folders: T001 to T022 (parse, rules, graders, fix, js_regex, legacy)
-├── builder/        # Skill builder: deterministic, llm, template, providers/ (anthropic, google, ollama, openai)
+├── llm/            # LLM provider trait, detection, providers/ (anthropic, google, ollama, openai)
+├── builder/        # Skill builder: deterministic, llm, template
 ├── plugin/         # Plugin validation (manifest, agent, command, hooks, cross-checks)
 ├── yaml_guard.rs   # Limits on untrusted YAML, checked before parsing
 └── fs_util.rs      # Internal file helpers

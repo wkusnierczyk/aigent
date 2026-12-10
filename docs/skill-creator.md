@@ -92,7 +92,7 @@ can pass every check here and still not help; only an output eval says so.
 |---|---|
 | `aigent validate`, `check`, `score`, `format`, `build`, `doc`, `validate --evals`, `validate-plugin` | Free. No model is called |
 | `aigent probe` and `aigent test` (lexical), `--eval-set`, `--import`, `--export`, `--generate` | Free |
-| `aigent new` with an API key set | One call to the provider. `--no-llm` avoids it |
+| `aigent new` with an API key set | One or more calls to the provider. `aigent --no-llm new` avoids them |
 | `aigent test --generate --llm` | One call to the provider for each skill without `tests.yml` |
 | `aigent probe` or `test` with `--engine claude` | **Queries x runs trials, each at least one model call**, on your Claude plan or API credit (aigent prints the number first, and does not ask) |
 | skill-creator, writing a skill, running test prompts, grading, reviewing | **Plan usage.** The whole workflow is Claude working: every test prompt runs twice (with and without the skill), and graders and analysers are further subagents |

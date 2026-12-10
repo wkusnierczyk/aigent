@@ -106,6 +106,21 @@ what "success" means for each command. A wrong command line gives 2, and a run w
 | `validate` | No errors | Errors found (warnings do not affect exit code) |
 | `validate-plugin` | No errors | Errors found in manifest, hooks, agents, commands, skills, eval cases, or cross-component checks |
 
+## Global options
+
+Options that go before the subcommand and apply to every command.
+
+<table>
+<tr><th width="280">Option</th><th>Description</th></tr>
+<tr><td><code>--no-llm</code></td><td>Never use the configured LLM provider (<code>ANTHROPIC_API_KEY</code>, <code>OPENAI_API_KEY</code>, <code>GOOGLE_API_KEY</code>, <code>OLLAMA_HOST</code>); give the deterministic result</td></tr>
+</table>
+
+`--no-llm` is accepted before the subcommand only (`aigent --no-llm new "..."`); after it
+(`aigent new "..." --no-llm`) it is an error. Commands that use no LLM accept it and ignore it.
+Combined with `--llm` (`test --generate --llm`) it is an error. It concerns the configured
+provider, not `--engine claude`. Provider detection is shared: Anthropic, OpenAI, Google,
+Ollama, in that order.
+
 ## Command flags
 
 ### `build` (assembly) flags
@@ -175,7 +190,6 @@ Create a skill from natural language.
 <tr><td><code>--interactive, -i</code></td><td>Step-by-step confirmation mode</td></tr>
 <tr><td><code>--minimal</code></td><td>Skip scaffolding of <code>examples/</code> and <code>scripts/</code></td></tr>
 <tr><td><code>--name &lt;name&gt;</code></td><td>Override the derived skill name</td></tr>
-<tr><td><code>--no-llm</code></td><td>Force deterministic mode (no LLM)</td></tr>
 </table>
 
 ### `probe` flags
@@ -203,7 +217,7 @@ skill-creator's trigger eval sets.
 <tr><td><code>--force</code></td><td>Let <code>--export</code> overwrite an existing file</td></tr>
 <tr><td><code>--format &lt;format&gt;</code></td><td>Output format: <code>text</code> or <code>json</code></td></tr>
 <tr><td><code>--generate</code></td><td>Generate a template <code>tests.yml</code> for skills that lack one</td></tr>
-<tr><td><code>--llm</code></td><td>With <code>--generate</code>, draft the queries with an LLM provider</td></tr>
+<tr><td><code>--llm</code></td><td>With <code>--generate</code>, draft the queries with an LLM provider (an error with the global <code>--no-llm</code>)</td></tr>
 <tr><td><code>--import &lt;file&gt;</code></td><td>Merge a trigger eval set into <code>tests.yml</code>, creating it if missing</td></tr>
 <tr><td><code>--recursive</code></td><td>Discover skills recursively</td></tr>
 </table>
@@ -435,10 +449,10 @@ description: Describe what this skill does and when to use it
 ### `new` — Create a skill from natural language
 
 Creates a complete skill directory with `SKILL.md` from a purpose description.
-Uses LLM when an API key is available, or `--no-llm` for deterministic mode.
+Uses LLM when an API key is available, or the global `--no-llm` option for deterministic mode.
 
 ```
-$ aigent new "Extract text from PDF files" --no-llm
+$ aigent --no-llm new "Extract text from PDF files"
 Created skill 'extracting-text-pdf-files' at extracting-text-pdf-files
 ```
 

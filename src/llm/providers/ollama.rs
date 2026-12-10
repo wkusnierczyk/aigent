@@ -2,8 +2,8 @@ use std::env;
 
 use serde::{Deserialize, Serialize};
 
-use crate::builder::llm::LlmProvider;
 use crate::errors::{AigentError, Result};
+use crate::llm::LlmProvider;
 
 /// Default model for Ollama (a small model that runs on one local GPU).
 ///

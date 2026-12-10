@@ -1,45 +1,7 @@
 use crate::builder::ClarityAssessment;
 use crate::errors::{AigentError, Result};
 
-use super::providers::{anthropic, google, ollama, openai};
-
-/// Trait for LLM text generation providers.
-///
-/// Synchronous, not async. Each provider implements this with `ureq`.
-/// Provider structs hold the API key and model configuration.
-pub trait LlmProvider: Send + Sync {
-    /// Generate a text response given a system prompt and user message.
-    fn generate(&self, system: &str, user: &str) -> Result<String>;
-
-    /// A short description of the provider and model, for messages to the user.
-    fn label(&self) -> String {
-        "an LLM provider".to_string()
-    }
-}
-
-/// Detect an available LLM provider from environment variables.
-///
-/// Checks in priority order: Anthropic, OpenAI, Google, Ollama.
-/// Returns `None` for deterministic mode (no provider available).
-///
-/// No network probes — detection is purely env-var based. Ollama requires
-/// `OLLAMA_HOST` to be explicitly set (opt-in).
-#[must_use]
-pub fn detect_provider() -> Option<Box<dyn LlmProvider>> {
-    if let Some(p) = anthropic::AnthropicProvider::from_env() {
-        return Some(Box::new(p));
-    }
-    if let Some(p) = openai::OpenAiProvider::from_env() {
-        return Some(Box::new(p));
-    }
-    if let Some(p) = google::GoogleProvider::from_env() {
-        return Some(Box::new(p));
-    }
-    if let Some(p) = ollama::OllamaProvider::from_env() {
-        return Some(Box::new(p));
-    }
-    None
-}
+pub use crate::llm::{detect_provider, LlmProvider};
 
 /// Derive a skill name using an LLM provider.
 ///
@@ -196,17 +158,6 @@ mod tests {
         let provider = MockProvider::new("hello world");
         let result = provider.generate("system", "user").unwrap();
         assert_eq!(result, "hello world");
-    }
-
-    #[test]
-    fn detect_provider_returns_none_when_no_env_vars() {
-        // In test environment, no API keys should be set.
-        // This test may fail if the runner has API keys — that's acceptable.
-        // The purpose is to verify the detection logic path.
-        let result = detect_provider();
-        // We can't assert None here because the test environment might have
-        // API keys set. Instead, we just verify it doesn't panic.
-        let _ = result;
     }
 
     #[test]

@@ -36,6 +36,10 @@ pub struct Cli {
     /// Show project information
     #[arg(long)]
     about: bool,
+
+    /// Never use the configured LLM provider (an API key or OLLAMA_HOST); give the deterministic result. Goes before the subcommand
+    #[arg(long)]
+    no_llm: bool,
 }
 
 /// Output format for validation results.
@@ -184,9 +188,9 @@ enum Commands {
         /// Output directory
         #[arg(long)]
         dir: Option<PathBuf>,
-        /// Force deterministic mode (no LLM)
-        #[arg(long)]
-        no_llm: bool,
+        /// Moved: `--no-llm` is now a global option (`aigent --no-llm new ...`)
+        #[arg(long = "no-llm", hide = true)]
+        moved_no_llm: bool,
         /// Interactive mode with step-by-step confirmation
         #[arg(long, short = 'i')]
         interactive: bool,
@@ -374,10 +378,19 @@ pub fn run(cli: Cli) {
             purpose,
             name,
             dir,
-            no_llm,
+            moved_no_llm,
             interactive,
             minimal,
-        }) => new::run(purpose, name, dir, no_llm, interactive, minimal),
+        }) => {
+            if moved_no_llm {
+                eprintln!(
+                    "aigent new: --no-llm is a global option now and goes before the subcommand: \
+                     `aigent --no-llm new ...`"
+                );
+                std::process::exit(2);
+            }
+            new::run(purpose, name, dir, cli.no_llm, interactive, minimal)
+        }
         Some(Commands::Doc {
             skill_dirs,
             output,
@@ -403,7 +416,13 @@ pub fn run(cli: Cli) {
             engine,
             llm,
             force,
-        }) => test::run(skill_dirs, format, recursive, mode, &engine, llm, force),
+        }) => {
+            if llm && cli.no_llm {
+                eprintln!("aigent test: --llm and --no-llm contradict each other; use one");
+                std::process::exit(1);
+            }
+            test::run(skill_dirs, format, recursive, mode, &engine, llm, force)
+        }
         Some(Commands::Upgrade {
             skill_dir,
             apply,

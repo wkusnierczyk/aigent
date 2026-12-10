@@ -98,8 +98,15 @@ Full Rust API documentation with examples is published at
 | `validate_command(&Path) -> Vec<Diagnostic>` | `plugin` | Validate command `.md` file |
 | `validate_cross_component(&Path) -> Vec<Diagnostic>` | `plugin` | Run cross-component consistency checks |
 
+## LLM support
+
+`aigent::llm` holds the provider trait, the providers (`llm::providers`) and detection:
+`detect_provider() -> Option<Box<dyn LlmProvider>>` and `resolve_provider(no_llm: bool)`, which
+returns `None` when `no_llm` is set (the library form of the global `--no-llm`). The old paths
+`builder::llm::{LlmProvider, detect_provider}` and `builder::providers` still work.
+
 ## Traits
 
 | Trait | Module | Description |
 |-------|--------|-------------|
-| `LlmProvider` | `builder::llm` | Text generation provider interface (`generate(system, user) -> Result<String>`, `label() -> String`) |
+| `LlmProvider` | `llm` (re-exported at `builder::llm` and the crate root) | Text generation provider interface (`generate(system, user) -> Result<String>`, `label() -> String`) |

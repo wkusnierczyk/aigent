@@ -113,7 +113,7 @@ cargo install --path .
 aigent init my-skill/
 
 # Create a skill from a description
-aigent new "Process PDF files and extract text" --no-llm
+aigent --no-llm new "Process PDF files and extract text"
 
 # Validate (from inside a skill directory — path defaults to .)
 cd my-skill/
@@ -266,21 +266,24 @@ independently falls back to deterministic on LLM failure.
 ### Available models
 
 The default model of each provider is a documented constant in the code
-(`DEFAULT_MODEL` in `src/builder/providers/`, one file per provider), kept
+(`DEFAULT_MODEL` in `src/llm/providers/`, one file per provider), kept
 current there rather than repeated here. Set the override variable to use
 another model.
 
 | Provider | Environment Variable | Default Model | Override Variable |
 |----------|---------------------|---------------|-------------------|
-| Anthropic | `ANTHROPIC_API_KEY` | `DEFAULT_MODEL` in [`anthropic.rs`](src/builder/providers/anthropic.rs) | `ANTHROPIC_MODEL` |
-| OpenAI | `OPENAI_API_KEY` | `DEFAULT_MODEL` in [`openai.rs`](src/builder/providers/openai.rs) | `OPENAI_MODEL` |
-| Google | `GOOGLE_API_KEY` | `DEFAULT_MODEL` in [`google.rs`](src/builder/providers/google.rs) | `GOOGLE_MODEL` |
-| Ollama | `OLLAMA_HOST` | `DEFAULT_MODEL` in [`ollama.rs`](src/builder/providers/ollama.rs) | `OLLAMA_MODEL` |
+| Anthropic | `ANTHROPIC_API_KEY` | `DEFAULT_MODEL` in [`anthropic.rs`](src/llm/providers/anthropic.rs) | `ANTHROPIC_MODEL` |
+| OpenAI | `OPENAI_API_KEY` | `DEFAULT_MODEL` in [`openai.rs`](src/llm/providers/openai.rs) | `OPENAI_MODEL` |
+| Google | `GOOGLE_API_KEY` | `DEFAULT_MODEL` in [`google.rs`](src/llm/providers/google.rs) | `GOOGLE_MODEL` |
+| Ollama | `OLLAMA_HOST` | `DEFAULT_MODEL` in [`ollama.rs`](src/llm/providers/ollama.rs) | `OLLAMA_MODEL` |
 
 OpenAI-compatible endpoints (vLLM, LM Studio, etc.) are supported via
 `OPENAI_API_BASE` or `OPENAI_BASE_URL`.
 
-Use `--no-llm` to force deterministic mode regardless of available providers.
+Use the global option `--no-llm`, before the subcommand (`aigent --no-llm new ...`), to ignore the
+configured providers and give the deterministic result. It does not combine with `--llm`. It
+covers the provider configured above, not `--engine claude`. Commands that use no LLM accept it and
+ignore it. (Before 0.11.0 it was an option of `new`: `aigent new ... --no-llm` is now an error.)
 
 ## Compliance
 

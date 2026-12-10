@@ -41,6 +41,8 @@ pub mod formatter;
 pub(crate) mod fs_util;
 /// Semantic lint checks for skill quality improvement.
 pub mod linter;
+/// Shared LLM support: provider trait, providers and detection.
+pub mod llm;
 /// Data model for SKILL.md frontmatter properties.
 pub mod models;
 /// SKILL.md frontmatter parser.
