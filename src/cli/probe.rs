@@ -21,7 +21,11 @@ pub(crate) fn run(
         match aigent::test_skill(dir, &query) {
             Ok(result) => results.push(result),
             Err(e) => {
-                eprintln!("aigent probe: {}: {e}", dir.display());
+                eprintln!(
+                    "aigent probe: {}: {e}",
+                    super::shown(dir),
+                    e = super::error(&e)
+                );
                 had_errors = true;
             }
         }

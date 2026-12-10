@@ -120,7 +120,11 @@ pub(crate) fn run(
 ) -> i32 {
     let mut code = 0;
     let error = |dir: &Path, e: &AigentError| {
-        eprintln!("{command}: {}: {}", dir.display(), one_line(&e.to_string()));
+        eprintln!(
+            "{command}: {}: {}",
+            super::shown(dir),
+            one_line(&e.to_string())
+        );
         FAILED
     };
     // Before anything is paid for
@@ -202,9 +206,7 @@ pub(crate) fn run(
                 error(&dir, &e);
                 code = failed();
                 if matches!(e, AigentError::ProbeStopped { .. }) {
-                    let rest: Vec<String> = skills
-                        .map(|(_, dir, _)| dir.display().to_string())
-                        .collect();
+                    let rest: Vec<String> = skills.map(|(_, dir, _)| super::shown(dir)).collect();
                     if !rest.is_empty() {
                         eprintln!("{command}: not run: {}", rest.join(", "));
                     }

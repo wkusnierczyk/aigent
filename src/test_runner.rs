@@ -297,7 +297,7 @@ pub fn format_text(result: &TestSuiteResult) -> String {
         }
         out.push('\n');
         if let Some(reason) = &case.reason {
-            out.push_str(&format!("      → {reason}\n"));
+            out.push_str(&format!("      → {}\n", one_line(reason)));
         }
     }
 

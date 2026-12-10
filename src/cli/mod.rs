@@ -497,6 +497,32 @@ fn require_llm_provider(command: &str) -> Box<dyn aigent::llm::LlmProvider> {
     })
 }
 
+/// A path for a line of text output. A folder or file name may hold any character, also the
+/// control characters that move the cursor or clear the screen: they are shown as escapes.
+pub(crate) fn shown(path: impl AsRef<std::path::Path>) -> String {
+    aigent::probe::one_line(&path.as_ref().display().to_string())
+}
+
+/// A message for one line of text output. Messages quote the files they are about and the replies
+/// of models, so control characters are shown as escapes.
+pub(crate) fn line(message: impl std::fmt::Display) -> String {
+    aigent::probe::one_line(&message.to_string())
+}
+
+/// Text of several lines, such as a diff, for text output: only line breaks and tabs stay.
+pub(crate) fn lines(text: impl std::fmt::Display) -> String {
+    aigent::diagnostics::escape_lines(&text.to_string())
+}
+
+/// An error for text output. A list of validation problems has a line for each, and each is
+/// escaped by itself; every other error is one line.
+pub(crate) fn error(e: &aigent::AigentError) -> String {
+    match e {
+        aigent::AigentError::Validation { .. } => e.to_string(),
+        _ => line(e),
+    }
+}
+
 /// If path points to a SKILL.md file, resolve to its parent directory.
 fn resolve_skill_dir(path: &std::path::Path) -> PathBuf {
     if path.is_file() {
@@ -542,18 +568,18 @@ fn fix_eval_cases(dir: &std::path::Path) {
     let fixes = aigent::fix_cases(dir);
     if !fixes.applied.is_empty() {
         let count = fixes.applied.len();
-        eprintln!(
-            "Applied {count} fix(es) to eval cases in {}:",
-            dir.display()
-        );
+        eprintln!("Applied {count} fix(es) to eval cases in {}:", shown(dir));
         for fix in &fixes.applied {
-            eprintln!("  {fix}");
+            eprintln!("  {fix}", fix = line(fix));
         }
     }
     if let Some(reason) = &fixes.skipped {
-        eprintln!("note: {reason}");
+        eprintln!("note: {reason}", reason = line(reason));
     }
     for failure in &fixes.failed {
-        eprintln!("warning: could not apply a fix: {failure}");
+        eprintln!(
+            "warning: could not apply a fix: {failure}",
+            failure = line(failure)
+        );
     }
 }

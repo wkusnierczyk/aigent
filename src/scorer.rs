@@ -16,6 +16,7 @@ use serde::Serialize;
 use crate::diagnostics::{Diagnostic, ValidationTarget};
 use crate::linter;
 use crate::models::SkillProperties;
+use crate::probe::one_line;
 use crate::validator;
 
 /// Points per passing structural check.
@@ -338,6 +339,8 @@ fn all_quality_checks_failed() -> CategoryResult {
 }
 
 /// Format a `ScoreResult` as human-readable text.
+///
+/// The messages quote the skill's files, so control characters in them are shown as escapes.
 #[must_use]
 pub fn format_text(result: &ScoreResult) -> String {
     let mut out = String::new();
@@ -350,10 +353,10 @@ pub fn format_text(result: &ScoreResult) -> String {
     ));
     for check in &result.structural.checks {
         let status = if check.passed { "PASS" } else { "FAIL" };
-        let display_label = check.display_label();
+        let display_label = one_line(check.display_label());
         out.push_str(&format!("  [{status}] {display_label}\n"));
         if let Some(msg) = &check.message {
-            out.push_str(&format!("         {msg}\n"));
+            out.push_str(&format!("         {}\n", one_line(msg)));
         }
     }
 
@@ -363,10 +366,10 @@ pub fn format_text(result: &ScoreResult) -> String {
     ));
     for check in &result.quality.checks {
         let status = if check.passed { "PASS" } else { "FAIL" };
-        let display_label = check.display_label();
+        let display_label = one_line(check.display_label());
         out.push_str(&format!("  [{status}] {display_label}\n"));
         if let Some(msg) = &check.message {
-            out.push_str(&format!("         {msg}\n"));
+            out.push_str(&format!("         {}\n", one_line(msg)));
         }
     }
 

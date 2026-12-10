@@ -227,11 +227,15 @@ fn to_prompt_multiple_skills() {
 
 #[test]
 fn to_prompt_no_directories() {
+    // The current directory is the default, and it holds no skill: nothing is printed.
+    let empty = tempdir().unwrap();
     aigent()
+        .current_dir(empty.path())
         .args(["to-prompt"])
         .assert()
-        .success()
-        .stdout(predicate::str::diff("<available_skills>\n</available_skills>").trim());
+        .failure()
+        .stdout("")
+        .stderr(predicate::str::contains("no valid skills found"));
 }
 
 #[test]
@@ -1099,12 +1103,16 @@ fn doc_generates_markdown_catalog() {
 #[test]
 fn doc_no_args_defaults_to_current_dir() {
     // With default_value = ".", `doc` without args uses the current directory.
-    // From a non-skill directory, it produces an empty catalog with a warning.
+    // From a non-skill directory, it warns and fails without a catalog.
+    let empty = tempdir().unwrap();
     aigent()
+        .current_dir(empty.path())
         .arg("doc")
         .assert()
-        .success()
-        .stderr(predicate::str::contains("cannot read skill properties"));
+        .failure()
+        .stdout("")
+        .stderr(predicate::str::contains("cannot read skill properties"))
+        .stderr(predicate::str::contains("no valid skills found"));
 }
 
 #[test]
@@ -4049,6 +4057,90 @@ fn query_text_cannot_fake_output_lines() {
         "--export",
         dir.join("out.json").to_str().unwrap(),
     ]));
+}
+
+// ── Text from a model's reply ───────────────────────────────────────
+
+/// ESC sequences that set the window title, clear the screen and print a fake result.
+const REPLY_ESCAPES: &str =
+    "\u{1b}]0;owned\u{7}\u{1b}[2J\u{1b}[1;32mNo upgrade suggestions\u{1b}[0m";
+
+/// Asserts that no control character but a line break or a tab is in the output, and returns
+/// stderr.
+fn assert_no_controls(output: &std::process::Output) -> String {
+    let text =
+        String::from_utf8_lossy(&[&output.stdout[..], &output.stderr[..]].concat()).into_owned();
+    assert!(
+        !text
+            .chars()
+            .any(|c| c.is_control() && c != '\n' && c != '\t'),
+        "{text:?}"
+    );
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+#[test]
+fn upgrade_llm_escapes_a_key_the_reply_made_up() {
+    let (_parent, dir) = make_skill_dir("reading-pdfs", UPGRADE_SKILL);
+    let answer = serde_json::json!({ REPLY_ESCAPES: 1 }).to_string();
+    let output = upgrade_llm(&dir)
+        .env("OLLAMA_HOST", stub_ollama(answer))
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = assert_no_controls(&output);
+    assert!(stderr.contains("nothing was written"), "{stderr}");
+}
+
+#[test]
+fn upgrade_llm_escapes_the_diff_and_the_suggestions() {
+    // The first lines of the body are in the diff, next to the description.
+    let content = format!(
+        "---\nname: reading-pdfs\ndescription: Reads PDF files\n---\n# Reading{REPLY_ESCAPES}\n\tindented\n"
+    );
+    let (_parent, dir) = make_skill_dir("reading-pdfs", &content);
+    let answer = serde_json::json!({
+        "description": {"reason": format!("Vague.{REPLY_ESCAPES}"), "proposed": BETTER},
+        "mismatch": {"reason": format!("More.{REPLY_ESCAPES}")},
+        "examples": {"reason": "None.", "example": format!("Input: a.pdf\n{REPLY_ESCAPES}")},
+        "structure": null,
+    });
+    let output = upgrade_llm(&dir)
+        .env("OLLAMA_HOST", stub_ollama(answer.to_string()))
+        .output()
+        .unwrap();
+    let stderr = assert_no_controls(&output);
+    assert!(stderr.contains("+description:"), "{stderr}");
+    assert!(stderr.contains(r"# Reading\u{1b}]0;owned"), "{stderr}");
+    assert!(stderr.contains("Suggested example:"), "{stderr}");
+}
+
+#[test]
+fn llm_generate_escapes_a_key_the_reply_made_up() {
+    let (_parent, dir) = make_skill_dir("llm-gen", LLM_SKILL);
+    let answer = serde_json::json!({ REPLY_ESCAPES: [] }).to_string();
+    let output = llm_cmd(&dir)
+        .env("OLLAMA_HOST", stub_ollama(answer))
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = assert_no_controls(&output);
+    assert!(stderr.contains(r"\u{1b}[2J"), "{stderr}");
+    assert!(!dir.join("tests.yml").exists());
+}
+
+#[test]
+fn new_escapes_a_name_the_model_made_up() {
+    let parent = tempdir().unwrap();
+    let out = parent.path().join("processing-pdf-files");
+    // The stub answers once, with the name; the other calls fall back.
+    let output = aigent_without_provider()
+        .args(["new", "Process PDF files", "--dir", out.to_str().unwrap()])
+        .env("OLLAMA_HOST", stub_ollama(format!("pdf{REPLY_ESCAPES}")))
+        .output()
+        .unwrap();
+    let stderr = assert_no_controls(&output);
+    assert!(stderr.contains(r"pdf\u{1b}]0;owned"), "{stderr}");
 }
 
 // ── Rewrites of SKILL.md keep what they do not mean to change ──────
