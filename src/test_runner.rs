@@ -573,8 +573,8 @@ mod tests {
         let deep = format!("queries: {}", "[".repeat(100_000));
         let err = parse_queries(&deep).unwrap_err();
         assert!(err.to_string().contains("nested too deeply"), "{err}");
-        // A long file is fine.
-        let query = "  - input: \"add up [these]\"\n    should_match: true\n";
+        // A long file is fine, whatever its text.
+        let query = "  - input: \"Explain the [ character\"\n    should_match: true\n";
         let long = format!("queries:\n{}", query.repeat(1000));
         assert_eq!(parse_queries(&long).unwrap().len(), 1000);
     }

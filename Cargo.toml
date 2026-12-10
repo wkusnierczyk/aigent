@@ -29,6 +29,8 @@ serde_yaml_ng = "0.10"
 similar = "2"
 thiserror = "2"
 unicode-normalization = "0.1"
+# The parser inside serde_yaml_ng; used to measure nesting before that parses a file.
+unsafe-libyaml = "0.2.11"
 ureq = { version = "3", features = ["json"] }
 notify = { version = "8", optional = true }
 
