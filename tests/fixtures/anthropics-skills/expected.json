@@ -1,0 +1,83 @@
+{
+  "excluded": {
+    "doc-coauthoring": "no LICENSE.txt and no license field upstream"
+  },
+  "skills": {
+    "academy-guide": [
+      "I001",
+      "I002",
+      "I003"
+    ],
+    "algorithmic-art": [
+      "I003"
+    ],
+    "brand-guidelines": [
+      "I002",
+      "I003"
+    ],
+    "canvas-design": [
+      "I001",
+      "I003"
+    ],
+    "claude-api": [
+      "E007",
+      "E011",
+      "I002",
+      "I003",
+      "W002"
+    ],
+    "discernment-nudge": [
+      "I001",
+      "I002",
+      "I003"
+    ],
+    "docx": [
+      "I003"
+    ],
+    "frontend-design": [
+      "I002",
+      "I003"
+    ],
+    "internal-comms": [
+      "I001",
+      "I003"
+    ],
+    "mcp-builder": [
+      "I003"
+    ],
+    "pdf": [
+      "I003"
+    ],
+    "pptx": [
+      "I003"
+    ],
+    "skill-creator": [
+      "I003"
+    ],
+    "slack-gif-creator": [
+      "I001",
+      "I003"
+    ],
+    "template": [
+      "E009",
+      "I002",
+      "I003"
+    ],
+    "theme-factory": [
+      "I001",
+      "I002",
+      "I003"
+    ],
+    "web-artifacts-builder": [
+      "I003"
+    ],
+    "webapp-testing": [
+      "I002",
+      "I003"
+    ],
+    "xlsx": [
+      "I001",
+      "I003"
+    ]
+  }
+}

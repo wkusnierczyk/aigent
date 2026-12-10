@@ -40,12 +40,21 @@ fn contains_xml_tags(s: &str) -> bool {
 }
 
 /// Returns the set of known keys for the given validation target.
+///
+/// `metadata` is a field of the Agent Skills specification, but the parser
+/// does not list it in `KNOWN_KEYS` (it keeps the key in the extra-metadata
+/// map), so it is added here for the `standard` and `claude-code` targets.
 #[must_use]
 pub fn known_keys_for(target: ValidationTarget) -> Vec<&'static str> {
     match target {
-        ValidationTarget::Standard => KNOWN_KEYS.to_vec(),
+        ValidationTarget::Standard => {
+            let mut keys = KNOWN_KEYS.to_vec();
+            keys.push("metadata");
+            keys
+        }
         ValidationTarget::ClaudeCode => {
             let mut keys = KNOWN_KEYS.to_vec();
+            keys.push("metadata");
             keys.extend_from_slice(CLAUDE_CODE_KEYS);
             keys
         }
@@ -368,8 +377,17 @@ pub fn validate_with_target(dir: &Path, target: ValidationTarget) -> Vec<Diagnos
         Err(e) => return vec![Diagnostic::new(Severity::Error, E000, e.to_string())],
     };
 
+    validate_content(&content, dir, target)
+}
+
+/// Validate `SKILL.md` text as if it were the file in `dir`.
+///
+/// The directory is used for its name only; nothing is read from it.
+/// Returns a list of diagnostics (empty = valid).
+#[must_use]
+pub fn validate_content(content: &str, dir: &Path, target: ValidationTarget) -> Vec<Diagnostic> {
     // 3. Parse frontmatter.
-    let (metadata, body) = match parse_frontmatter(&content) {
+    let (metadata, body) = match parse_frontmatter(content) {
         Ok(result) => result,
         Err(e) => return vec![Diagnostic::new(Severity::Error, E000, e.to_string())],
     };
@@ -1001,6 +1019,51 @@ mod tests {
             warnings.is_empty(),
             "argument-hint should not warn with claude-code target, got: {warnings:?}"
         );
+    }
+
+    #[test]
+    fn every_current_claude_code_field_known_with_claude_code_target() {
+        for key in [
+            "when_to_use",
+            "argument-hint",
+            "arguments",
+            "disable-model-invocation",
+            "user-invocable",
+            "disallowed-tools",
+            "model",
+            "effort",
+            "context",
+            "agent",
+            "background",
+            "hooks",
+            "paths",
+            "shell",
+        ] {
+            let meta = make_metadata(&[("name", "test"), ("description", "desc"), (key, "x")]);
+            let cc = validate_metadata_with_target(&meta, None, ValidationTarget::ClaudeCode);
+            assert!(
+                !cc.iter().any(|d| d.is_warning() && d.message.contains(key)),
+                "{key} should be known with claude-code target"
+            );
+            let std = validate_metadata_with_target(&meta, None, ValidationTarget::Standard);
+            assert!(
+                std.iter()
+                    .any(|d| d.is_warning() && d.message.contains(key)),
+                "{key} should warn with standard target"
+            );
+        }
+    }
+
+    #[test]
+    fn spec_metadata_field_known_for_standard_and_claude_code() {
+        let meta = make_metadata(&[("name", "test"), ("description", "desc"), ("metadata", "x")]);
+        for target in [ValidationTarget::Standard, ValidationTarget::ClaudeCode] {
+            let diags = validate_metadata_with_target(&meta, None, target);
+            assert!(
+                !diags.iter().any(|d| d.is_warning()),
+                "metadata should be known for {target:?}, got: {diags:?}"
+            );
+        }
     }
 
     #[test]

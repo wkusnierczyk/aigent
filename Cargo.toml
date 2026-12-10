@@ -1,6 +1,6 @@
 [package]
 name = "aigent"
-version = "0.7.1"
+version = "0.11.0"
 edition = "2021"
 license = "Apache-2.0"
 description = "A library, CLI, and Claude plugin for managing agent skill definitions"
@@ -8,6 +8,8 @@ repository = "https://github.com/wkusnierczyk/aigent"
 authors = ["Wacław Kuśnierczyk"]
 keywords = ["ai", "agent", "skills", "claude", "llm"]
 categories = ["command-line-utilities", "development-tools"]
+# Not needed to build the crate. The test targets read the fixtures, so they go too.
+exclude = ["/.claude", "/.github", "/graphics", "/tests"]
 
 [lib]
 name = "aigent"
@@ -29,6 +31,20 @@ thiserror = "2"
 unicode-normalization = "0.1"
 ureq = { version = "3", features = ["json"] }
 notify = { version = "8", optional = true }
+
+# Ending the process tree of a `claude -p` trial and stopping on Ctrl-C (src/probe/process.rs).
+# Both crates are in the dependency tree anyway, through ureq and clap.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Console",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+] }
 
 [features]
 watch = ["notify"]

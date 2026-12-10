@@ -6,9 +6,9 @@ description: >-
   markdown body following the Anthropic agent skill specification. Use when
   creating new skills, generating SKILL.md files, or scaffolding skill
   directories.
-allowed-tools: Bash(aigent *), Bash(command -v *), Write, Read, Glob
-argument-hint: "[skill-description]"
 context: fork
+allowed-tools: Bash(aigent new *), Bash(aigent --no-llm new *), Bash(aigent init *), Bash(aigent validate *), Bash(command -v *), Write, Read, Glob
+argument-hint: "[skill-description]"
 ---
 
 # Skill Builder
@@ -37,7 +37,8 @@ If `aigent` is on `$PATH`, use the CLI for authoritative skill generation:
 
 3. If validation reports errors, fix the SKILL.md and re-validate.
 
-Use `--no-llm` to force deterministic mode (no API keys needed).
+Use the global `--no-llm` option, before the subcommand (`aigent --no-llm new "<purpose>" --dir ...`),
+to force deterministic mode (no API keys needed). It is not accepted after `new`.
 Use `--name <name>` to override the derived skill name.
 
 The CLI defaults to outputting in `./<name>/` in the current directory. The

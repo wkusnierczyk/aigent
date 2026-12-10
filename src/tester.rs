@@ -1,9 +1,10 @@
 //! Skill tester and previewer for evaluation-driven development.
 //!
-//! Simulates how Claude would discover and activate a skill given a sample
-//! user query. Shows what metadata would be injected into the system prompt
-//! and identifies potential issues (description mismatch, broken references,
-//! token budget).
+//! Measures the lexical match between a sample user query and a skill's name and
+//! description (stemmed word overlap, a small synonym table and trigger-phrase
+//! words). The result is a repeatable text-similarity score, not a prediction
+//! of whether a model would use the skill: it gives the same answer on every
+//! model. Also reports validation issues, broken references and token cost.
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -29,7 +30,7 @@ pub struct TestResult {
     pub description: String,
     /// The test query provided by the user.
     pub query: String,
-    /// Whether the description appears relevant to the query.
+    /// Lexical match category for the query (word overlap, not model behaviour).
     pub query_match: QueryMatch,
     /// Numeric match score (0.0–1.0) from the weighted formula.
     pub score: f64,
@@ -43,7 +44,10 @@ pub struct TestResult {
     pub properties: SkillProperties,
 }
 
-/// Describes how well the skill description matches a test query.
+/// Describes the lexical match between a skill description and a test query.
+///
+/// This is a text-overlap category, not a prediction that a model will use
+/// the skill.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QueryMatch {
     /// Strong match: weighted score ≥ 0.4.
@@ -56,15 +60,15 @@ pub enum QueryMatch {
 
 /// Test a skill against a sample user query.
 ///
-/// Simulates skill discovery by checking:
-/// 1. Whether the description is relevant to the query (word overlap)
+/// Measures:
+/// 1. The lexical match between the query and the skill (word overlap)
 /// 2. Whether the skill passes validation (metadata + structure)
 /// 3. The estimated token cost
 ///
 /// # Arguments
 ///
 /// * `dir` - Path to the skill directory
-/// * `query` - A sample user query to test activation against
+/// * `query` - A sample user query to compute the lexical match against
 ///
 /// # Errors
 ///
@@ -169,14 +173,14 @@ pub fn format_test_result(result: &TestResult) -> String {
 pub(crate) fn format_test_result_width(result: &TestResult, width: usize) -> String {
     let mut out = String::new();
 
-    // Aligned label width (widest label is "Description:" at 12 chars + 1 padding).
-    const W: usize = 13;
+    // Aligned label width (widest label is "Lexical match:" at 14 chars + 1 padding).
+    const W: usize = 15;
 
     fmt_field(&mut out, "Skill:", &result.name, W, width);
     fmt_field(
         &mut out,
         "Query:",
-        &format!("\"{}\"", result.query),
+        &format!("\"{}\"", crate::probe::one_line(&result.query)),
         W,
         width,
     );
@@ -185,13 +189,13 @@ pub(crate) fn format_test_result_width(result: &TestResult, width: usize) -> Str
 
     // Query match assessment.
     let match_label = match &result.query_match {
-        QueryMatch::Strong => "STRONG ✓ — description aligns well with query",
-        QueryMatch::Weak => "WEAK ⚠ — some overlap, but description may not trigger reliably",
-        QueryMatch::None => "NONE ✗ — description does not match the test query",
+        QueryMatch::Strong => "STRONG ✓ — query words overlap the description strongly",
+        QueryMatch::Weak => "WEAK ⚠ — some query words overlap the description",
+        QueryMatch::None => "NONE ✗ — query words do not overlap the description",
     };
     fmt_field(
         &mut out,
-        "Activation:",
+        "Lexical match:",
         &format!("{match_label} (score: {:.2})", result.score),
         W,
         width,
@@ -216,7 +220,7 @@ pub(crate) fn format_test_result_width(result: &TestResult, width: usize) -> Str
         .collect();
 
     if errors.is_empty() && warnings.is_empty() && result.structure_diagnostics.is_empty() {
-        out.push_str("Validation: PASS — no issues found\n");
+        fmt_field(&mut out, "Validation:", "PASS — no issues found", W, width);
     } else {
         if !errors.is_empty() {
             out.push_str(&format!("Validation errors ({}):\n", errors.len()));
@@ -650,11 +654,37 @@ mod tests {
     }
 
     #[test]
-    fn format_shows_activation_status() {
-        let (_parent, dir) = make_skill("activation-test", "Processes PDF files quickly", "Body.");
+    fn format_shows_lexical_match_status() {
+        let (_parent, dir) = make_skill("lexical-test", "Processes PDF files quickly", "Body.");
         let result = test_skill(&dir, "deploy kubernetes cluster").unwrap();
         let text = format_test_result(&result);
         assert!(text.contains("NONE"));
+    }
+
+    #[test]
+    fn format_aligns_value_columns() {
+        let (_parent, dir) = make_skill(
+            "align-skill",
+            "A clean skill that passes validation",
+            "Body content.",
+        );
+        let result = test_skill(&dir, "clean skill").unwrap();
+        let text = format_test_result(&result);
+        for label in [
+            "Skill:",
+            "Query:",
+            "Description:",
+            "Lexical match:",
+            "Tokens:",
+            "Validation:",
+        ] {
+            let line = text
+                .lines()
+                .find(|l| l.starts_with(label))
+                .unwrap_or_else(|| panic!("missing {label}: {text}"));
+            let value_col = line.len() - line[label.len()..].trim_start().len();
+            assert_eq!(value_col, 16, "value of {label} misaligned: {line:?}");
+        }
     }
 
     #[test]
@@ -708,9 +738,9 @@ mod tests {
         // char boundaries, not byte offsets, to avoid a panic.
         fmt_field(
             &mut out,
-            "Activation:",
-            "WEAK ⚠ — some overlap, but description may not trigger reliably (score: 0.33)",
-            13,
+            "Lexical match:",
+            "WEAK ⚠ — some query words overlap the description (score: 0.33)",
+            15,
             50,
         );
         let lines: Vec<&str> = out.lines().collect();

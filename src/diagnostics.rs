@@ -185,7 +185,7 @@ pub const C002: &str = "C002";
 /// Total token budget exceeded.
 pub const C003: &str = "C003";
 
-// ── Plugin manifest codes (P001–P010) ──────────────────────────────────
+// ── Plugin manifest codes (P001–P013) ──────────────────────────────────
 
 /// JSON syntax error in plugin.json.
 pub const P001: &str = "P001";
@@ -207,10 +207,14 @@ pub const P008: &str = "P008";
 pub const P009: &str = "P009";
 /// Missing recommended field (author, homepage, license).
 pub const P010: &str = "P010";
-/// Path traversal (`..`) in plugin path override.
+/// Component path leads outside the plugin, through `..` or a symlink.
 pub const P011: &str = "P011";
+/// Manifest in the plugin root instead of `.claude-plugin/`.
+pub const P012: &str = "P012";
+/// Component path, or definition, in a form that Claude Code rejects.
+pub const P013: &str = "P013";
 
-// ── Hook validation codes (H001–H011) ──────────────────────────────────
+// ── Hook validation codes (H001–H012) ──────────────────────────────────
 
 /// Invalid JSON syntax in hooks file.
 pub const H001: &str = "H001";
@@ -234,6 +238,8 @@ pub const H009: &str = "H009";
 pub const H010: &str = "H010";
 /// Prompt hook on suboptimal event.
 pub const H011: &str = "H011";
+/// `hooks.json` in the plugin root, where Claude Code does not load it.
+pub const H012: &str = "H012";
 
 // ── Agent file validation codes (A001–A010) ────────────────────────────
 
@@ -289,6 +295,57 @@ pub const X004: &str = "X004";
 pub const X005: &str = "X005";
 /// Duplicate component names across types.
 pub const X006: &str = "X006";
+
+// ── Eval case codes (T001–T022) ─────────────────────────────────────────
+//
+// Error: the case does not load, never runs or can only score 0. Warning: it
+// loads, but something in it is ignored or changed. Info: no effect on the CLI.
+// A code can have more than one severity.
+
+/// Case folder name breaks skill-creator's convention (lowercase letters, digits, hyphens).
+pub const T001: &str = "T001";
+/// Case folder has a reserved name.
+pub const T002: &str = "T002";
+/// `prompt.md` missing, or its settings block missing or unreadable.
+pub const T003: &str = "T003";
+/// Unknown key in the settings block of `prompt.md`.
+pub const T004: &str = "T004";
+/// Prompt is empty.
+pub const T005: &str = "T005";
+/// `case.yaml` unreadable, `schema_version` unusable, or `name` not text or not the folder name.
+pub const T006: &str = "T006";
+/// Case has no grader.
+pub const T007: &str = "T007";
+/// Grader has no header block, or one without a known `type`.
+pub const T008: &str = "T008";
+/// The only grader is a placeholder.
+pub const T009: &str = "T009";
+/// Input files are not staged, or the scaffold script is missing.
+pub const T010: &str = "T010";
+/// Prompt does not name the input files.
+pub const T011: &str = "T011";
+/// Legacy `evals/evals.json` present.
+pub const T012: &str = "T012";
+/// Setting is ignored: unknown key in `case.yaml`, or a repeated key.
+pub const T013: &str = "T013";
+/// Settings block starts late or ends early.
+pub const T014: &str = "T014";
+/// File or folder looks like part of a case but is never read.
+pub const T015: &str = "T015";
+/// Required setting missing, or a setting of the wrong type or range.
+pub const T016: &str = "T016";
+/// Grader has an unknown, missing or invalid option, or a name that is taken.
+pub const T017: &str = "T017";
+/// Path does not exist or leaves the case folder.
+pub const T018: &str = "T018";
+/// Regex that JavaScript cannot compile.
+pub const T019: &str = "T019";
+/// Blank template text not replaced.
+pub const T020: &str = "T020";
+/// Symlink, which is not followed and so not checked.
+pub const T021: &str = "T021";
+/// Suite shows no sign of being written for `claude plugin eval`, so it is not checked.
+pub const T022: &str = "T022";
 
 /// Validation target profile for controlling which fields are considered known.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -412,10 +469,12 @@ mod tests {
         let codes = [
             E000, E001, E002, E003, E004, E005, E006, E007, E008, E009, E010, E011, E012, E013,
             E014, E015, E016, E017, E018, W001, W002, S001, S002, S003, S004, S005, S006, C001,
-            C002, C003, P001, P002, P003, P004, P005, P006, P007, P008, P009, P010, P011, H001,
-            H002, H003, H004, H005, H006, H007, H008, H009, H010, H011, A001, A002, A003, A004,
-            A005, A006, A007, A008, A009, A010, K001, K002, K003, K004, K005, K006, K007, X001,
-            X002, X003, X004, X005, X006,
+            C002, C003, P001, P002, P003, P004, P005, P006, P007, P008, P009, P010, P011, P012,
+            P013, H001, H002, H003, H004, H005, H006, H007, H008, H009, H010, H011, H012, A001,
+            A002, A003, A004, A005, A006, A007, A008, A009, A010, K001, K002, K003, K004, K005,
+            K006, K007, X001, X002, X003, X004, X005, X006, T001, T002, T003, T004, T005, T006,
+            T007, T008, T009, T010, T011, T012, T013, T014, T015, T016, T017, T018, T019, T020,
+            T021, T022,
         ];
         let mut seen = std::collections::HashSet::new();
         for code in &codes {

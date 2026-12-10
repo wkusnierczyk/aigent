@@ -1,10 +1,20 @@
 use std::path::PathBuf;
 
-pub(crate) fn run(skill_dirs: Vec<PathBuf>, query: String, format: super::Format) {
+use aigent::probe::{format_rate, ProbeQuery, ProbeReport};
+
+pub(crate) fn run(
+    skill_dirs: Vec<PathBuf>,
+    query: String,
+    format: super::Format,
+    engine: &super::engine::EngineArgs,
+) {
     let dirs: Vec<PathBuf> = skill_dirs
         .iter()
         .map(|p| super::resolve_skill_dir(p))
         .collect();
+    if let Some(options) = engine.claude_options() {
+        return run_claude(dirs, query, format, options);
+    }
     let mut results = Vec::new();
     let mut had_errors = false;
     for dir in &dirs {
@@ -39,7 +49,7 @@ pub(crate) fn run(skill_dirs: Vec<PathBuf>, query: String, format: super::Format
                         "name": result.name,
                         "query": result.query,
                         "description": result.description,
-                        "activation": format!("{:?}", result.query_match),
+                        "lexical_match": format!("{:?}", result.query_match),
                         "score": result.score,
                         "estimated_tokens": result.estimated_tokens,
                         "validation_errors": result.diagnostics.iter()
@@ -60,4 +70,55 @@ pub(crate) fn run(skill_dirs: Vec<PathBuf>, query: String, format: super::Format
     if had_errors && results.is_empty() {
         std::process::exit(1);
     }
+}
+
+fn run_claude(
+    dirs: Vec<PathBuf>,
+    query: String,
+    format: super::Format,
+    options: aigent::probe::ClaudeOptions,
+) {
+    let query = ProbeQuery {
+        query,
+        should_trigger: None,
+    };
+    // Each result is printed as soon as it is there. For several skills the objects are in an
+    // array, which is closed whatever happens.
+    let json = matches!(format, super::Format::Json);
+    let array = json && dirs.len() > 1;
+    let skills = dirs.into_iter().map(|dir| (dir, vec![query.clone()]));
+    let mut separator = if array { "[\n" } else { "" };
+    let code = super::engine::run(
+        "aigent probe",
+        options,
+        skills.collect(),
+        None,
+        |report, _| {
+            if json {
+                let object = serde_json::to_string_pretty(&to_json(&report)).unwrap();
+                println!("{separator}{object}");
+                separator = ",";
+            } else {
+                print!("{separator}{}", format_rate(&report));
+                separator = "\n";
+            }
+        },
+    );
+    if array {
+        println!("{}", if separator == "," { "]" } else { "[]" });
+    }
+    if code != 0 {
+        std::process::exit(code);
+    }
+}
+
+/// One flat object, with the names the lexical engine uses where it has the same values.
+fn to_json(report: &ProbeReport) -> serde_json::Value {
+    let result = report.results.iter().chain(&report.undecided).next();
+    let mut json = serde_json::to_value(result).unwrap();
+    json["name"] = report.skill_name.clone().into();
+    json["description"] = report.description.clone().into();
+    json["model"] = report.model.clone().into();
+    json["claude_version"] = report.claude_version.clone().into();
+    json
 }

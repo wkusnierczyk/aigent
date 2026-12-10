@@ -8,6 +8,7 @@ use aigent::diagnostics::ValidationTarget;
 mod build;
 mod check;
 mod doc;
+mod engine;
 mod format;
 mod init;
 mod new;
@@ -35,6 +36,10 @@ pub struct Cli {
     /// Show project information
     #[arg(long)]
     about: bool,
+
+    /// Never use the configured LLM provider (an API key or OLLAMA_HOST); give the deterministic result. Goes before the subcommand
+    #[arg(long)]
+    no_llm: bool,
 }
 
 /// Output format for validation results.
@@ -111,10 +116,13 @@ enum Commands {
         /// Run directory structure checks
         #[arg(long)]
         structure: bool,
+        /// Check the eval cases under evals/ (the `claude plugin eval` layout)
+        #[arg(long)]
+        evals: bool,
         /// Discover skills recursively
         #[arg(long)]
         recursive: bool,
-        /// Apply automatic fixes for fixable issues
+        /// Apply automatic fixes for fixable issues (with --evals, also in eval cases)
         #[arg(long)]
         apply_fixes: bool,
         /// Watch for changes and re-validate (requires 'watch' feature)
@@ -142,7 +150,7 @@ enum Commands {
         /// Discover skills recursively
         #[arg(long)]
         recursive: bool,
-        /// Apply automatic fixes for fixable issues
+        /// Apply automatic fixes for fixable issues, also in eval cases
         #[arg(long)]
         apply_fixes: bool,
     },
@@ -180,9 +188,9 @@ enum Commands {
         /// Output directory
         #[arg(long)]
         dir: Option<PathBuf>,
-        /// Force deterministic mode (no LLM)
-        #[arg(long)]
-        no_llm: bool,
+        /// Moved: `--no-llm` is now a global option (`aigent --no-llm new ...`)
+        #[arg(long = "no-llm", hide = true)]
+        moved_no_llm: bool,
         /// Interactive mode with step-by-step confirmation
         #[arg(long, short = 'i')]
         interactive: bool,
@@ -211,17 +219,19 @@ enum Commands {
         #[arg(long)]
         recursive: bool,
     },
-    /// Probe skill activation against a sample query
+    /// Measure the lexical match between a skill and a sample query, or ask Claude (--engine claude)
     Probe {
         /// Paths to skill directories or SKILL.md files [default: .]
         #[arg(default_value = ".")]
         skill_dirs: Vec<PathBuf>,
-        /// Sample user query to test activation against
+        /// Sample user query to measure the lexical match against
         #[arg(long, short)]
         query: String,
         /// Output format
         #[arg(long, value_enum, default_value_t = Format::Text)]
         format: Format,
+        #[command(flatten)]
+        engine: engine::EngineArgs,
     },
     /// Assemble skills into a Claude Code plugin
     Build {
@@ -249,9 +259,16 @@ enum Commands {
         /// Discover skills recursively
         #[arg(long)]
         recursive: bool,
-        /// Generate a starter tests.yml for skills that lack one
-        #[arg(long)]
-        generate: bool,
+        #[command(flatten)]
+        mode: test::Mode,
+        #[command(flatten)]
+        engine: engine::EngineArgs,
+        /// With --generate, draft trigger and near-miss queries with an LLM
+        #[arg(long, requires = "generate")]
+        llm: bool,
+        /// Let --export overwrite an existing file
+        #[arg(long, requires = "export")]
+        force: bool,
     },
     /// Check a skill for upgrade opportunities
     Upgrade {
@@ -267,6 +284,18 @@ enum Commands {
         /// Run validate + lint before upgrade (with --apply, also fix errors first)
         #[arg(long)]
         full: bool,
+        /// Also ask the configured LLM provider for suggestions (rules U004 to U007); sends it the text of SKILL.md
+        #[arg(long)]
+        llm: bool,
+        /// Check and apply only these rules (comma-separated codes) [default: all]
+        #[arg(
+            long,
+            value_enum,
+            value_delimiter = ',',
+            value_name = "CODES",
+            ignore_case = true
+        )]
+        rules: Vec<upgrade::Rule>,
         /// Output format
         #[arg(long, value_enum, default_value_t = Format::Text)]
         format: Format,
@@ -318,6 +347,7 @@ pub fn run(cli: Cli) {
             format,
             target,
             structure,
+            evals,
             recursive,
             apply_fixes,
             watch,
@@ -326,6 +356,7 @@ pub fn run(cli: Cli) {
             format,
             target,
             structure,
+            evals,
             recursive,
             apply_fixes,
             watch,
@@ -359,10 +390,19 @@ pub fn run(cli: Cli) {
             purpose,
             name,
             dir,
-            no_llm,
+            moved_no_llm,
             interactive,
             minimal,
-        }) => new::run(purpose, name, dir, no_llm, interactive, minimal),
+        }) => {
+            if moved_no_llm {
+                eprintln!(
+                    "aigent new: --no-llm is a global option now and goes before the subcommand: \
+                     `aigent --no-llm new ...`"
+                );
+                std::process::exit(2);
+            }
+            new::run(purpose, name, dir, cli.no_llm, interactive, minimal)
+        }
         Some(Commands::Doc {
             skill_dirs,
             output,
@@ -372,7 +412,8 @@ pub fn run(cli: Cli) {
             skill_dirs,
             query,
             format,
-        }) => probe::run(skill_dirs, query, format),
+            engine,
+        }) => probe::run(skill_dirs, query, format, &engine),
         Some(Commands::Build {
             skill_dirs,
             output,
@@ -383,15 +424,32 @@ pub fn run(cli: Cli) {
             skill_dirs,
             format,
             recursive,
-            generate,
-        }) => test::run(skill_dirs, format, recursive, generate),
+            mode,
+            engine,
+            llm,
+            force,
+        }) => {
+            if llm && cli.no_llm {
+                eprintln!("aigent test: --llm and --no-llm contradict each other; use one");
+                std::process::exit(1);
+            }
+            test::run(skill_dirs, format, recursive, mode, &engine, llm, force)
+        }
         Some(Commands::Upgrade {
             skill_dir,
             apply,
             dry_run,
             full,
+            llm,
+            rules,
             format,
-        }) => upgrade::run(skill_dir, apply, dry_run, full, format),
+        }) => {
+            if llm && cli.no_llm {
+                eprintln!("aigent upgrade: --llm and --no-llm contradict each other; use one");
+                std::process::exit(1);
+            }
+            upgrade::run(skill_dir, apply, dry_run, full, llm, &rules, format)
+        }
         Some(Commands::Format {
             skill_dirs,
             check,
@@ -426,6 +484,17 @@ fn print_about() {
         env!("CARGO_PKG_REPOSITORY"),
         env!("CARGO_PKG_LICENSE"),
     );
+}
+
+/// The provider for a command's `--llm`; exits when none is configured.
+fn require_llm_provider(command: &str) -> Box<dyn aigent::llm::LlmProvider> {
+    aigent::llm::detect_provider().unwrap_or_else(|| {
+        eprintln!(
+            "aigent {command}: --llm needs an LLM provider; set ANTHROPIC_API_KEY, \
+             OPENAI_API_KEY, GOOGLE_API_KEY or OLLAMA_HOST (nothing was written)"
+        );
+        std::process::exit(1);
+    })
 }
 
 /// If path points to a SKILL.md file, resolve to its parent directory.
@@ -465,4 +534,26 @@ fn resolve_dirs(
         }
     }
     (dirs, warnings)
+}
+
+/// Fix the eval cases of a skill (`--apply-fixes`), and report each change on stderr:
+/// some of them add files.
+fn fix_eval_cases(dir: &std::path::Path) {
+    let fixes = aigent::fix_cases(dir);
+    if !fixes.applied.is_empty() {
+        let count = fixes.applied.len();
+        eprintln!(
+            "Applied {count} fix(es) to eval cases in {}:",
+            dir.display()
+        );
+        for fix in &fixes.applied {
+            eprintln!("  {fix}");
+        }
+    }
+    if let Some(reason) = &fixes.skipped {
+        eprintln!("note: {reason}");
+    }
+    for failure in &fixes.failed {
+        eprintln!("warning: could not apply a fix: {failure}");
+    }
 }
