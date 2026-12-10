@@ -357,6 +357,7 @@ impl HookEnv {
             symlink(find_tool("jq")?, bin.join("jq")).unwrap();
         }
         let log = root.path().join("aigent.log");
+        let status = root.path().join("aigent.status");
         match aigent_kind {
             Some(true) => {
                 let real = aigent().get_program().to_owned();
@@ -367,8 +368,12 @@ impl HookEnv {
                 fs::write(
                     &script,
                     format!(
-                        "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\" >> '{}'; done\n",
-                        log.display()
+                        "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\" >> '{}'; done\n\
+                         echo stub-out; echo stub-err >&2\n\
+                         s=0; [ -f '{}' ] && read -r s < '{}'; exit \"$s\"\n",
+                        log.display(),
+                        status.display(),
+                        status.display()
                     ),
                 )
                 .unwrap();
@@ -379,8 +384,19 @@ impl HookEnv {
         Some(HookEnv { root, bin, log })
     }
 
+    /// Make the stand-in `aigent` exit with `status`.
+    fn set_status(&self, status: i32) {
+        fs::write(self.root.path().join("aigent.status"), status.to_string()).unwrap();
+    }
+
     /// Run the hook command with `input` on stdin; returns (success, stdout+stderr).
     fn run(&self, input: &str) -> (bool, String) {
+        let (code, stdout, stderr) = self.run_full(input);
+        (code == 0, format!("{stdout}{stderr}"))
+    }
+
+    /// Run the hook command with `input` on stdin; returns (exit code, stdout, stderr).
+    fn run_full(&self, input: &str) -> (i32, String, String) {
         use std::io::Write;
         use std::process::{Command as Proc, Stdio};
         let mut child = Proc::new("/bin/sh")
@@ -399,12 +415,11 @@ impl HookEnv {
             assert_eq!(e.kind(), std::io::ErrorKind::BrokenPipe, "{e}");
         }
         let out = child.wait_with_output().unwrap();
-        let text = format!(
-            "{}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-        (out.status.success(), text)
+        (
+            out.status.code().unwrap(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
     }
 
     /// The arguments of the stand-in `aigent` calls, one per line.
@@ -553,11 +568,150 @@ fn hook_reports_eval_diagnostics_of_the_real_binary() {
         "Edit",
         &dir.join("evals/orders-total/prompt.md"),
     ));
-    assert!(ok, "the hook never fails the edit");
+    assert!(!ok, "validation errors exit 2");
     assert!(text.contains("evals/orders-total"), "{text}");
     assert!(text.contains("grader"), "{text}");
 
     // Editing SKILL.md alone does not check the cases.
     let (_, text) = env.run(&hook_input("Edit", &dir.join("SKILL.md")));
     assert!(!text.contains("grader"), "{text}");
+}
+
+#[cfg(unix)]
+#[test]
+fn hook_shows_validation_errors_to_claude() {
+    let Some(env) = HookEnv::new(true, Some(false)) else {
+        return;
+    };
+    let dir = hook_skill(env.root.path(), "my-skill");
+    // aigent exits 1: output goes to stderr, nothing to stdout, and the hook exits 2.
+    env.set_status(1);
+    for file in ["SKILL.md", "evals/case/prompt.md"] {
+        let (code, stdout, stderr) = env.run_full(&hook_input("Edit", &dir.join(file)));
+        assert_eq!(code, 2, "{file}");
+        assert!(stdout.is_empty(), "{stdout}");
+        assert_eq!(stderr, "stub-out\nstub-err\n", "{file}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn hook_exits_0_for_other_statuses_of_aigent() {
+    let Some(env) = HookEnv::new(true, Some(false)) else {
+        return;
+    };
+    let dir = hook_skill(env.root.path(), "my-skill");
+    // 0 clean or warnings only, 2 usage error, 101 panic, 127 not runnable, 137 killed.
+    for status in [0, 2, 101, 127, 137] {
+        env.set_status(status);
+        for file in ["SKILL.md", "evals/case/prompt.md"] {
+            let (code, stdout, stderr) = env.run_full(&hook_input("Edit", &dir.join(file)));
+            assert_eq!(
+                (code, stdout.as_str(), stderr.as_str()),
+                (0, "", ""),
+                "{status} {file}"
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn hook_exit_codes_without_findings_are_0_and_silent() {
+    let Some(env) = HookEnv::new(true, Some(false)) else {
+        return;
+    };
+    let dir = hook_skill(env.root.path(), "my-skill");
+    env.set_status(1); // would be reported, if the hook ran aigent
+    for input in [
+        hook_input("Edit", &dir.join("README.md")),
+        r#"{"tool_input": {}}"#.to_string(),
+        "not json".to_string(),
+    ] {
+        let (code, stdout, stderr) = env.run_full(&input);
+        assert_eq!(
+            (code, stdout.as_str(), stderr.as_str()),
+            (0, "", ""),
+            "{input}"
+        );
+    }
+    let Some(no_jq) = HookEnv::new(false, Some(false)) else {
+        return;
+    };
+    let dir = hook_skill(no_jq.root.path(), "my-skill");
+    no_jq.set_status(1);
+    let (code, stdout, stderr) = no_jq.run_full(&hook_input("Edit", &dir.join("SKILL.md")));
+    assert_eq!((code, stdout.as_str(), stderr.as_str()), (0, "", ""));
+    let Some(no_aigent) = HookEnv::new(true, None) else {
+        return;
+    };
+    let dir = hook_skill(no_aigent.root.path(), "my-skill");
+    let (code, stdout, stderr) = no_aigent.run_full(&hook_input("Edit", &dir.join("SKILL.md")));
+    assert_eq!((code, stdout.as_str(), stderr.as_str()), (0, "", ""));
+}
+
+/// With the real binary: errors exit 2 on stderr; warnings only, or clean, exit 0.
+#[cfg(unix)]
+#[test]
+fn hook_real_binary_exit_codes() {
+    let Some(env) = HookEnv::new(true, Some(true)) else {
+        return;
+    };
+    let dir = env.root.path().join("adding-orders");
+    fs::create_dir_all(dir.join("evals/orders-total/graders")).unwrap();
+    let skill = |name: &str| {
+        format!("---\nname: {name}\ndescription: Adds up orders. Use when asked for a total.\n---\nBody.\n")
+    };
+    let edit = |file: &str| env.run_full(&hook_input("Edit", &dir.join(file)));
+
+    // Error: the name differs from the folder's (E-code), so validate exits 1.
+    fs::write(dir.join("SKILL.md"), skill("other-name")).unwrap();
+    let (code, stdout, stderr) = edit("SKILL.md");
+    assert_eq!(code, 2, "{stderr}");
+    assert!(stdout.is_empty(), "{stdout}");
+    assert!(
+        stderr.contains("adding-orders") || stderr.contains("other-name"),
+        "{stderr}"
+    );
+
+    // Clean.
+    fs::write(dir.join("SKILL.md"), skill("adding-orders")).unwrap();
+    assert_eq!(edit("SKILL.md"), (0, String::new(), String::new()));
+
+    // Eval error: a case with no grader.
+    fs::write(
+        dir.join("evals/orders-total/prompt.md"),
+        "Add up the orders.\n",
+    )
+    .unwrap();
+    let (code, stdout, stderr) = edit("evals/orders-total/prompt.md");
+    assert_eq!(code, 2, "{stderr}");
+    assert!(
+        stdout.is_empty() && stderr.contains("grader"),
+        "{stdout}{stderr}"
+    );
+
+    // Warnings only (T013 is a warning): the hook stays silent and exits 0.
+    let fixtures = Path::new("tests/fixtures/evals/t013-ignored-key/evals/orders-total");
+    let case = dir.join("evals/orders-total");
+    for name in ["prompt.md", "case.yaml"] {
+        fs::copy(fixtures.join(name), case.join(name)).unwrap();
+    }
+    fs::copy(
+        fixtures.join("graders/gives-total.md"),
+        case.join("graders/gives-total.md"),
+    )
+    .unwrap();
+    let (code, stdout, stderr) = edit("evals/orders-total/case.yaml");
+    assert_eq!((code, stdout.as_str(), stderr.as_str()), (0, "", ""));
+    let direct = aigent()
+        .args(["validate", "--evals"])
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(direct.status.success());
+    assert!(
+        String::from_utf8_lossy(&direct.stderr).contains("T013")
+            || String::from_utf8_lossy(&direct.stderr).contains("warning")
+    );
 }
