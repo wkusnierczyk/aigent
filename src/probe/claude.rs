@@ -65,11 +65,47 @@ impl TrialOutcome {
 /// Why a trial counts as not triggered.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum NoTrigger {
-    /// The first tool call was not for the trial skill. Holds the tool's name, which is `Skill` or
-    /// `Read` when the call was for another skill or file.
-    OtherToolFirst(String),
+    /// The first tool call was not for the trial skill.
+    OtherToolFirst {
+        /// The tool's name, which is `Skill` or `Read` when the call was for another skill or file.
+        tool: String,
+        /// The other skill or file, as the model named it, cut to [`MAX_TARGET`] characters.
+        target: Option<String>,
+    },
     /// The model answered without calling a tool.
     NoToolCall,
+}
+
+/// Most characters that are kept of the skill or file another call was for.
+pub(crate) const MAX_TARGET: usize = 200;
+
+/// Tokens that the CLI reported for the replies of one trial.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Tokens {
+    pub(crate) input: u64,
+    pub(crate) output: u64,
+    pub(crate) cache_creation: u64,
+    pub(crate) cache_read: u64,
+}
+
+impl Tokens {
+    /// Takes the counts that a `usage` object has. Counts of one reply only grow while it is
+    /// streamed, so the larger one stands. Returns whether there was any.
+    fn read(&mut self, usage: &Value) -> bool {
+        let mut any = false;
+        for (count, key) in [
+            (&mut self.input, "input_tokens"),
+            (&mut self.output, "output_tokens"),
+            (&mut self.cache_creation, "cache_creation_input_tokens"),
+            (&mut self.cache_read, "cache_read_input_tokens"),
+        ] {
+            if let Some(reported) = usage[key].as_u64() {
+                *count = (*count).max(reported);
+                any = true;
+            }
+        }
+        any
+    }
 }
 
 /// Why a trial has no result.
@@ -121,6 +157,10 @@ pub(crate) struct StreamParser {
     tool_ran: bool,
     session: Session,
     reply: Reply,
+    /// The tokens of each reply that reported any, with the ID of the reply.
+    replies: Vec<(String, Tokens)>,
+    /// What the CLI gave as the cost of the whole trial, which it does when it finishes.
+    cost: Option<f64>,
     /// The model has answered at least once.
     replied: bool,
     unreadable_call: bool,
@@ -143,6 +183,8 @@ pub(crate) struct Session {
 struct Reply {
     /// The tool call being streamed, with its input so far.
     call: Option<(String, String)>,
+    /// The ID of the reply, for its tokens.
+    id: String,
     has_text: bool,
     stop_reason: Option<String>,
 }
@@ -158,6 +200,8 @@ impl StreamParser {
             tool_ran: false,
             session: Session::default(),
             reply: Reply::default(),
+            replies: Vec::new(),
+            cost: None,
             replied: false,
             unreadable_call: false,
             lines: 0,
@@ -177,6 +221,10 @@ impl StreamParser {
             .ok()
             .filter(|event| event["type"].is_string());
         self.tool_ran |= event.as_ref().is_some_and(has_tool_run);
+        // The CLI may still finish after the decision, and only then says what the trial cost.
+        if let Some(cost) = event.as_ref().and_then(reported_cost) {
+            self.cost = Some(cost);
+        }
         if self.outcome.is_none() {
             self.lines += 1;
             self.outcome = match event {
@@ -187,6 +235,12 @@ impl StreamParser {
                 }
             };
         }
+        self.outcome.as_ref()
+    }
+
+    /// The outcome so far.
+    #[cfg(test)]
+    fn finish_ref(&self) -> Option<&TrialOutcome> {
         self.outcome.as_ref()
     }
 
@@ -206,6 +260,38 @@ impl StreamParser {
             Failure::EndedEarly
         };
         self.outcome.unwrap_or(TrialOutcome::Failed(failure))
+    }
+
+    /// The tokens of the replies up to the decision, or `None` if the CLI reported none. A trial is
+    /// ended at its decision, so a reply that was still being written counts as far as it had come.
+    #[must_use]
+    pub(crate) fn tokens(&self) -> Option<Tokens> {
+        let sum = |mut sum: Tokens, (_, reply): &(String, Tokens)| {
+            sum.input += reply.input;
+            sum.output += reply.output;
+            sum.cache_creation += reply.cache_creation;
+            sum.cache_read += reply.cache_read;
+            sum
+        };
+        (!self.replies.is_empty()).then(|| self.replies.iter().fold(Tokens::default(), sum))
+    }
+
+    /// What the CLI gave as the cost of the trial in US dollars, if it got to finish.
+    #[must_use]
+    pub(crate) fn cost(&self) -> Option<f64> {
+        self.cost
+    }
+
+    /// Adds the counts of a `usage` object to those of the reply with this ID.
+    fn count_tokens(&mut self, id: &str, usage: &Value) {
+        let at = self.replies.iter().position(|(of, _)| of == id);
+        let mut tokens = at.map_or_else(Tokens::default, |at| self.replies[at].1);
+        if tokens.read(usage) {
+            match at {
+                Some(at) => self.replies[at].1 = tokens,
+                None => self.replies.push((id.to_string(), tokens)),
+            }
+        }
     }
 
     /// Takes what the CLI has said about its session so far.
@@ -260,7 +346,13 @@ impl StreamParser {
     /// An event of the Messages API, passed on as it arrives.
     fn stream_event(&mut self, event: &Value) -> Option<TrialOutcome> {
         match event["type"].as_str().unwrap_or_default() {
-            "message_start" => self.reply = Reply::default(),
+            "message_start" => {
+                self.reply = Reply::default();
+                let message = &event["message"];
+                self.reply.id = message["id"].as_str().unwrap_or_default().to_string();
+                let id = self.reply.id.clone();
+                self.count_tokens(&id, &message["usage"]);
+            }
             "content_block_start" => {
                 let block = &event["content_block"];
                 if block["type"] == "tool_use" {
@@ -286,6 +378,8 @@ impl StreamParser {
                 return self.call(&tool, &input);
             }
             "message_delta" => {
+                let id = self.reply.id.clone();
+                self.count_tokens(&id, &event["usage"]);
                 if let Some(reason) = event["delta"]["stop_reason"].as_str() {
                     self.reply.stop_reason = Some(reason.to_string());
                     self.replied = true;
@@ -316,6 +410,8 @@ impl StreamParser {
             return None;
         }
         self.replied = true;
+        let id = message["id"].as_str().unwrap_or_default();
+        self.count_tokens(id, &message["usage"]);
         let call = message["content"]
             .as_array()?
             .iter()
@@ -348,7 +444,7 @@ impl StreamParser {
     /// repeat the call.
     fn call(&mut self, tool: &str, input: &Value) -> Option<TrialOutcome> {
         let Some(field) = target_field(tool) else {
-            return Some(other_tool(tool));
+            return Some(other_tool(tool, None));
         };
         let Some(target) = input[field].as_str() else {
             self.unreadable_call = true;
@@ -363,7 +459,7 @@ impl StreamParser {
         Some(if triggered {
             TrialOutcome::Triggered
         } else {
-            other_tool(tool)
+            other_tool(tool, Some(target))
         })
     }
 
@@ -420,8 +516,25 @@ fn target_field(tool: &str) -> Option<&'static str> {
     }
 }
 
-fn other_tool(tool: &str) -> TrialOutcome {
-    TrialOutcome::NotTriggered(NoTrigger::OtherToolFirst(tool.to_string()))
+fn other_tool(tool: &str, target: Option<&str>) -> TrialOutcome {
+    let target = target.map(|target| {
+        let mut kept: String = target.chars().take(MAX_TARGET).collect();
+        if kept.len() < target.len() {
+            kept.push('…');
+        }
+        kept
+    });
+    TrialOutcome::NotTriggered(NoTrigger::OtherToolFirst {
+        tool: tool.to_string(),
+        target,
+    })
+}
+
+/// The cost in US dollars that the last event of the main agent gives for the whole trial.
+fn reported_cost(event: &Value) -> Option<f64> {
+    let last = event["type"] == "result" && !event["parent_tool_use_id"].is_string();
+    let cost = event["total_cost_usd"].as_f64();
+    cost.filter(|cost| last && cost.is_finite() && *cost >= 0.0)
 }
 
 /// Version of the Claude Code CLI: major, minor, patch.
@@ -504,7 +617,11 @@ mod tests {
     }
 
     fn other(tool: &str) -> TrialOutcome {
-        TrialOutcome::NotTriggered(NoTrigger::OtherToolFirst(tool.into()))
+        other_tool(tool, None)
+    }
+
+    fn other_for(tool: &str, target: &str) -> TrialOutcome {
+        other_tool(tool, Some(target))
     }
 
     fn no_tool_call() -> TrialOutcome {
@@ -526,9 +643,15 @@ mod tests {
             ("api-error-mid-text-retried", Triggered),
             ("api-error-mid-other-tool-retried", Triggered),
             ("other-tool-first", other("Bash")),
-            ("other-skill", other("Skill")),
-            ("read-other-file", other("Read")),
-            ("parallel-tools", other("Read")),
+            ("other-skill", other_for("Skill", "no-such-skill")),
+            (
+                "read-other-file",
+                other_for("Read", "/work/project/notes.md"),
+            ),
+            (
+                "parallel-tools",
+                other_for("Read", "/work/project/notes.md"),
+            ),
             ("text-only", no_tool_call()),
             ("api-error-mid-tool-retried", no_tool_call()),
             ("unreadable-input", Failed(Failure::UnreadableCall)),
@@ -729,7 +852,8 @@ mod tests {
             );
         }
         for target in ["trip-planner", "trip-planner-1a2b3c4d-x", ""] {
-            assert_eq!(call("Skill", "skill", target), other("Skill"), "{target}");
+            let expected = other_for("Skill", target);
+            assert_eq!(call("Skill", "skill", target), expected, "{target}");
         }
         for target in [
             "/t/.claude/skills/trip-planner-1a2b3c4d/SKILL.md",
@@ -742,7 +866,116 @@ mod tests {
             );
         }
         let target = "/t/trip-planner-1a2b3c4d.md";
-        assert_eq!(call("Read", "file_path", target), other("Read"));
+        assert_eq!(call("Read", "file_path", target), other_for("Read", target));
+    }
+
+    #[test]
+    fn a_long_name_of_another_file_is_cut() {
+        let long = "ü".repeat(MAX_TARGET + 1);
+        let cut = format!("{}…", "ü".repeat(MAX_TARGET));
+        let outcome = call("Read", "file_path", &long);
+        assert_eq!(
+            outcome,
+            TrialOutcome::NotTriggered(NoTrigger::OtherToolFirst {
+                tool: "Read".into(),
+                target: Some(cut),
+            })
+        );
+    }
+
+    /// The parser after the lines of a recording up to the decision, as the runner feeds it.
+    fn decided(name: &str) -> StreamParser {
+        let mut parser = StreamParser::new(SKILL);
+        for line in lines(name) {
+            if parser.push_line(line).is_some() {
+                break;
+            }
+        }
+        parser
+    }
+
+    #[test]
+    fn tokens_are_those_of_the_replies_up_to_the_decision() {
+        let tokens = |input, output| Tokens {
+            input,
+            output,
+            ..Tokens::default()
+        };
+        // One reply each, although its counts come in up to three events.
+        assert_eq!(decided("skill").tokens(), Some(tokens(1, 1)));
+        assert_eq!(decided("text-only").tokens(), Some(tokens(1, 1)));
+        // The reply that was cut and the one that went on
+        let resumed = decided("max-tokens-then-skill").tokens();
+        assert_eq!(resumed, Some(tokens(2, 2)));
+        // What the CLI writes itself is no reply, and it reports no tokens of its own.
+        for name in ["api-error", "local-command"] {
+            assert_eq!(decided(name).tokens(), None, "{name}");
+        }
+        assert_eq!(StreamParser::new(SKILL).tokens(), None);
+    }
+
+    #[test]
+    fn the_counts_of_a_reply_grow_and_include_the_cache() {
+        let mut parser = StreamParser::new(SKILL);
+        let event =
+            |event: Value| serde_json::json!({"type": "stream_event", "event": event}).to_string();
+        parser.push_line(event(serde_json::json!({
+            "type": "message_start",
+            "message": {"id": "m1", "usage": {
+                "input_tokens": 7, "output_tokens": 1,
+                "cache_creation_input_tokens": 300, "cache_read_input_tokens": 9000,
+            }},
+        })));
+        parser.push_line(event(serde_json::json!({
+            "type": "message_delta", "delta": {}, "usage": {"output_tokens": 42},
+        })));
+        // The full message of the same reply, and one that was not streamed
+        for (id, output) in [("m1", 5), ("m2", 3)] {
+            parser.push_line(
+                serde_json::json!({
+                    "type": "assistant",
+                    "message": {"id": id, "model": "m", "content": [],
+                                "usage": {"input_tokens": 7, "output_tokens": output}},
+                })
+                .to_string(),
+            );
+        }
+        assert_eq!(
+            parser.tokens(),
+            Some(Tokens {
+                input: 14,
+                output: 45,
+                cache_creation: 300,
+                cache_read: 9000,
+            })
+        );
+    }
+
+    #[test]
+    fn the_cost_is_taken_only_from_a_result_that_has_one() {
+        // The recordings keep no cost.
+        for (name, _) in expected() {
+            let mut parser = StreamParser::new(SKILL);
+            for line in lines(name) {
+                parser.push_line(line);
+            }
+            assert_eq!(parser.cost(), None, "{name}");
+        }
+        let result = |cost: Value| {
+            let mut parser = decided("text-only");
+            // After the decision, as the CLI finishes just then.
+            parser.push_line(
+                serde_json::json!({"type": "result", "subtype": "success", "total_cost_usd": cost})
+                    .to_string(),
+            );
+            assert_eq!(parser.finish_ref(), Some(&no_tool_call()));
+            parser.cost()
+        };
+        assert_eq!(result(0.0125.into()), Some(0.0125));
+        assert_eq!(result(0.into()), Some(0.0));
+        for cost in [Value::Null, "0.5".into(), (-1).into()] {
+            assert_eq!(result(cost.clone()), None, "{cost}");
+        }
     }
 
     #[test]

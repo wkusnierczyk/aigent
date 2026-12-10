@@ -279,7 +279,7 @@ fn the_text_output_names_the_other_tools() {
         "They use your Claude plan or API credit",
         "[PASS] \"a stream=skill\" (triggered 3/3)\n",
         "(triggered 0/2)\n      → expected the skill to trigger\n",
-        "→ first tool instead: Bash (1), Read (1)\n      → timed out: 1\n",
+        "→ first tool instead: Bash (1), Read '/work/project/notes.md' (1)\n      → timed out: 1\n",
         "[UNDECIDED] \"c stream=early\" (triggered 0/0)\n      → failed: 3 (claude ended",
         "1 passed, 1 failed, 1 undecided, 3 total\nclaude-sonnet-5-5, claude 2.1.332\n",
     ] {
@@ -371,6 +371,7 @@ fn the_options_need_the_claude_engine() {
         ("--workers", "1"),
         ("--model", "opus"),
         ("--timeout", "9"),
+        ("--keep-streams", "kept"),
         ("--in-project", "."),
     ] {
         for command in [
@@ -537,7 +538,10 @@ fn another_installed_copy_of_the_skill_gives_a_warning() {
         err.contains("also installed as 'tools:trip-planner'"),
         "{err}"
     );
-    assert!(err.contains("first tool instead: Skill (3)"), "{err}");
+    assert!(
+        err.contains("first tool instead: Skill 'no-such-skill' (3)"),
+        "{err}"
+    );
 }
 
 // ── In a project ──────────────────────────────────────────────────────
@@ -1088,6 +1092,362 @@ fn a_skill_that_turns_the_model_off_in_another_spelling_is_refused() {
     assert!(setup.calls().is_empty());
 }
 
+// ── What a run reports ────────────────────────────────────────────────
+
+/// Two more skills next to `trip-planner`, each with a `tests.yml`.
+fn three_skills(setup: &Setup, queries: &str) {
+    for name in ["trip-planner", "second", "third"] {
+        std::fs::create_dir_all(setup.path(name)).unwrap();
+        let skill =
+            "---\nname: trip-planner\ndescription: Plans trips. Use for a travel itinerary.\n---\n";
+        setup.write(&format!("{name}/SKILL.md"), skill);
+        setup.write(&format!("{name}/tests.yml"), queries);
+    }
+}
+
+#[test]
+fn test_prints_one_json_document_for_several_skills() {
+    let setup = Setup::new();
+    three_skills(
+        &setup,
+        "queries:\n- input: plan a travel itinerary stream=skill\n  should_match: true\n",
+    );
+    // The last one cannot be read, and the output is still one document.
+    setup.write("third/tests.yml", "queries: [");
+    for engine in ["lexical", "claude"] {
+        let args = [
+            "test",
+            "trip-planner",
+            "second",
+            "third",
+            "--format",
+            "json",
+        ];
+        let (code, out, err) = setup.run(&[&args[..], &["--engine", engine]].concat());
+        assert_eq!(code, Some(1), "{engine}: {err}");
+        let documents = json(&out);
+        let documents = documents.as_array().unwrap();
+        assert_eq!(documents.len(), 2, "{engine}: {out}");
+        for document in documents {
+            assert_eq!(
+                document["passed"]
+                    .as_u64()
+                    .or(document["summary"]["passed"].as_u64()),
+                Some(1)
+            );
+        }
+        // One skill gives one object, as before.
+        let args = ["test", "second", "--format", "json", "--engine", engine];
+        let (code, out, err) = setup.run(&args);
+        assert_eq!(code, Some(0), "{engine}: {err}");
+        assert!(json(&out).is_object(), "{engine}: {out}");
+    }
+    // An array also if no skill gives a report.
+    for name in ["trip-planner", "second"] {
+        setup.write(&format!("{name}/tests.yml"), "queries: [");
+    }
+    for engine in ["lexical", "claude"] {
+        let args = ["test", "trip-planner", "second", "--format", "json"];
+        let (code, out, _) = setup.run(&[&args[..], &["--engine", engine]].concat());
+        assert_eq!(code, Some(1));
+        assert_eq!(json(&out), serde_json::json!([]), "{engine}");
+    }
+}
+
+#[test]
+fn progress_is_printed_for_each_trial_over_all_skills() {
+    let setup = Setup::new();
+    three_skills(
+        &setup,
+        "queries:\n- input: stream=skill\n  should_match: true\n- input: stream=text-only\n  should_match: false\n",
+    );
+    let args = "test trip-planner second third --engine claude --runs 2 --workers 1";
+    let (code, _, err) = setup.run(&args.split(' ').collect::<Vec<_>>());
+    assert_eq!(code, Some(0), "{err}");
+    let progress: Vec<&str> = err
+        .lines()
+        .filter(|line| line.ends_with("/12 trials"))
+        .collect();
+    let expected: Vec<String> = (1..=12)
+        .map(|n| format!("aigent test: {n}/12 trials"))
+        .collect();
+    assert_eq!(progress, expected, "{err}");
+    // Each report comes after the trials of its skill.
+    let at = |text: &str| err.find(text).unwrap();
+    assert!(at("4/12 trials") < at("trip-planner:\n"), "{err}");
+    assert!(at("trip-planner:\n") < at("5/12 trials"), "{err}");
+    assert!(at("8/12 trials") < at("second:\n"), "{err}");
+}
+
+#[test]
+fn the_report_says_why_a_trial_did_not_trigger() {
+    let setup = Setup::new();
+    let queries = [
+        (
+            "a stream=other-skill,read-other-file,other-tool-first",
+            true,
+        ),
+        ("b stream=text-only,text-only,skill", true),
+    ];
+    let (code, out, err) = setup.test(&queries, &["--format", "json", "--workers", "1"]);
+    assert_eq!(code, Some(1), "{err}");
+    let report = json(&out);
+    let first = &report["results"][0];
+    assert_eq!(
+        first["other_tools"],
+        serde_json::json!({"Bash": 1, "Read": 1, "Skill": 1})
+    );
+    assert_eq!(
+        first["other_targets"],
+        serde_json::json!({
+            "Read": {"/work/project/notes.md": 1},
+            "Skill": {"no-such-skill": 1},
+        })
+    );
+    assert_eq!(first["no_tool_call"], 0);
+    assert_eq!(report["results"][1]["no_tool_call"], 2);
+    assert_eq!(report["results"][1]["other_targets"], serde_json::json!({}));
+
+    let (_, _, err) = setup.test(&queries, &["--workers", "1"]);
+    for part in [
+        "→ first tool instead: Bash (1), Read '/work/project/notes.md' (1), Skill 'no-such-skill' (1)\n",
+        "(triggered 1/3)\n      → expected the skill to trigger\n      → answered without a tool: 2\n",
+    ] {
+        assert!(err.contains(part), "missing {part:?} in\n{err}");
+    }
+
+    let args = ["probe", "trip-planner", "--engine", "claude", "--query"];
+    let (_, out, _) =
+        setup.run(&[&args[..], &["stream=text-only,other-skill", "--runs", "2"]].concat());
+    for part in [
+        "first tool instead: Skill 'no-such-skill' (1)\n",
+        "answered without a tool: 1\n",
+    ] {
+        assert!(out.contains(part), "missing {part:?} in\n{out}");
+    }
+}
+
+#[test]
+fn tokens_and_cost_are_shown_only_where_claude_reports_them() {
+    let setup = Setup::new();
+    // Each recorded reply reports one token in and one out; an API error reports none, and here
+    // the CLI gives a cost when it finishes.
+    let queries = [
+        ("a stream=skill", true),
+        ("b stream=text-only", false),
+        ("c stream=api-error-mid-text cost=0.25", false),
+    ];
+    let (code, out, err) = setup.test(&queries, &["--format", "json"]);
+    assert_eq!(code, Some(1), "{err}");
+    let report = json(&out);
+    assert_eq!(
+        report["trials"],
+        serde_json::json!({"planned": 9, "finished": 9})
+    );
+    assert_eq!(report["incomplete"], false);
+    assert!(report.get("stopped").is_none(), "{out}");
+    let usage = &report["usage"];
+    assert_eq!(usage["trials"], 9, "{out}");
+    assert_eq!(usage["input_tokens"], 9, "{out}");
+    assert_eq!(usage["cache_read_input_tokens"], 0, "{out}");
+    assert!(usage["output_tokens"].as_u64().unwrap() >= 9, "{out}");
+    assert_eq!(
+        report["cost"],
+        serde_json::json!({"usd": 0.75, "trials": 3})
+    );
+
+    let (_, _, err) = setup.test(&queries, &[]);
+    for part in [
+        "tokens: 9 input, 0 cache write, 0 cache read, ",
+        " output (claude reported for 9 of 9 trials, up to their decision)\n",
+        "cost: $0.7500 (claude reported for 3 of 9 trials; the others were ended before claude gave one)\n",
+    ] {
+        assert!(err.contains(part), "missing {part:?} in\n{err}");
+    }
+
+    // Nothing reported: nothing shown, and no zero.
+    let nothing = [("a stream=local-command", true)];
+    let (_, out, _) = setup.test(&nothing, &["--format", "json"]);
+    let report = json(&out);
+    assert!(
+        report.get("usage").is_none() && report.get("cost").is_none(),
+        "{out}"
+    );
+    let (_, _, err) = setup.test(&nothing, &[]);
+    assert!(!err.contains("tokens") && !err.contains("cost"), "{err}");
+
+    let args = [
+        "probe",
+        "trip-planner",
+        "--engine",
+        "claude",
+        "--runs",
+        "2",
+        "--query",
+    ];
+    let (_, out, _) = setup.run(&[&args[..], &["stream=skill"]].concat());
+    assert!(out.contains("              tokens: 2 input, "), "{out}");
+    assert!(!out.contains("cost"), "{out}");
+    let (_, out, _) = setup.run(&[&args[..], &["stream=skill", "--format", "json"]].concat());
+    assert_eq!(json(&out)["usage"]["trials"], 2, "{out}");
+    assert_eq!(json(&out)["incomplete"], false, "{out}");
+}
+
+#[test]
+fn the_output_of_claude_is_kept_on_request() {
+    let setup = Setup::new();
+    let queries = [("a stream=skill", true), ("b stream=text-only", false)];
+    let kept = || {
+        let mut names: Vec<String> = std::fs::read_dir(setup.path("kept/streams"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    };
+    let args = ["--keep-streams", "kept/streams", "--runs", "2"];
+    let (code, _, err) = setup.test(&queries, &args);
+    assert_eq!(code, Some(0), "{err}");
+    let names = kept();
+    assert_eq!(names.len(), 4, "{names:?}");
+    for (name, end) in
+        names
+            .iter()
+            .zip(["-q1-1.jsonl", "-q1-2.jsonl", "-q2-1.jsonl", "-q2-2.jsonl"])
+    {
+        assert!(
+            name.starts_with("trip-planner-") && name.ends_with(end),
+            "{name}"
+        );
+        let stream = std::fs::read_to_string(setup.path("kept/streams").join(name)).unwrap();
+        let first = json(stream.lines().next().unwrap());
+        assert_eq!(first["type"], "system", "{name}");
+        // Up to the event that decided the trial, at least: the call, or the end of the answer.
+        let decided_by = if end.contains("q1") {
+            "\"tool_use\""
+        } else {
+            "\"message_stop\""
+        };
+        assert!(stream.contains(decided_by), "{name}:\n{stream}");
+    }
+    // Without the option nothing is kept, and a second run replaces nothing.
+    let (_, _, _) = setup.test(&queries, &["--runs", "2"]);
+    assert_eq!(kept(), names);
+    let (_, _, _) = setup.test(&queries, &args);
+    assert_eq!(kept().len(), 8);
+    assert!(names.iter().all(|name| kept().contains(name)));
+
+    // A place that cannot be a directory is refused before any trial.
+    let calls = setup.calls().len();
+    let (code, _, err) = setup.test(&queries, &["--keep-streams", "evals.json"]);
+    assert_eq!(code, Some(1));
+    assert!(
+        err.contains("cannot create the directory for the streams"),
+        "{err}"
+    );
+    assert_eq!(setup.calls().len(), calls);
+}
+
+#[test]
+fn a_run_gives_up_when_the_api_goes_on_refusing() {
+    let setup = Setup::new();
+    // One trial is decided, then every request is refused with 401.
+    let texts: Vec<String> = (0..20).map(|n| format!("{n} stream=api-error")).collect();
+    let mut queries = vec![("first stream=skill", true)];
+    queries.extend(texts.iter().map(|text| (text.as_str(), false)));
+    let (code, out, err) = setup.test(&queries, &["--workers", "1", "--format", "json"]);
+    assert_eq!(code, Some(1), "{err}");
+    assert_eq!(setup.calls().len(), 6);
+    let stopped = "stopped after 6 of 63 trials: the last 5 were all refused by the API with \
+                   status 401: Invalid API key";
+    assert!(err.contains(stopped), "{err}");
+    assert!(
+        err.contains("the report has the 6 trials that finished"),
+        "{err}"
+    );
+    // What was decided is not lost.
+    let report = json(&out);
+    assert_eq!(report["incomplete"], true);
+    assert!(report["stopped"]
+        .as_str()
+        .unwrap()
+        .starts_with("stopped after 6 of 63"));
+    assert_eq!(
+        report["trials"],
+        serde_json::json!({"planned": 63, "finished": 6})
+    );
+    assert_eq!(report["results"][0]["triggers"], 1);
+    assert_eq!(report["undecided"].as_array().unwrap().len(), 20);
+
+    // An overloaded API (529) may recover, so the run goes on.
+    let setup = Setup::new();
+    let texts: Vec<String> = (0..7)
+        .map(|n| format!("{n} stream=api-error-mid-text"))
+        .collect();
+    let mut queries = vec![("first stream=skill", true)];
+    queries.extend(texts.iter().map(|text| (text.as_str(), false)));
+    let (code, out, err) = setup.test(
+        &queries,
+        &["--workers", "1", "--runs", "1", "--format", "json"],
+    );
+    assert_eq!(code, Some(1), "{err}");
+    assert_eq!(setup.calls().len(), 8);
+    assert_eq!(json(&out)["incomplete"], false);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_run_that_is_stopped_keeps_the_trials_that_were_decided() {
+    for format in ["json", "text"] {
+        let setup = Setup::new();
+        setup.eval_set(&[("a stream=skill", true), ("b stream=hang", true)]);
+        let args = "test trip-planner --engine claude --eval-set evals.json --runs 1 --workers 1";
+        let args: Vec<&str> = args.split(' ').chain(["--format", format]).collect();
+        let child = setup
+            .aigent(&args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let start = Instant::now();
+        while setup.calls().len() < 2 && start.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // As a CI job that reaches its time limit
+        signal(&child, libc::SIGTERM);
+        let output = child.wait_with_output().unwrap();
+        let out = String::from_utf8(output.stdout).unwrap();
+        let err = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(130), "{err}");
+        assert!(err.contains("aigent test: 1/2 trials\n"), "{err}");
+        let stopped = "trip-planner: interrupted after 1 of 2 trials; the report has the 1 trials \
+                       that finished";
+        assert!(err.contains(stopped), "{err}");
+        if format == "json" {
+            let report = json(&out);
+            assert_eq!(report["incomplete"], true);
+            assert_eq!(report["stopped"], "interrupted after 1 of 2 trials");
+            assert_eq!(
+                report["trials"],
+                serde_json::json!({"planned": 2, "finished": 1})
+            );
+            assert_eq!(report["results"][0]["trigger_rate"], 1.0);
+            assert_eq!(report["undecided"][0]["query"], "b stream=hang");
+            assert_eq!(report["summary"]["passed"], 1);
+        } else {
+            for part in [
+                "[PASS] \"a stream=skill\" (triggered 1/1)\n",
+                "[UNDECIDED] \"b stream=hang\" (triggered 0/0)\n",
+                "1 undecided: no trial was decided before the run stopped",
+                "INCOMPLETE: interrupted after 1 of 2 trials. The rates are those of the 1 trials that finished.\n",
+            ] {
+                assert!(err.contains(part), "missing {part:?} in\n{err}");
+            }
+        }
+        setup.assert_clean();
+    }
+}
+
 // ── Library ───────────────────────────────────────────────────────────
 
 fn options(setup: &Setup) -> ClaudeOptions {
@@ -1156,6 +1516,44 @@ fn a_run_can_be_cancelled() {
         assert_eq!(error.to_string(), "interrupted");
     });
     assert!(start.elapsed() < Duration::from_secs(10));
+}
+
+#[test]
+fn a_cancelled_run_returns_what_it_has_decided() {
+    static CANCEL: AtomicBool = AtomicBool::new(false);
+    static FINISHED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    fn progress(finished: usize, planned: usize) {
+        assert_eq!(planned, 2);
+        FINISHED.store(finished, Ordering::SeqCst);
+        // The second trial never answers.
+        CANCEL.store(true, Ordering::SeqCst);
+    }
+    let setup = Setup::new();
+    let mut options = options(&setup);
+    options.cancel = Some(&CANCEL);
+    options.progress = Some(progress);
+    options.runs = 1;
+    options.workers = 1;
+    let probe = ClaudeProbe::new(options).unwrap();
+    let queries = [query("a stream=skill"), query("b stream=hang")];
+    let report = probe
+        .run(&setup.path("trip-planner"), &queries, None)
+        .unwrap();
+    assert!(report.incomplete);
+    assert_eq!(
+        report.stopped.as_deref(),
+        Some("interrupted after 1 of 2 trials")
+    );
+    assert_eq!((report.trials.planned, report.trials.finished), (2, 1));
+    assert_eq!(FINISHED.load(Ordering::SeqCst), 1);
+    assert_eq!(report.results.len(), 1);
+    assert_eq!(report.results[0].triggers, 1);
+    assert_eq!(report.undecided.len(), 1);
+    let text = aigent::probe::format_report(&report);
+    assert!(
+        text.contains("INCOMPLETE: interrupted after 1 of 2"),
+        "{text}"
+    );
 }
 
 #[test]

@@ -1,7 +1,8 @@
 //! The `--engine` option of `probe` and `test`, and the run with `--engine claude`.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use aigent::probe::{
@@ -45,6 +46,9 @@ pub(crate) struct EngineArgs {
     /// With --engine claude: most trials that a run may have [default: 1000]
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
     max_trials: Option<u32>,
+    /// With --engine claude: keep the output of claude in this directory, a file for each trial
+    #[arg(long, value_name = "DIR")]
+    keep_streams: Option<PathBuf>,
     /// With --engine claude: run in this project, next to its other skills [default: a temporary directory]
     #[arg(long, value_name = "DIR")]
     in_project: Option<PathBuf>,
@@ -61,6 +65,7 @@ impl EngineArgs {
                 ("--model", self.model.is_some()),
                 ("--timeout", self.timeout.is_some()),
                 ("--max-trials", self.max_trials.is_some()),
+                ("--keep-streams", self.keep_streams.is_some()),
                 ("--in-project", self.in_project.is_some()),
             ];
             if let Some((flag, _)) = given.iter().find(|(_, given)| *given) {
@@ -86,6 +91,7 @@ impl EngineArgs {
         }
         options.model = self.model.clone();
         options.project = self.in_project.clone();
+        options.keep_streams = self.keep_streams.clone();
         Some(options)
     }
 }
@@ -108,11 +114,26 @@ const FAILED: i32 = 1;
 /// Exit code of a run that was stopped with Ctrl-C
 const INTERRUPTED: i32 = 130;
 
+/// The name of the command, the number of trials of the whole run, and the number that finished
+/// for the skills before the one that is running: for [`progress`], which cannot hold them itself.
+static COMMAND: OnceLock<&'static str> = OnceLock::new();
+static PLANNED: AtomicUsize = AtomicUsize::new(0);
+static BEFORE: AtomicUsize = AtomicUsize::new(0);
+
+/// Says on standard error how far the run is, after each trial. A run can take long, and what it
+/// prints last shows how far it came if something ends it.
+fn progress(finished: usize, _of_this_skill: usize) {
+    let command = COMMAND.get().copied().unwrap_or("aigent");
+    let finished = BEFORE.load(Ordering::SeqCst) + finished;
+    let planned = PLANNED.load(Ordering::SeqCst);
+    eprintln!("{command}: {finished}/{planned} trials");
+}
+
 /// Probes each skill with its queries and passes each report to `show` as soon as it is there, so
-/// that what has been paid for is not lost if a later skill fails. Returns the exit code: 0 if every
-/// query was decided and nothing else went wrong.
+/// that what has been paid for is not lost if a later skill fails or the run is stopped. Returns
+/// the exit code: 0 if every query was decided and nothing else went wrong.
 pub(crate) fn run(
-    command: &str,
+    command: &'static str,
     mut options: ClaudeOptions,
     skills: Vec<(PathBuf, Vec<ProbeQuery>)>,
     eval_set: Option<&Path>,
@@ -160,6 +181,10 @@ pub(crate) fn run(
         false => FAILED,
     };
     options.cancel = Some(interrupted);
+    let _ = COMMAND.set(command);
+    PLANNED.store(trials, Ordering::SeqCst);
+    BEFORE.store(0, Ordering::SeqCst);
+    options.progress = Some(progress);
     let (runs, model) = (options.runs, options.model.clone());
     let probe = match ClaudeProbe::new(options) {
         Ok(probe) => probe,
@@ -184,8 +209,32 @@ pub(crate) fn run(
 
     let mut skills = skills.into_iter();
     while let Some((_, dir, queries)) = skills.next() {
+        let not_run = |skills: std::vec::IntoIter<(_, PathBuf, _)>| {
+            let rest: Vec<String> = skills
+                .map(|(_, dir, _)| dir.display().to_string())
+                .collect();
+            if !rest.is_empty() {
+                eprintln!("{command}: not run: {}", rest.join(", "));
+            }
+        };
         match probe.run(&dir, &queries, eval_set) {
+            // Stopped, but with trials that were decided and paid for
+            Ok(report) if report.incomplete => {
+                warn(&report.warnings);
+                let why = report.stopped.as_deref().unwrap_or("stopped");
+                eprintln!(
+                    "{command}: {}: {}; the report has the {} trials that finished",
+                    dir.display(),
+                    one_line(why),
+                    report.trials.finished
+                );
+                code = failed();
+                show(report, &dir);
+                not_run(skills);
+                break;
+            }
             Ok(report) => {
+                BEFORE.fetch_add(report.trials.finished, Ordering::SeqCst);
                 warn(&report.warnings);
                 if report.summary.undecided > 0 {
                     eprintln!(
@@ -202,12 +251,7 @@ pub(crate) fn run(
                 error(&dir, &e);
                 code = failed();
                 if matches!(e, AigentError::ProbeStopped { .. }) {
-                    let rest: Vec<String> = skills
-                        .map(|(_, dir, _)| dir.display().to_string())
-                        .collect();
-                    if !rest.is_empty() {
-                        eprintln!("{command}: not run: {}", rest.join(", "));
-                    }
+                    not_run(skills);
                     break;
                 }
             }
