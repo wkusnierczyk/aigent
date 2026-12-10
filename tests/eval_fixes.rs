@@ -57,11 +57,21 @@ impl Suite {
         out
     }
 
+    /// Expects the suite to be taken for another tool's, and left as it is.
+    fn assert_skipped(&self) {
+        let before = self.files();
+        let fixes = aigent::fix_cases(self.root.path());
+        assert!(fixes.applied.is_empty() && fixes.failed.is_empty());
+        assert!(fixes.skipped.unwrap().starts_with("evals: left alone"));
+        assert_eq!(self.files(), before);
+    }
+
     /// Applies the fixes and returns the changed files, relative to `evals/`.
     fn fix(&self) -> Vec<String> {
         let before = self.files();
         let fixes = aigent::fix_cases(self.root.path());
         assert!(fixes.failed.is_empty(), "{fixes:?}");
+        assert_eq!(fixes.skipped, None);
         let after = self.files();
 
         let changed: Vec<&String> = after
@@ -492,6 +502,63 @@ fn moves_a_late_block_to_the_top() {
         assert_eq!(suite.read("c/prompt.md"), after);
         assert_eq!(suite.codes(), NONE, "{before}");
     }
+}
+
+#[test]
+fn suites_of_other_tools_are_never_written_to() {
+    let prompt = "Summarize {{text}}\n";
+    let foreign = [
+        ("a/prompt.md", prompt),
+        ("a/files/a.csv", "1\n"),
+        ("b/prompt.md", prompt),
+        ("b/run.sh", "exit 1\n"),
+    ];
+    Suite::new(&foreign).assert_skipped();
+    // One mark of the format is enough.
+    let suite = Suite::new(&foreign);
+    suite.write("c/prompt.md", PROMPT);
+    assert!(suite.fix().contains(&"a/place-files.sh".to_string()));
+}
+
+#[test]
+fn a_fixed_error_does_not_pay_for_a_new_one() {
+    let late = |header: &str| format!("\n---\n{header}\n---\n");
+    let no_pattern = late("type: regex");
+    let fix = |grader: &str, config: &str, others: &[(&str, &str)]| {
+        let mut files = vec![("c/prompt.md", PROMPT), ("c/graders/b.md", grader)];
+        files.push(("c/case.yaml", config));
+        files.extend(others);
+        let suite = Suite::new(&files);
+        (suite.fix(), suite.codes())
+    };
+    let good = [("c/graders/a.md", GRADER)];
+    // The version error is about to go, the missing pattern would stay.
+    let unquoted = "schema_version: 1.1\nname: c\n";
+    let (changed, codes) = fix(&no_pattern, unquoted, &good);
+    assert_eq!(changed, ["c/case.yaml"]);
+    assert_eq!(codes, ["T014W"]);
+    // A version that is not fixed does not count either way.
+    for version in ["1.1", "2.0"] {
+        let config = format!("schema_version: {version}\nname: c\n");
+        let (changed, _) = fix(&format!("\n{GRADER}"), &config, &good);
+        assert!(changed.contains(&"c/graders/b.md".to_string()), "{version}");
+    }
+    // Nor does the T007 that the grader itself would settle.
+    let (changed, codes) = fix(&no_pattern, CONFIG, &[]);
+    assert!(changed.is_empty());
+    assert_eq!(codes, ["T014W", "T007E"]);
+    // The error moves from one grader to another with the same name.
+    let named = format!("\n{}", GRADER.replace("llm", "llm\nname: a"));
+    assert!(fix(&named, CONFIG, &good).0.is_empty());
+}
+
+#[test]
+fn many_possible_places_do_not_take_long() {
+    let versions = "  schema_version: 1.1\n".repeat(3000);
+    let versions = format!("description: |\n{versions}schema_version: 1.1\nname: c\n");
+    assert_eq!(with_config(&versions, true).fix(), NONE);
+    let contexts = format!("{CONFIG}{}", "context:\n".repeat(5000));
+    assert_eq!(with_config(&contexts, false).fix(), NONE);
 }
 
 #[test]

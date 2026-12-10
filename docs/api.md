@@ -33,7 +33,7 @@ Full Rust API documentation with examples is published at
 | `PluginManifest` | `plugin` | Parsed `plugin.json` manifest with path override accessors |
 | `EvalCase` | `evals` | Parsed eval case folder (`prompt.md`, `case.yaml`, graders), with accessors for the settings that take effect |
 | `CaseFile` | `evals` | One file of an eval case: raw content, settings, body |
-| `CaseFixes` | `evals` | What `fix_cases` changed, and what it could not write |
+| `CaseFixes` | `evals` | What `fix_cases` changed, what it could not write, and why it left a suite alone |
 | `AigentError` | `errors` | Error enum: `Parse`, `Validation`, `Build`, `AlreadyExists`, `Io`, `Yaml` |
 | `Result<T>` | `errors` | Convenience alias for `std::result::Result<T, AigentError>` |
 

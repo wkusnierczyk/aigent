@@ -489,6 +489,9 @@ fn fix_eval_cases(dir: &std::path::Path) {
             eprintln!("  {fix}");
         }
     }
+    if let Some(reason) = &fixes.skipped {
+        eprintln!("note: {reason}");
+    }
     for failure in &fixes.failed {
         eprintln!("warning: could not apply a fix: {failure}");
     }

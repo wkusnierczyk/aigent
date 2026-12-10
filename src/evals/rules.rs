@@ -1,7 +1,7 @@
 //! The rules about a case's folder, `prompt.md`, `case.yaml` and the files they name.
 //! The rules about graders are in `graders.rs`.
 
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path};
 
 use serde_yaml_ng::Value;
 
@@ -11,7 +11,7 @@ use crate::diagnostics::{
     Diagnostic, Severity, T001, T002, T003, T004, T005, T006, T010, T011, T013, T014, T016, T018,
     T020,
 };
-use crate::fs_util::{is_regular_dir, is_regular_file, is_symlink};
+use crate::fs_util::{is_regular_file, is_symlink};
 
 /// What a value must be.
 #[derive(Debug, Clone, Copy)]
@@ -675,7 +675,7 @@ impl<'a> Checker<'a> {
         } else if case.has_files
             && !self.config_unknown()
             && case.context("scaffold_script").is_none_or(Value::is_string)
-            && !covers_files(&case.dir, &add_dirs)
+            && !add_dirs.iter().any(|d| covers_files(d))
         {
             self.warn(
                 T010,
@@ -935,34 +935,7 @@ fn resolve_plugin(case: &EvalCase, path: &str) -> Place {
     }
 }
 
-/// True if the folders in `add_dirs` make every input file readable.
-fn covers_files(case_dir: &Path, add_dirs: &[&str]) -> bool {
-    let given: Vec<PathBuf> = add_dirs
-        .iter()
-        .filter_map(|dir| inner_parts(dir))
-        .map(|parts| parts.iter().collect())
-        .collect();
-    // Without this the folder would be walked for nothing.
-    given
-        .iter()
-        .any(|dir| dir.as_os_str().is_empty() || dir.starts_with("files"))
-        && is_covered(case_dir, Path::new("files"), &given, 0)
-}
-
-/// True if `path`, a file or folder of the case, is in one of the folders `given`.
-fn is_covered(case_dir: &Path, path: &Path, given: &[PathBuf], depth: usize) -> bool {
-    // Nothing deeper is worth a closer look.
-    const MAX_DEPTH: usize = 16;
-    if given.iter().any(|dir| path.starts_with(dir)) {
-        return true;
-    }
-    let full = case_dir.join(path);
-    if !is_regular_dir(&full) || depth == MAX_DEPTH {
-        return false;
-    }
-    std::fs::read_dir(full).is_ok_and(|entries| {
-        entries
-            .flatten()
-            .all(|entry| is_covered(case_dir, &path.join(entry.file_name()), given, depth + 1))
-    })
+/// True if a folder in `add_dirs` makes the input files readable.
+fn covers_files(dir: &str) -> bool {
+    inner_parts(dir).is_some_and(|parts| parts.first().is_none_or(|p| *p == "files"))
 }

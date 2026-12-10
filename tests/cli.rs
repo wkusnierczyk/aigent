@@ -2773,6 +2773,24 @@ fn check_fixes_the_evals_that_it_checks() {
     }
 }
 
+#[test]
+fn apply_fixes_leaves_a_suite_of_another_tool_alone() {
+    let (_parent, dir) = make_skill_dir("adding-orders", EVAL_SKILL);
+    let case = dir.join("evals").join("summarize");
+    fs::create_dir_all(case.join("files")).unwrap();
+    fs::write(case.join("prompt.md"), "Summarize {{text}}\n").unwrap();
+    fs::write(case.join("files").join("a.txt"), "x\n").unwrap();
+    let run = |args: &[&str]| aigent().args(args).arg(&dir).assert();
+    let note = "note: evals: left alone, because it does not look like a suite for";
+    run(&["check", "--apply-fixes"])
+        .success()
+        .stderr(predicate::str::contains(note));
+    run(&["validate", "--evals", "--apply-fixes"])
+        .failure()
+        .stderr(predicate::str::contains(note).and(predicate::str::contains("Applied").not()));
+    assert_eq!(fs::read_dir(&case).unwrap().count(), 2);
+}
+
 // ── Trigger eval sets (#186) ───────────────────────────────────────
 
 /// Copy the trigger-evals fixture skill into a temp dir. Returns the skill

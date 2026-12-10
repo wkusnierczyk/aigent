@@ -36,6 +36,10 @@ cp -R \"$inputs/.\" .
 /// Named so that T009 recognises it also when the case has no expected outcome.
 const PLACEHOLDER_NAME: &str = "graders/01-expected-output.md";
 
+/// Most places in a file that are tried for an edit. Each one means parsing the file
+/// again, and a file can be made of nothing but such places.
+const MAX_PLACES: usize = 20;
+
 /// A number given as the version, with the key in front of it.
 static VERSION_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"\bschema_version["']?\s*:\s*(\d+(?:\.\d+)*)"#)
@@ -50,6 +54,8 @@ pub struct CaseFixes {
     pub applied: Vec<String>,
     /// The changes that could not be written, with the reason.
     pub failed: Vec<String>,
+    /// Why the whole suite was left alone, if it was.
+    pub skipped: Option<String>,
 }
 
 /// A change to one file of a case.
@@ -77,13 +83,21 @@ enum Edit {
 ///   (T010);
 /// - a case without any grader gets a placeholder grader (T007, then T009).
 ///
-/// Everything else is left for the author. Run [`validate_cases`](super::validate_cases)
+/// Everything else is left for the author. A suite in which nothing belongs to the
+/// format of `claude plugin eval` is another tool's, and is never written to. Run [`validate_cases`](super::validate_cases)
 /// afterwards to see what remains. A second call changes nothing.
 #[must_use = "lists the changes that could not be written"]
 pub fn fix_cases(dir: &Path) -> CaseFixes {
     let mut suite = Suite::default();
     suite.scan(&dir.join(EVALS_DIR), EVALS_DIR, 0);
     let mut fixes = CaseFixes::default();
+    if suite.is_foreign(&suite.read_cases()) {
+        fixes.skipped = Some(format!(
+            "{EVALS_DIR}: left alone, because it does not look like a suite for \
+             `claude plugin eval`: no case has a settings block, a graders/ folder or a case.yaml"
+        ));
+        return fixes;
+    }
     for (case_dir, label) in suite.cases {
         // In this order, because a moved block can hold an unquoted version, and a
         // moved header can be the grader that the case seemed to lack.
@@ -166,8 +180,37 @@ fn check_dir(dir: &Path) -> Result<()> {
     ))))
 }
 
-fn error_count(case: &EvalCase) -> usize {
-    validate_case(case).iter().filter(|d| d.is_error()).count()
+/// True if `after` has an error that `before` does not have. An error that is gone
+/// does not make up for a new one.
+fn adds_error(before: &EvalCase, after: &EvalCase) -> bool {
+    let errors = |case: &EvalCase| -> Vec<Diagnostic> {
+        let mut diags = validate_case(case);
+        diags.retain(Diagnostic::is_error);
+        diags
+    };
+    let mut known = errors(before);
+    errors(after).iter().any(|error| {
+        // Each one counts once, as two faults can have the same message.
+        let same = |d: &Diagnostic| d.code == error.code && d.message == error.message;
+        known
+            .iter()
+            .position(same)
+            .map(|i| known.swap_remove(i))
+            .is_none()
+    })
+}
+
+fn has_version_fault(case: &EvalCase) -> bool {
+    has(
+        &validate_case(case),
+        Severity::Error,
+        T006,
+        "schema_version",
+    )
+}
+
+fn lacks_grader(case: &EvalCase) -> bool {
+    has(&validate_case(case), Severity::Error, T007, "graders")
 }
 
 fn has(diags: &[Diagnostic], severity: Severity, code: &str, field: &str) -> bool {
@@ -196,7 +239,7 @@ fn raise_blocks(case: &EvalCase) -> Vec<Change> {
     if let (Some(old), Some(new)) = (case.prompt.clone(), raised.filter(is_settings)) {
         let mut after = case.clone();
         after.prompt = Some(new.clone());
-        if adds_no_error(&case, &after) {
+        if !adds_error(&normalized(&case), &normalized(&after)) {
             let what = "moved the settings block to the top";
             changes.push(Change::rewrite("prompt.md", what, &old, new));
             case = after;
@@ -210,7 +253,7 @@ fn raise_blocks(case: &EvalCase) -> Vec<Change> {
         };
         let mut after = case.clone();
         after.graders[i] = new.clone();
-        if adds_no_error(&case, &after) {
+        if !adds_error(&normalized(&case), &normalized(&after)) {
             let name = old.path.file_name().unwrap_or_default().to_string_lossy();
             let what = "moved the header block to the top";
             changes.push(Change::rewrite(format!("graders/{name}"), what, &old, new));
@@ -220,10 +263,9 @@ fn raise_blocks(case: &EvalCase) -> Vec<Change> {
     changes
 }
 
-/// Compares the errors, leaving out an unquoted version that the next fix quotes.
-fn adds_no_error(before: &EvalCase, after: &EvalCase) -> bool {
-    let quoted = with_quoted_version(after).map(|(case, _)| case);
-    error_count(quoted.as_ref().unwrap_or(after)) <= error_count(before)
+/// The case as it is once the next fix has quoted its version.
+fn normalized(case: &EvalCase) -> EvalCase {
+    with_quoted_version(case).map_or_else(|| case.clone(), |(case, _)| case)
 }
 
 /// T006: quotes a `schema_version` that is written as a number.
@@ -237,13 +279,7 @@ fn quote_version(case: &EvalCase) -> Vec<Change> {
 /// The case with its version quoted, and the change to the file that has it. `None`
 /// when the version needs no quotes or is wrong for another reason too.
 fn with_quoted_version(case: &EvalCase) -> Option<(EvalCase, Change)> {
-    let found = has(
-        &validate_case(case),
-        Severity::Error,
-        T006,
-        "schema_version",
-    );
-    if !found || !case.setting("schema_version")?.is_number() {
+    if !has_version_fault(case) || !case.setting("schema_version")?.is_number() {
         return None;
     }
     let in_prompt = case.prompt_setting("schema_version").is_some();
@@ -252,7 +288,7 @@ fn with_quoted_version(case: &EvalCase) -> Option<(EvalCase, Change)> {
     } else {
         case.config.as_ref()?
     };
-    for captures in VERSION_RE.captures_iter(&old.content) {
+    for captures in VERSION_RE.captures_iter(&old.content).take(MAX_PLACES) {
         let Some(number) = captures.get(1) else {
             continue;
         };
@@ -274,7 +310,7 @@ fn with_quoted_version(case: &EvalCase) -> Option<(EvalCase, Change)> {
         };
         *slot = Some(new.clone());
         // Quotes do not help a version such as 2.0.
-        if error_count(&after) < error_count(case) {
+        if !has_version_fault(&after) && !adds_error(case, &after) {
             let change = Change::rewrite(file, "quoted `schema_version`", old, new);
             return Some((after, change));
         }
@@ -412,6 +448,9 @@ fn insert_under_context(content: &str, setting: &str, eol: &str) -> Vec<String> 
             .unwrap_or("  ");
         let newline = if line.ends_with('\n') { "" } else { eol };
         candidates.push(format!("{before}{newline}{indent}{setting}{after}"));
+        if candidates.len() == MAX_PLACES {
+            break;
+        }
     }
     candidates
 }
@@ -434,7 +473,7 @@ fn add_grader(case: &EvalCase) -> Vec<Change> {
         && case.graders.is_empty()
         && none_listed
         && !misplaced;
-    if !is_empty || !has(&validate_case(case), Severity::Error, T007, "graders") {
+    if !is_empty || !lacks_grader(case) {
         return Vec::new();
     }
 
@@ -457,7 +496,7 @@ fn add_grader(case: &EvalCase) -> Vec<Change> {
     after
         .graders
         .push(CaseFile::from_markdown(&path, content.clone()));
-    if error_count(&after) >= error_count(case) {
+    if lacks_grader(&after) || adds_error(case, &after) {
         return Vec::new();
     }
     let what = "added a placeholder grader, to be replaced with specific ones";

@@ -950,6 +950,9 @@ a generated one. Everything else is left for you, and its diagnostic stays:
 - graders that are there but not read, such as `graders/check.txt` with a header
 - symlinks, and files that are not valid UTF-8
 
+A suite of another tool, as in T022, is never written to, also with `validate --evals`.
+Nothing in it says what the missing parts should be, and a note on stderr says so.
+
 ## Watch mode
 
 The `--watch` flag on `validate` monitors skill directories for filesystem

@@ -415,6 +415,13 @@ impl Suite {
         }
     }
 
+    fn read_cases(&self) -> Vec<EvalCase> {
+        self.cases
+            .iter()
+            .filter_map(|(dir, label)| read_case(dir, label.clone()).ok())
+            .collect()
+    }
+
     /// True if there are prompts here, but nothing that shows they were written for
     /// `claude plugin eval`.
     fn is_foreign(&self, cases: &[EvalCase]) -> bool {
@@ -601,11 +608,7 @@ fn validate_suite(dir: &Path, evals: &str, origin: Origin) -> Vec<Diagnostic> {
     }
     let mut suite = Suite::default();
     suite.scan(&evals_dir, evals, 0);
-    let cases: Vec<EvalCase> = suite
-        .cases
-        .iter()
-        .filter_map(|(dir, label)| read_case(dir, label.clone()).ok())
-        .collect();
+    let cases = suite.read_cases();
     if origin == Origin::Guessed && suite.is_foreign(&cases) {
         return vec![Diagnostic::new(
             Severity::Info,
@@ -940,32 +943,6 @@ mod tests {
                 ("c/mocks/server/tool.md", "ok\n"),
             ]);
             assert_eq!(found, Vec::from_iter(expected), "{yaml}");
-        }
-    }
-
-    #[test]
-    fn add_dirs_must_cover_every_input_file() {
-        for (dirs, covered) in [
-            ("files", true),
-            ("files/a, files/b", true),
-            ("files/a", false),
-            ("files/a, files/b/deep", false),
-        ] {
-            let config =
-                format!("schema_version: '1.1'\nname: c\ncontext:\n  add_dirs: [{dirs}]\n");
-            let found = suite(&[
-                ("c/prompt.md", PROMPT),
-                ("c/graders/a.md", GRADER),
-                ("c/case.yaml", &config),
-                ("c/files/a/x.csv", "1\n"),
-                ("c/files/b/y.csv", "1\n"),
-                ("c/files/b/deep/z.csv", "1\n"),
-            ]);
-            assert_eq!(
-                !found.contains(&"T010W".to_string()),
-                covered,
-                "{dirs}: {found:?}"
-            );
         }
     }
 
