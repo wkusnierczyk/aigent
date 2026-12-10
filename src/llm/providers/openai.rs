@@ -2,8 +2,8 @@ use std::env;
 
 use serde::{Deserialize, Serialize};
 
-use crate::builder::llm::LlmProvider;
 use crate::errors::{AigentError, Result};
+use crate::llm::LlmProvider;
 
 /// Default model for OpenAI (the general-purpose, everyday-work tier).
 ///

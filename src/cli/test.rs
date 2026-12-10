@@ -24,8 +24,13 @@ pub(crate) fn run(
     recursive: bool,
     mode: Mode,
     llm: bool,
+    no_llm: bool,
     force: bool,
 ) {
+    if llm && no_llm {
+        eprintln!("aigent test: --llm and --no-llm contradict each other; use one");
+        std::process::exit(1);
+    }
     let Mode {
         generate,
         eval_set,
@@ -205,8 +210,8 @@ fn run_export(dir: &Path, file: &Path, force: bool) {
 }
 
 /// The provider for `--generate --llm`; exits when none is configured.
-fn llm_provider() -> Box<dyn aigent::builder::llm::LlmProvider> {
-    let Some(provider) = aigent::builder::llm::detect_provider() else {
+fn llm_provider() -> Box<dyn aigent::llm::LlmProvider> {
+    let Some(provider) = aigent::llm::detect_provider() else {
         eprintln!(
             "aigent test: --llm needs an LLM provider; set ANTHROPIC_API_KEY, OPENAI_API_KEY, \
              GOOGLE_API_KEY or OLLAMA_HOST (nothing was written)"
@@ -218,7 +223,7 @@ fn llm_provider() -> Box<dyn aigent::builder::llm::LlmProvider> {
 }
 
 /// Draft `tests.yml` for one skill with a model; false on failure.
-fn generate_with_llm(dir: &Path, provider: &dyn aigent::builder::llm::LlmProvider) -> bool {
+fn generate_with_llm(dir: &Path, provider: &dyn aigent::llm::LlmProvider) -> bool {
     let fixture_path = dir.join("tests.yml");
     if fixture_path.exists() {
         eprintln!("Skipping {} — tests.yml already exists", dir.display());

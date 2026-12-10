@@ -2,8 +2,8 @@
 pub mod deterministic;
 /// LLM-enhanced skill generation and provider trait.
 pub mod llm;
-/// LLM provider implementations (Anthropic, OpenAI, Google, Ollama).
-pub mod providers;
+/// LLM provider implementations; moved to [`crate::llm::providers`], re-exported here.
+pub use crate::llm::providers;
 /// Template generation for `init` command.
 pub mod template;
 mod util;

@@ -262,9 +262,9 @@ fn new_deterministic_creates_dir() {
     let dir = parent.path().join("processing-pdf-files");
     aigent()
         .args([
+            "--no-llm",
             "new",
             "Process PDF files",
-            "--no-llm",
             "--dir",
             dir.to_str().unwrap(),
         ])
@@ -280,9 +280,9 @@ fn new_with_name_override() {
     let dir = parent.path().join("my-pdf-tool");
     aigent()
         .args([
+            "--no-llm",
             "new",
             "Process PDF files",
-            "--no-llm",
             "--name",
             "my-pdf-tool",
             "--dir",
@@ -300,9 +300,9 @@ fn new_with_dir_override() {
     // Use --name matching the dir name so validation passes.
     aigent()
         .args([
+            "--no-llm",
             "new",
             "Process PDF files",
-            "--no-llm",
             "--name",
             "custom-output",
             "--dir",
@@ -360,9 +360,9 @@ fn new_skill_passes_validate() {
     // Create the skill.
     aigent()
         .args([
+            "--no-llm",
             "new",
             "Process PDF files",
-            "--no-llm",
             "--name",
             "roundtrip-skill",
             "--dir",
@@ -1538,9 +1538,9 @@ fn new_command_creates_skill() {
     let parent = tempdir().unwrap();
     aigent()
         .args([
+            "--no-llm",
             "new",
             "Process PDF files",
-            "--no-llm",
             "--dir",
             parent.path().join("processing-pdf-files").to_str().unwrap(),
         ])
@@ -1555,9 +1555,9 @@ fn create_alias_produces_same_as_new() {
     // `create` is an alias for `new` — should produce same result.
     aigent()
         .args([
+            "--no-llm",
             "create",
             "Analyze logs",
-            "--no-llm",
             "--dir",
             parent.path().join("analyzing-logs").to_str().unwrap(),
         ])
@@ -1939,9 +1939,9 @@ fn new_interactive_flag_accepted() {
     let dir = parent.path().join("interactive-cli");
     aigent()
         .args([
+            "--no-llm",
             "new",
             "Process PDF files and extract text from documents",
-            "--no-llm",
             "--name",
             "interactive-cli",
             "--dir",
@@ -2514,9 +2514,9 @@ fn new_creates_scaffolding_dirs() {
     let dir = parent.path().join("processing-pdf-files");
     aigent()
         .args([
+            "--no-llm",
             "new",
             "Process PDF files",
-            "--no-llm",
             "--dir",
             dir.to_str().unwrap(),
         ])
@@ -2532,9 +2532,9 @@ fn new_minimal_skips_scaffolding_dirs() {
     let dir = parent.path().join("processing-pdf-files");
     aigent()
         .args([
+            "--no-llm",
             "new",
             "Process PDF files",
-            "--no-llm",
             "--dir",
             dir.to_str().unwrap(),
             "--minimal",
@@ -3026,5 +3026,117 @@ fn llm_generate_keeps_an_existing_tests_yml() {
         "queries: []\n"
     );
 }
-=======
->>>>>>> origin/dev-0.9.0
+
+// ── global --no-llm ─────────────────────────────────────────────────
+
+/// `aigent` with every provider variable cleared, then `OLLAMA_HOST` set to a closed port.
+fn aigent_with_dead_ollama() -> Command {
+    let mut cmd = aigent();
+    for var in [
+        "ANTHROPIC_API_KEY",
+        "OPENAI_API_KEY",
+        "GOOGLE_API_KEY",
+        "OLLAMA_HOST",
+    ] {
+        cmd.env_remove(var);
+    }
+    // Port 9 (discard) is closed on test machines; the call fails fast.
+    cmd.env("OLLAMA_HOST", "http://127.0.0.1:9");
+    cmd
+}
+
+#[test]
+fn global_no_llm_before_subcommand_skips_the_provider() {
+    let parent = tempdir().unwrap();
+    let dir = parent.path().join("processing-pdf-files");
+    aigent_with_dead_ollama()
+        .args(["--no-llm", "new", "Process PDF files", "--dir"])
+        .arg(&dir)
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("LLM").not());
+    assert!(dir.join("SKILL.md").exists());
+}
+
+#[test]
+fn new_without_no_llm_still_uses_the_provider() {
+    let parent = tempdir().unwrap();
+    let dir = parent.path().join("processing-pdf-files");
+    aigent_with_dead_ollama()
+        .args(["new", "Process PDF files", "--dir"])
+        .arg(&dir)
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("LLM name derivation failed"));
+}
+
+#[test]
+fn new_no_llm_after_subcommand_is_an_error_naming_the_new_place() {
+    let parent = tempdir().unwrap();
+    let dir = parent.path().join("processing-pdf-files");
+    aigent()
+        .args(["new", "Process PDF files", "--no-llm", "--dir"])
+        .arg(&dir)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("aigent --no-llm new"));
+    assert!(!dir.exists());
+}
+
+#[test]
+fn no_llm_after_other_subcommands_is_rejected() {
+    let (_parent, dir) = make_skill_dir("llm-gen", LLM_SKILL);
+    aigent()
+        .args(["validate", dir.to_str().unwrap(), "--no-llm"])
+        .assert()
+        .failure();
+}
+
+#[test]
+fn no_llm_is_accepted_and_ignored_by_deterministic_commands() {
+    let (_parent, dir) = make_skill_dir("llm-gen", LLM_SKILL);
+    let d = dir.to_str().unwrap();
+    for sub in [["validate", d], ["score", d], ["check", d]] {
+        let plain = aigent().args(sub).output().unwrap();
+        let with = aigent().arg("--no-llm").args(sub).output().unwrap();
+        assert_eq!(plain.status.code(), with.status.code(), "{sub:?}");
+        assert_eq!(plain.stdout, with.stdout, "{sub:?}");
+    }
+}
+
+#[test]
+fn no_llm_contradicts_test_generate_llm() {
+    let (_parent, dir) = make_skill_dir("llm-gen", LLM_SKILL);
+    aigent()
+        .args([
+            "--no-llm",
+            "test",
+            dir.to_str().unwrap(),
+            "--generate",
+            "--llm",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("contradict"));
+    assert!(!dir.join("tests.yml").exists());
+}
+
+#[test]
+fn no_llm_with_plain_test_generate_stays_deterministic() {
+    let (_parent, dir) = make_skill_dir("llm-gen", LLM_SKILL);
+    aigent_with_dead_ollama()
+        .args(["--no-llm", "test", dir.to_str().unwrap(), "--generate"])
+        .assert()
+        .success();
+    assert!(dir.join("tests.yml").exists());
+}
+
+#[test]
+fn help_describes_no_llm_as_the_configured_provider_switch() {
+    aigent()
+        .arg("--help")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("--no-llm"))
+        .stdout(predicate::str::contains("configured LLM provider"));
+}

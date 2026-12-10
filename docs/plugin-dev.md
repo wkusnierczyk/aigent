@@ -141,8 +141,8 @@ A typical skill development workflow uses both:
 → Claude reads plugin-structure, hook-development, skill-development skills
 
 # Create — aigent generates the SKILL.md files
-aigent new "Process PDF files" --no-llm
-aigent new "Convert images" --no-llm
+aigent --no-llm new "Process PDF files"
+aigent --no-llm new "Convert images"
 
 # Validate — aigent checks spec conformance + quality
 aigent check skills/ --recursive

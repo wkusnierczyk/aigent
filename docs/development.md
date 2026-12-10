@@ -69,6 +69,9 @@ src/
 ├── trigger_set.rs                  # skill-creator trigger eval sets: run, import, export
 ├── fs_util.rs                      # Symlink-safe filesystem helpers
 ├── main.rs                         # CLI entry point (clap)
+├── llm/
+│   ├── mod.rs                      # LlmProvider trait, provider detection, resolve_provider
+│   └── providers/                  # Anthropic, OpenAI, Google, Ollama
 ├── plugin/
 │   ├── mod.rs                      # Plugin module declarations
 │   ├── manifest.rs                 # plugin.json manifest validation
@@ -79,15 +82,9 @@ src/
 └── builder/
     ├── mod.rs                      # Build pipeline orchestration
     ├── deterministic.rs            # Heuristic name/description/body generation
-    ├── llm.rs                      # LLM provider trait and generation functions
+    ├── llm.rs                      # LLM generation functions (trait re-exported from crate::llm)
     ├── template.rs                 # Template for init command
-    ├── util.rs                     # Internal utilities
-    └── providers/
-        ├── mod.rs                  # Provider module declarations
-        ├── anthropic.rs            # Anthropic Claude API
-        ├── openai.rs               # OpenAI (and compatible) API
-        ├── google.rs               # Google Gemini API
-        └── ollama.rs               # Ollama local API
+    └── util.rs                     # Internal utilities
 ```
 
 ## Versioning
