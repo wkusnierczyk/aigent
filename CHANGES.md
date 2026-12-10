@@ -1,5 +1,74 @@
 # Changes
 
+## [0.12.0] — 2026-12-10
+
+Hardening, from a review of the whole code base: commands that rewrite files no longer damage them, skills and plugins are treated as untrusted input, dependencies with known advisories are updated, and model calls are limited and explained. Several fixes change behaviour that a script may rely on; they are marked **Breaking**.
+
+Data safety:
+
+- `format` no longer drops or moves frontmatter lines, no longer sorts body lines into the header, keeps Markdown hard line breaks and leaves fenced code alone. **Breaking:** it fails (exit 1) for a file whose frontmatter does not parse (#265)
+- `validate --apply-fixes` and `check --apply-fixes` change only the `name` and `description` values: never the body, comments or line endings, and never into invalid YAML (#265)
+- `upgrade --apply` no longer breaks a flow-style or indented header and keeps CRLF line endings. **Breaking:** `applied` in its JSON is `true` only when the file was written (#265)
+- Every rewrite is checked before it is written and goes through a temporary file; a file edited since it was read is not overwritten (#265)
+- `build` no longer empties a skill whose folder is also the destination, works with its defaults (`.` into `./dist`), and replaces each built skill folder as a whole (#263)
+- **Breaking:** `build` keeps an existing `.claude-plugin/plugin.json`, with a warning; it writes nothing and exits 1 when a requested skill cannot be read, has a name that is unsafe as a folder name, or shares its name with another skill; `--validate` validates before anything reaches the output (#263)
+- `init --template` no longer replaces existing files or writes through a symlink; `new` leaves nothing behind when it fails. `init` and `new` write all files or none (#269)
+- **Breaking:** `prompt` and `doc` exit 1 and write nothing when no skill could be read; they used to replace an existing `--output` file with an empty result. `prompt --output` exits 3 when the file cannot be written (#271)
+
+Untrusted skills and plugins:
+
+- Devices, FIFOs and folders in place of a file are refused wherever aigent reads, and no read exceeds 1 MiB; before, such a file could exhaust memory or make a command wait forever (#264)
+- `test --generate` never writes through a symlink named `tests.yml` (#264)
+- Text output escapes control characters and direction marks in names, descriptions, diagnostics, folder names, diffs and model replies, so a skill cannot change the terminal or print lines that look like results. JSON output is unchanged (#271)
+- `prompt --format yaml` is written by the YAML library (**Breaking:** the layout differs, the data does not); `prompt --format markdown` and `doc` write each value as one line; `doc` writes locations as the paths were given (#271)
+- `--engine claude` leaves a skill's `.claude-plugin` folder out of the copy it installs, and refuses queries that start with `/` (#262)
+- **Breaking:** `--engine claude` refuses a run of more than 1,000 trials unless `--max-trials` allows it (#262)
+- **Breaking:** `validate-plugin` reports a string in the manifest whose key names a credential, or that looks like a provider's token (P008); a manifest that passed can now fail (#267)
+- `validate-plugin` fails (P014) when a component folder cannot be read, instead of passing without having looked; S007 and T021 report skill and eval folders that were not checked (#264)
+- W004 warns about control characters in a name or description (#273)
+
+Dependencies, installer and release:
+
+- Dependencies with known advisories are updated (rustls, rustls-webpki, webpki-roots, serde_json); `Cargo.lock` is audited weekly (#266)
+- `install.sh` stops when the checksum of the archive cannot be verified, and shows the error when the installed binary does not start (#266)
+- The release workflow publishes to crates.io only after all platform builds and the GitHub release, and stops when the tag does not match the version; GitHub Actions are pinned to commit hashes; `SECURITY.md` added (#266)
+
+LLM providers:
+
+- Calls end after 120 seconds (300 for Ollama, 10 to connect); answers with status 429 or 5xx are tried again, at most twice (#268)
+- A reply cut off at the output limit, or a refusal, is an error; the partial text is no longer used (#268)
+- A failed call shows the provider's reason, for example `HTTP 400: Your credit balance is too low` (#268)
+- An empty `OPENAI_API_BASE` no longer hides `OPENAI_BASE_URL`; with either set, the provider is named `OpenAI-compatible server at <host>`; `OLLAMA_HOST` without a scheme works (#268)
+- `new` prints the provider and model it uses, checks the name and the target before calling a model, and falls back to the deterministic text, with a warning, when an answer breaks the specification (#269)
+- **Breaking:** `new --dir <dir>` without `--name` names the skill after the folder (#269)
+- The `aigent-builder` skill pre-approves only `aigent --no-llm new`, so it cannot spend on a provider without a permission prompt (#267)
+
+Model-backed runs (`--engine claude`):
+
+- Progress (`n/total trials`) on standard error (#270)
+- A run that is stopped by Ctrl-C, a signal or repeated failures prints the report of the trials that finished, marked incomplete (#270)
+- Reports name the other skill or file that the model took first, count the trials answered without a tool, and show tokens and, where `claude` reports it, cost; `--keep-streams <dir>` keeps the output of `claude` for each trial (#270)
+- A run stops when five trials in a row are refused with the same status 401, 403 or 429 (#270)
+- **Breaking:** `test --format json` with several skills prints one JSON array, for both engines (#270)
+
+Checks:
+
+- **Breaking:** the lexical `probe` score counts each query word once and is at most 1.0; scores that counted several synonyms of one word drop, so a `min_score` or `strength` in `tests.yml` can now fail (#273)
+- **Breaking:** text output of `validate`, `check`, `validate-plugin` and `probe` ends each finding with its code in brackets and shows its suggestion on the next line (#273)
+- `validate`, `validate .` and `validate SKILL.md` inside a skill folder check that the name matches the folder name (E009), as a full path does (#273)
+- `allowed-tools` as a YAML list is read by every command (W003 under the `standard` target). **Breaking:** `validate` reports a `license` or `allowed-tools` of the wrong type as an error (E019, E020), as `check` did (#273)
+- `check` runs the cross-skill conflict checks, as `validate` does; a folder given twice is checked once. **Breaking:** C001 is one finding for each name and lists the locations; at most 50 C002 findings are listed, with a count of the rest (#273)
+- Conflict checks and `test` are much faster on large inputs: `validate --recursive` over 2,000 skills takes 0.2 s (was 1.5 s) (#273)
+- **Breaking:** `score` of a folder that does not exist is an error (it gave 50/100) (#273)
+- **Breaking:** `validate-plugin` reports an unknown `model` of an agent or command as a warning; `fable`, `inherit` and full model IDs are accepted; length limits count characters, not bytes (#267)
+- `validate --watch` shows the last state after a burst of changes, watches the paths it was given, notices skills added later and folders that come back, and runs the same checks as `validate`. **Breaking:** `--watch --format json` is rejected (#274)
+- A closed output pipe (`aigent ... | head -1`) ends the run quietly with exit code 141 (#271)
+
+Library:
+
+- **Breaking:** `fix_content` returns a `Result`; `assemble_plugin` returns an error for a skill it cannot build; `build_skill` returns `AlreadyExists` for an existing extra file and honours `SkillSpec.template`; `ClaudeProbe::run` returns a report with `incomplete` set for a stopped run; `Diagnostic`'s `Display` escapes control characters (#263, #265, #269, #270, #271)
+- New: `frontmatter::replace_field`, `replace_file_text`, `diagnostics::escape_lines`, `Diagnostic::to_text`, `probe::check_queries`, `ClaudeOptions::max_trials`, `progress` and `keep_streams`. `discover_skills` is deprecated in favour of `discover_skills_verbose` (#262, #265, #270, #271, #273)
+
 ## [0.11.0] — 2026-12-10
 
 LLM controls: one switch that keeps every command away from the configured LLM provider, and an `upgrade` that can ask it for improvements.
