@@ -362,7 +362,7 @@ Features in `aigent` that go beyond the specification and reference implementati
 | Skill-to-plugin assembly | Package skill directories into a Claude Code plugin with `plugin.json` manifest |
 | Skill upgrade | Detect and apply best-practice upgrades with `--full` mode (validate + lint + fix + upgrade) |
 | Unified check command | `check` = validate + semantic lint; `--no-validate` for lint-only |
-| Directory structure validation | Check for missing references, script permissions, nesting depth |
+| Directory structure validation | Check for missing references, script permissions, nesting depth (the top-level `evals/` folder is exempt) |
 | Eval case validation | Check the `evals/` folders that `claude plugin eval` runs, with [codes T001 to T022](docs/cli.md#eval-case-checks), before a run costs anything |
 | Cross-skill conflict detection | Name collisions, description similarity, token budget analysis |
 | Documentation generation | Markdown skill catalog with diff-aware output |

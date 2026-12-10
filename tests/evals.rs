@@ -146,3 +146,11 @@ fn upstream_guides_are_not_cases() {
         assert!(diags.is_empty(), "{diags:?}");
     }
 }
+
+/// The clean eval suite gives no S-code: its `evals/<case>/graders/` layout is the
+/// one `claude plugin eval` requires.
+#[test]
+fn clean_suite_gives_no_structure_diagnostic() {
+    let diags = aigent::validate_structure(&fixtures().join("clean"));
+    assert!(diags.is_empty(), "{diags:#?}");
+}
