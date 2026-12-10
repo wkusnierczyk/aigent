@@ -37,7 +37,7 @@ Full Rust API documentation with examples is published at
 | `AssembleResult` | `assembler` | Assembly output (plugin directory, skill count) |
 | `SkillEntry` | `prompt` | Collected skill entry for prompt generation (name, description, location) |
 | `PluginManifest` | `plugin` | Parsed `plugin.json` manifest with path override accessors |
-| `AigentError` | `errors` | Error enum: `Parse`, `Validation`, `Build`, `AlreadyExists`, `Io`, `Yaml`, `Probe` |
+| `AigentError` | `errors` | Error enum: `Parse`, `Validation`, `Build`, `AlreadyExists`, `Io`, `Yaml`, `Probe`, `ProbeStopped` |
 | `Result<T>` | `errors` | Convenience alias for `std::result::Result<T, AigentError>` |
 
 ## Functions
@@ -62,13 +62,14 @@ Full Rust API documentation with examples is published at
 | `run_eval_set(&Path, &Path) -> Result<TestSuiteResult>` | `trigger_set` | Run a skill-creator trigger eval set against a skill |
 | `import_eval_set(&Path, &Path) -> Result<ImportResult>` | `trigger_set` | Merge a trigger eval set into a skill's `tests.yml` |
 | `export_eval_set(&Path, &Path, bool) -> Result<ExportResult>` | `trigger_set` | Write a skill's `tests.yml` out as a trigger eval set |
-| `ClaudeProbe::new(ClaudeOptions) -> Result<ClaudeProbe>` | `probe` | Check the options and find the `claude` CLI (no model call) |
+| `ClaudeProbe::new(ClaudeOptions) -> Result<ClaudeProbe>` | `probe` | Check the options and managed settings and find the `claude` CLI (no model call) |
 | `ClaudeProbe::run(&Path, &[ProbeQuery], Option<&Path>) -> Result<ProbeReport>` | `probe` | Ask Claude each query; costs money or plan usage, and varies between runs |
 | `trigger_queries(&Path) -> Result<Vec<ProbeQuery>>` | `probe` | Read the queries of a skill's `tests.yml` |
 | `eval_set_queries(&Path) -> Result<Vec<ProbeQuery>>` | `probe` | Read the queries of a trigger eval set |
 | `check_skill(&Path) -> Result<()>` | `probe` | Check that a skill can be probed (no model call) |
 | `format_report(&ProbeReport) -> String` | `probe` | Format a probe with expectations as text |
 | `format_rate(&ProbeReport) -> String` | `probe` | Format a probe of one query as text |
+| `one_line(&str) -> String` | `probe` | Escape line breaks and other control characters for text output |
 | `catch_interrupt() -> &'static AtomicBool` | `probe` | For programs: make Ctrl-C set a flag that stops a probe |
 | `validate_structure(&Path) -> Vec<Diagnostic>` | `structure` | Validate directory structure |
 | `detect_conflicts(&[SkillEntry]) -> Vec<Diagnostic>` | `conflict` | Detect cross-skill conflicts |

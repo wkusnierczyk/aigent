@@ -7,6 +7,7 @@
 
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use crate::assembler::MAX_RECURSION_DEPTH;
@@ -51,13 +52,14 @@ impl Install {
         eval_set: Option<&Path>,
     ) -> Result<Self> {
         let name = unique_name(&props.name)?;
+        let content = Content::read(skill_dir, &props.name, &name, eval_set)?;
         // The longer suffix keeps this name different from the skill's.
         let temp =
             OwnedDir::create(std::env::temp_dir().join(format!("aigent-probe-{:016x}", random())))?;
         let project = temp.0.join("project");
         let target = project.join(".claude").join("skills").join(&name);
         std::fs::create_dir_all(&target)?;
-        let too_large = copy_skill(skill_dir, &props.name, &name, &target, eval_set)?;
+        content.write(&target)?;
 
         let settings = temp.0.join("settings.json");
         std::fs::write(&settings, settings_json(&props.name)?.to_string())?;
@@ -65,7 +67,7 @@ impl Install {
             name,
             project,
             settings,
-            too_large,
+            too_large: content.too_large,
             _temp: temp,
         })
     }
@@ -91,15 +93,16 @@ fn settings_json(original: &str) -> Result<serde_json::Value> {
     Ok(settings)
 }
 
-/// Reads the properties of a skill and checks that a trial can say something about it.
+/// Reads the properties of a skill and checks that it can be installed and that a trial can say
+/// something about it.
 ///
 /// # Errors
 ///
-/// Returns an error if the skill cannot be read, if its name cannot be the name of a directory, or
-/// if it keeps the model from calling it.
+/// Returns an error if the skill cannot be read or copied, if its name cannot be changed or cannot
+/// be the name of a directory, or if it keeps the model from calling it.
 pub(super) fn read_skill(skill_dir: &Path) -> Result<SkillProperties> {
     let props = read_properties(skill_dir)?;
-    unique_name(&props.name)?;
+    Content::read(skill_dir, &props.name, &unique_name(&props.name)?, None)?;
     let hidden = props
         .metadata
         .as_ref()
@@ -134,70 +137,93 @@ fn random() -> u64 {
     RandomState::new().build_hasher().finish()
 }
 
-/// Copies a skill and returns the files that were too large. Symbolic links are left out, as they
-/// may point out of the skill.
-fn copy_skill(
-    skill_dir: &Path,
-    old_name: &str,
-    new_name: &str,
-    target: &Path,
-    eval_set: Option<&Path>,
-) -> Result<Vec<PathBuf>> {
-    let skill_md = find_skill_md(skill_dir).ok_or_else(|| AigentError::Parse {
-        message: "SKILL.md not found in directory".to_string(),
-    })?;
-    let content = rename_skill(&read_file_checked(&skill_md)?, old_name, new_name)?;
-    std::fs::write(target.join("SKILL.md"), content)?;
-
-    let eval_set = eval_set.and_then(|path| path.canonicalize().ok());
-    let mut too_large = Vec::new();
-    for entry in std::fs::read_dir(skill_dir)? {
-        let name = entry?.file_name();
-        let is_skill_md = name.eq_ignore_ascii_case("SKILL.md");
-        if !is_skill_md && !LEFT_OUT.iter().any(|left_out| name == *left_out) {
-            let (from, to) = (skill_dir.join(&name), target.join(&name));
-            copy(&from, &to, eval_set.as_deref(), 0, &mut too_large)?;
-        }
-    }
-    Ok(too_large)
+/// What a copy of a skill consists of. Symbolic links are left out, as they may point out of the
+/// skill.
+struct Content {
+    skill_md: String,
+    /// Paths in the skill, each after the directory it is in.
+    entries: Vec<(PathBuf, Kind)>,
+    root: PathBuf,
+    too_large: Vec<PathBuf>,
 }
 
-fn copy(
-    from: &Path,
-    to: &Path,
-    eval_set: Option<&Path>,
-    depth: usize,
-    too_large: &mut Vec<PathBuf>,
-) -> Result<()> {
-    if is_regular_dir(from) {
-        if depth > MAX_RECURSION_DEPTH {
-            return Err(probe_error(format!(
-                "directories deeper than {MAX_RECURSION_DEPTH} levels: {}",
-                from.display()
-            )));
-        }
-        std::fs::create_dir(to)?;
-        for entry in std::fs::read_dir(from)? {
-            let name = entry?.file_name();
-            copy(
-                &from.join(&name),
-                &to.join(&name),
-                eval_set,
-                depth + 1,
-                too_large,
-            )?;
-        }
-    } else if is_regular_file(from) {
-        if eval_set.is_some() && from.canonicalize().ok().as_deref() == eval_set {
-            return Ok(());
-        }
-        if from.symlink_metadata()?.len() > MAX_FILE_SIZE {
-            too_large.push(from.to_path_buf());
-        } else {
-            std::fs::copy(from, to)?;
-        }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Directory,
+    File,
+}
+
+impl Content {
+    /// Reads what there is to copy and checks that it can be copied. Changes nothing.
+    fn read(
+        skill_dir: &Path,
+        old_name: &str,
+        new_name: &str,
+        eval_set: Option<&Path>,
+    ) -> Result<Self> {
+        let skill_md = find_skill_md(skill_dir).ok_or_else(|| AigentError::Parse {
+            message: "SKILL.md not found in directory".to_string(),
+        })?;
+        let mut content = Self {
+            skill_md: rename_skill(&read_file_checked(&skill_md)?, old_name, new_name)?,
+            entries: Vec::new(),
+            root: skill_dir.to_path_buf(),
+            too_large: Vec::new(),
+        };
+        let eval_set = eval_set.and_then(|path| path.canonicalize().ok());
+        content.add_entries(Path::new(""), 0, eval_set.as_deref())?;
+        Ok(content)
     }
-    Ok(())
+
+    fn add_entries(&mut self, dir: &Path, depth: usize, eval_set: Option<&Path>) -> Result<()> {
+        for entry in std::fs::read_dir(self.root.join(dir))? {
+            let name = entry?.file_name();
+            let left_out = LEFT_OUT.iter().any(|left_out| name == *left_out);
+            let is_skill_md = name.eq_ignore_ascii_case("SKILL.md");
+            // The settings and skills in a `.claude` at any level may apply to the session.
+            if name == ".claude" || (depth == 0 && (left_out || is_skill_md)) {
+                continue;
+            }
+            let path = dir.join(&name);
+            let from = self.root.join(&path);
+            if is_regular_dir(&from) {
+                if depth > MAX_RECURSION_DEPTH {
+                    return Err(probe_error(format!(
+                        "directories deeper than {MAX_RECURSION_DEPTH} levels: {}",
+                        from.display()
+                    )));
+                }
+                self.entries.push((path.clone(), Kind::Directory));
+                self.add_entries(&path, depth + 1, eval_set)?;
+            } else if is_regular_file(&from) {
+                if eval_set.is_some() && from.canonicalize().ok().as_deref() == eval_set {
+                    continue;
+                }
+                if from.symlink_metadata()?.len() > MAX_FILE_SIZE {
+                    self.too_large.push(from);
+                    continue;
+                }
+                std::fs::File::open(&from)
+                    .map_err(|e| probe_error(format!("cannot read {}: {e}", from.display())))?;
+                self.entries.push((path, Kind::File));
+            }
+        }
+        Ok(())
+    }
+
+    fn write(&self, target: &Path) -> Result<()> {
+        std::fs::write(target.join("SKILL.md"), &self.skill_md)?;
+        for (path, kind) in &self.entries {
+            let to = target.join(path);
+            match kind {
+                Kind::Directory => std::fs::create_dir(to)?,
+                Kind::File => {
+                    std::fs::copy(self.root.join(path), to)?;
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Changes the `name` in the frontmatter and nothing else, byte for byte.
@@ -259,7 +285,9 @@ impl Drop for OwnedDir {
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
         if let Some(e) = error {
-            eprintln!("warning: cannot remove {}: {e}", self.0.display());
+            // Not `eprintln`, which panics if the terminal is gone.
+            let dir = self.0.display();
+            let _ = writeln!(std::io::stderr(), "warning: cannot remove {dir}: {e}");
         }
     }
 }
@@ -346,7 +374,12 @@ mod tests {
     fn the_copy_has_the_supporting_files_but_not_the_answers() {
         let dir = tempdir().unwrap();
         let props = skill(dir.path(), SKILL);
-        for path in ["evals", "references/deep/evals", ".git"] {
+        for path in [
+            "evals",
+            "references/deep/evals",
+            "references/.claude",
+            ".git",
+        ] {
             fs::create_dir_all(dir.path().join(path)).unwrap();
         }
         for path in [
@@ -356,6 +389,7 @@ mod tests {
             "triggers.json",
             "references/guide.md",
             "references/deep/evals/kept.md",
+            "references/.claude/settings.json",
         ] {
             fs::write(dir.path().join(path), "x").unwrap();
         }
@@ -429,8 +463,13 @@ mod tests {
             deep.push("d");
         }
         fs::create_dir_all(&deep).unwrap();
-        let error = Install::temporary(dir.path(), &props, None).unwrap_err();
-        assert!(error.to_string().contains("deeper than"), "{error}");
+        for error in [
+            Install::temporary(dir.path(), &props, None).unwrap_err(),
+            // Also found without installing anything
+            read_skill(dir.path()).unwrap_err(),
+        ] {
+            assert!(error.to_string().contains("deeper than"), "{error}");
+        }
     }
 
     #[test]

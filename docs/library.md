@@ -21,13 +21,13 @@ let result = aigent::format_skill(Path::new("my-skill")).unwrap();
 let suite = aigent::run_eval_set(Path::new("my-skill"), Path::new("trigger-evals.json")).unwrap();
 let import = aigent::import_eval_set(Path::new("my-skill"), Path::new("trigger-evals.json")).unwrap();
 
-// Ask Claude each query of tests.yml. This costs money or plan usage: one model call
-// per query and run, through the `claude` CLI. Results vary between runs.
+// Ask Claude each query of tests.yml. This costs money or plan usage: at least one model
+// call per query and run, through the `claude` CLI. Results vary between runs.
 let queries = aigent::probe::trigger_queries(Path::new("my-skill")).unwrap();
 let mut options = aigent::probe::ClaudeOptions::default();
 options.runs = 5;
 let probe = aigent::probe::ClaudeProbe::new(options).unwrap();
-println!("{} model calls", probe.calls(queries.len()));
+println!("{} trials", probe.trials(queries.len()));
 let report = probe.run(Path::new("my-skill"), &queries, None).unwrap();
 print!("{}", aigent::probe::format_report(&report));
 

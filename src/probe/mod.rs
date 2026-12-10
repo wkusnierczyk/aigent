@@ -8,8 +8,10 @@
 //! The method is that of skill-creator's `run_eval.py`. A copy of the skill is installed under a
 //! unique name in a temporary directory, `claude -p <query>` runs there, and the first tool the
 //! model calls decides: the skill, or anything else. `claude` is ended as soon as the trial is
-//! decided. Nothing that the model asks for is run, not even if `claude` goes on for a moment: its
-//! settings for the trial deny every tool call.
+//! decided. The tools that the model asks for are denied, so they do not run even if `claude` goes
+//! on for a moment: a hook in its settings for the trial does that. Managed settings of an organization
+//! can turn such hooks off. [`ClaudeProbe::new`] refuses to work where it finds that, and a run
+//! stops if the output of `claude` shows that a tool has run.
 //!
 //! ```rust,no_run
 //! use std::path::Path;
@@ -21,7 +23,7 @@
 //! let mut options = ClaudeOptions::default();
 //! options.runs = 5;
 //! let probe = ClaudeProbe::new(options)?;
-//! println!("{} model calls", probe.calls(queries.len()));
+//! println!("{} trials", probe.trials(queries.len()));
 //! let report = probe.run(skill, &queries, None)?;
 //! println!("{}", aigent::probe::format_report(&report));
 //! # Ok(())
@@ -38,6 +40,7 @@
 
 pub(crate) mod claude;
 mod install;
+mod policy;
 mod process;
 
 use std::collections::{BTreeMap, VecDeque};
@@ -47,11 +50,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
-use crate::errors::Result;
+use crate::errors::{AigentError, Result};
 use crate::models::SkillProperties;
 use claude::{Failure, NoTrigger, Session, StreamParser, TrialOutcome};
 use install::{probe_error, Install};
 pub use process::catch_interrupt;
+
+const TOOL_RAN: &str = "stopped because claude has run a tool that the model asked for, although \
+    aigent makes it deny every call. Managed settings of your organization may turn off the hook \
+    for that, which 'claude' shows under /status";
 
 /// Number of trials that must fail the same way, with none decided, before a run gives up.
 const GIVE_UP_AFTER: usize = 3;
@@ -64,7 +71,7 @@ pub struct ClaudeOptions {
     pub runs: usize,
     /// Trigger rate from which a query counts as triggering the skill. Default: 0.5.
     pub threshold: f64,
-    /// Number of trials that run at the same time. Default: 4.
+    /// Number of trials that run at the same time, at most 256. Default: 4.
     pub workers: usize,
     /// Model ID or alias for `claude --model`. Default: the model set in Claude Code.
     pub model: Option<String>,
@@ -172,13 +179,13 @@ pub struct ProbeSummary {
     pub undecided: usize,
 }
 
-/// Checks that a probe of a skill can give a result, without calling a model. A run does the same
-/// before its first trial.
+/// Checks that a skill can be installed for a probe and that the probe can give a result, without
+/// installing it or calling a model. A run does the same before its first trial.
 ///
 /// # Errors
 ///
-/// Returns an error if the skill cannot be read, if its name cannot be the name of a directory, or
-/// if it has `disable-model-invocation: true`.
+/// Returns an error if the skill cannot be read or copied, if its name cannot be changed or cannot
+/// be the name of a directory, or if it has `disable-model-invocation: true`.
 pub fn check_skill(skill_dir: &Path) -> Result<()> {
     install::read_skill(skill_dir).map(|_| ())
 }
@@ -216,15 +223,17 @@ pub struct ClaudeProbe {
     options: ClaudeOptions,
     program: PathBuf,
     version: String,
-    version_warning: Option<String>,
+    warnings: Vec<String>,
 }
 
 impl ClaudeProbe {
-    /// Checks the options, finds the `claude` CLI and asks for its version, which calls no model.
+    /// Checks the options and the settings on this machine, finds the `claude` CLI and asks for its
+    /// version, which calls no model.
     ///
     /// # Errors
     ///
-    /// Returns an error if an option is out of range or if `claude` is not found or does not run.
+    /// Returns an error if an option is out of range, if `claude` is not found or does not run, or
+    /// if managed settings of Claude Code could keep aigent from denying tool calls.
     pub fn new(options: ClaudeOptions) -> Result<Self> {
         for (name, number) in [("runs", options.runs), ("workers", options.workers)] {
             if number == 0 {
@@ -239,6 +248,7 @@ impl ClaudeProbe {
         if options.timeout.is_zero() {
             return Err(probe_error("timeout must be above 0".to_string()));
         }
+        policy::check_managed_settings()?;
         let program = match &options.program {
             // A path, unlike a bare name, would be taken from the directory of the trial.
             Some(program) if program.components().count() > 1 => std::path::absolute(program)?,
@@ -248,10 +258,15 @@ impl ClaudeProbe {
             })?,
         };
         let output = version_output(&program, options.cancel)?;
+        let user_settings = policy::config_dir().map(|dir| dir.join("settings.json"));
+        let hooks_off = policy::hooks_warning(user_settings.as_slice());
         Ok(Self {
             version: claude::ClaudeVersion::parse(&output)
                 .map_or_else(|| output.trim().to_string(), |version| version.to_string()),
-            version_warning: claude::version_warning(&output),
+            warnings: claude::version_warning(&output)
+                .into_iter()
+                .chain(hooks_off)
+                .collect(),
             options,
             program,
         })
@@ -263,16 +278,18 @@ impl ClaudeProbe {
         &self.version
     }
 
-    /// A warning if the `claude` CLI is newer than the newest version aigent was tested with.
+    /// What the user should know before a run: that the `claude` CLI is newer than the newest
+    /// version aigent was tested with, or that hooks the user has turned off will run.
     #[must_use]
-    pub fn version_warning(&self) -> Option<&str> {
-        self.version_warning.as_deref()
+    pub fn warnings(&self) -> &[String] {
+        &self.warnings
     }
 
-    /// Number of model calls that a run of this many queries makes: one for each trial. `claude`
-    /// itself may repeat a call after an API error.
+    /// Number of trials in a run of this many queries. Each is at least one model call. `claude`
+    /// makes more if it repeats one after an API error or goes on after a reply that was cut, and
+    /// it may start another before it is ended.
     #[must_use]
-    pub fn calls(&self, queries: usize) -> usize {
+    pub fn trials(&self, queries: usize) -> usize {
         queries * self.options.runs
     }
 
@@ -283,9 +300,12 @@ impl ClaudeProbe {
     ///
     /// # Errors
     ///
-    /// Returns an error if the skill cannot be read or installed, if the run is cancelled, or if
-    /// the first trials all fail the same way, for example because nobody is logged in. The rest
-    /// of the trials is not run then.
+    /// Returns an error if the skill cannot be read or installed.
+    ///
+    /// Returns [`AigentError::ProbeStopped`] if the run is cancelled, if the first trials all fail
+    /// the same way, for example because nobody is logged in, or if a tool has run in a trial
+    /// although every call is denied. The rest of the trials is not run then, and other skills would
+    /// meet the same problem.
     pub fn run(
         &self,
         skill_dir: &Path,
@@ -320,6 +340,9 @@ impl ClaudeProbe {
                 let Some(trial) = self.trial(install, &queries[index].query, &cancelled) else {
                     break;
                 };
+                if trial.tool_ran {
+                    let _ = gave_up.set(TOOL_RAN.to_string());
+                }
                 let mut done = lock(&done);
                 done.push((index, trial));
                 let failure = common_failure(&done);
@@ -327,22 +350,23 @@ impl ClaudeProbe {
                     let _ = gave_up.set(format!(
                         "stopped after {} of {} trials, which all failed the same way: {message}",
                         done.len(),
-                        self.calls(queries.len()),
+                        self.trials(queries.len()),
                     ));
                 }
             }
         };
         std::thread::scope(|scope| {
-            for _ in 0..self.options.workers.min(self.calls(queries.len())) {
+            let workers = self.options.workers.min(process::MAX_RUNNING);
+            for _ in 0..workers.min(self.trials(queries.len())) {
                 scope.spawn(work);
             }
         });
 
         if let Some(message) = gave_up.into_inner() {
-            return Err(probe_error(message));
+            return Err(AigentError::ProbeStopped { message });
         }
         if interrupted() {
-            return Err(probe_error("interrupted".to_string()));
+            return Err(stopped_by_user());
         }
         Ok(done.into_inner().unwrap_or_else(PoisonError::into_inner))
     }
@@ -368,7 +392,7 @@ impl ClaudeProbe {
 
         let mut parser = StreamParser::new(&install.name);
         let end = process::run(&mut command, self.options.timeout, cancelled, |line| {
-            parser.push_line(line).is_some()
+            parser.push_line(line).is_some() || parser.tool_ran()
         });
         let mut details = String::new();
         let timed_out = match end {
@@ -392,12 +416,14 @@ impl ClaudeProbe {
                     outcome: TrialOutcome::Failed(Failure::Reported { message, status }),
                     session: Session::default(),
                     not_understood: 0,
+                    tool_ran: false,
                 });
             }
         };
 
         let session = parser.take_session();
         let not_understood = parser.malformed_lines() + parser.unknown_events();
+        let tool_ran = parser.tool_ran();
         let outcome = if timed_out {
             TrialOutcome::TimedOut
         } else {
@@ -419,6 +445,7 @@ impl ClaudeProbe {
             message,
             session,
             not_understood,
+            tool_ran,
         })
     }
 
@@ -468,6 +495,8 @@ struct Trial {
     session: Session,
     /// Number of lines and events of the stream that the parser does not know.
     not_understood: usize,
+    /// The output shows that a tool has run, which should be impossible.
+    tool_ran: bool,
 }
 
 impl Trial {
@@ -618,13 +647,37 @@ fn version_output(program: &Path, cancel: Option<&AtomicBool>) -> Result<String>
         } if !status.success() => Err(cannot(format!("{status} {stderr}"))),
         process::End::Closed { .. } | process::End::Stopped => Ok(output),
         process::End::TimedOut => Err(cannot("no answer to --version".to_string())),
-        process::End::Cancelled => Err(probe_error("interrupted".to_string())),
+        process::End::Cancelled => Err(stopped_by_user()),
+    }
+}
+
+fn stopped_by_user() -> AigentError {
+    AigentError::ProbeStopped {
+        message: "interrupted".to_string(),
     }
 }
 
 /// Locks a mutex. What it guards is whole even if a thread panicked while holding it.
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Replaces control characters, such as line breaks, and those that change the direction of the text
+/// by their escapes. Queries and messages come from files and other programs, and could otherwise
+/// print lines that look like results.
+#[must_use]
+pub fn one_line(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            c if c.is_control() => out.extend(c.escape_default()),
+            '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => {
+                out.extend(c.escape_unicode());
+            }
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// Formats a report as text: a line for each query, then the totals.
@@ -640,7 +693,9 @@ pub fn format_report(report: &ProbeReport) -> String {
         };
         out.push_str(&format!(
             "[{status}] \"{}\" (triggered {}/{})\n",
-            result.query, result.triggers, result.runs
+            one_line(&result.query),
+            result.triggers,
+            result.runs
         ));
         if result.pass == Some(false) {
             let not = if result.should_trigger == Some(true) {
@@ -677,7 +732,8 @@ pub fn format_report(report: &ProbeReport) -> String {
 pub fn format_rate(report: &ProbeReport) -> String {
     let mut out = format!(
         "Skill:        {}\nDescription:  {}\n",
-        report.skill_name, report.description
+        one_line(&report.skill_name),
+        one_line(&report.description)
     );
     for result in report.results.iter().chain(&report.undecided) {
         let rate = match result.trigger_rate {
@@ -689,7 +745,7 @@ pub fn format_rate(report: &ProbeReport) -> String {
         };
         out.push_str(&format!(
             "Query:        \"{}\"\n\nTrigger rate: {rate}\n",
-            result.query
+            one_line(&result.query)
         ));
         for detail in details(result) {
             out.push_str(&format!("              {detail}\n"));
@@ -704,14 +760,16 @@ fn details(result: &QueryReport) -> Vec<String> {
     let mut details = Vec::new();
     if !result.other_tools.is_empty() {
         let tools = result.other_tools.iter();
-        let tools: Vec<String> = tools.map(|(tool, n)| format!("{tool} ({n})")).collect();
+        let tools: Vec<String> = tools
+            .map(|(tool, n)| format!("{} ({n})", one_line(tool)))
+            .collect();
         details.push(format!("first tool instead: {}", tools.join(", ")));
     }
     if result.timed_out > 0 {
         details.push(format!("timed out: {}", result.timed_out));
     }
     if result.failed > 0 {
-        let errors = result.errors.join("; ");
+        let errors = one_line(&result.errors.join("; "));
         details.push(format!("failed: {} ({errors})", result.failed));
     }
     details
@@ -719,12 +777,24 @@ fn details(result: &QueryReport) -> Vec<String> {
 
 fn measured_with(report: &ProbeReport) -> String {
     let model = report.model.as_deref().unwrap_or("unknown model");
-    format!("{model}, claude {}", report.claude_version)
+    one_line(&format!("{model}, claude {}", report.claude_version))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_from_elsewhere_stays_on_its_line() {
+        assert_eq!(
+            one_line("Plan a trip – in “Łódź” 👩‍💻"),
+            "Plan a trip – in “Łódź” 👩‍💻"
+        );
+        assert_eq!(
+            one_line("a\r\n[PASS] \"b\"\t\u{1b}[2K\u{202e}"),
+            "a\\r\\n[PASS] \"b\"\\t\\u{1b}[2K\\u{202e}"
+        );
+    }
 
     #[test]
     fn claude_is_taken_only_from_absolute_directories() {

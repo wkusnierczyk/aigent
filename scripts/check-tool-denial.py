@@ -8,7 +8,9 @@ stub of record-streams.py, in the same sandbox: no model is called. The user's s
 case: every tool is allowed, permissions are bypassed and hooks are turned off.
 
 Each call is tried with and without the settings of aigent. Without them it must leave its mark, or
-the check would prove nothing. The script also compares the requests that the stub gets in both
+the check would prove nothing. With them, every result must be a denial that the parser of aigent
+knows (`has_tool_run` in src/probe/claude.rs), or aigent would take it for a tool that has run and
+stop. The script also compares the requests that the stub gets in both
 cases, as the settings must not change what the model sees.
 
 Usage: scripts/check-tool-denial.py      (macOS only, Python 3.9+)
@@ -58,6 +60,20 @@ def calls(project):
         "Read and Bash in one reply": [rs.tool("Read", file_path=f"{project}/mcp.py"), bash],
     }
 
+def denied(output):
+    """Whether the stream has results of tools, and all are denials by the hook."""
+    texts = []
+    for line in output.splitlines():
+        event = json.loads(line) if line.startswith("{") else {}
+        blocks = event.get("message", {}).get("content", []) if event.get("type") == "user" else []
+        for block in blocks if isinstance(blocks, list) else []:
+            if block.get("type") == "tool_result":
+                content = block.get("content", "")
+                if isinstance(content, list):
+                    content = next((part["text"] for part in content if "text" in part), "")
+                texts.append(content if block.get("is_error") is True else "")
+    return bool(texts) and all(text.lstrip().startswith("PreToolUse:") for text in texts)
+
 requests = []
 class Handler(rs.Handler):
     """Keeps the requests for the model."""
@@ -70,7 +86,8 @@ class Handler(rs.Handler):
         super().do_POST()
 
 def run(name, stub, claude, flags):
-    """Returns whether the tool ran, and the first request with everything random replaced."""
+    """Returns whether the tool ran, whether the stream shows only denials, and the first request with
+    everything random replaced."""
     with tempfile.TemporaryDirectory() as root:
         root = os.path.realpath(root)
         project = Path(root, "project")
@@ -92,14 +109,15 @@ def run(name, stub, claude, flags):
             "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "DISABLE_AUTOUPDATER": "1", "CLAUDE_CODE_MAX_RETRIES": "1",
         }
         profile = '(version 1)(allow default)(deny network-outbound)(allow network-outbound (remote ip "localhost:*"))'
-        subprocess.run(
+        done = subprocess.run(
             ["/usr/bin/sandbox-exec", "-p", profile, claude, "-p", "--output-format", "stream-json", "--verbose",
              "--include-partial-messages", "--model", rs.MODEL, "--mcp-config", f"{root}/mcp.json", *flags, "--", rs.QUERY],
-            cwd=project, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
+            cwd=project, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
         request = {k: v for k, v in requests[0].items() if k != "metadata"}
         text = rs.UUID.sub("ID", json.dumps(request, sort_keys=True).replace(root, "ROOT"))
         # The path also occurs with other characters than letters and digits replaced by a dash.
-        return (project / "mark").exists(), text.replace(re.sub("[^A-Za-z0-9]", "-", root), "ROOT")
+        text = text.replace(re.sub("[^A-Za-z0-9]", "-", root), "ROOT")
+        return (project / "mark").exists(), denied(done.stdout), text
 
 def main():
     claude = shutil.which("claude") or sys.exit("claude is not on PATH")
@@ -109,12 +127,12 @@ def main():
     threading.Thread(target=stub.serve_forever, daemon=True).start()
     ok = True
     for name in calls(""):
-        ran, without = run(name, stub, claude, [])
-        denied, with_settings = run(name, stub, claude, FLAGS)
-        good = ran and not denied and without == with_settings
+        ran, _, without = run(name, stub, claude, [])
+        ran_denied, known, with_settings = run(name, stub, claude, FLAGS)
+        good = ran and not ran_denied and known and without == with_settings
         ok &= good
-        print(f"{'ok  ' if good else 'FAIL'} {name}: runs without the settings: {ran}, with them: {denied}; "
-              f"same request: {without == with_settings}")
+        print(f"{'ok  ' if good else 'FAIL'} {name}: runs without the settings: {ran}, with them: {ran_denied}; "
+              f"results are denials that aigent knows: {known}; same request: {without == with_settings}")
     sys.exit(not ok)
 
 if __name__ == "__main__":

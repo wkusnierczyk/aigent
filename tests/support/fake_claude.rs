@@ -11,6 +11,8 @@
 //! - `noise`: first fill standard error with more than a pipe holds.
 //! - `child`: start a process that does not end by itself and holds the output open. It writes to
 //!   the file `heartbeat` all the time.
+//! - `allowed`: let the tools run. The recordings were made without the settings that deny them, so
+//!   otherwise their results are replaced by a denial.
 //! - `plugin`, `unloaded`: the skill is also loaded from a plugin, or not at all.
 //!
 //! Its directory holds its files: `streams` (the path of the recordings) and `version` for input,
@@ -89,6 +91,11 @@ fn answer(exe: &Path, dir: &Path, args: &[String]) {
         let original = skill.rsplit_once('-').unwrap().0;
         let rival = if has("plugin") { format!(",\"tools:{original}\"") } else { String::new() };
         *init = init.replacen('{', &format!("{{\"skills\":[\"{own}\"{rival}],"), 1);
+    }
+    if !has("allowed") {
+        for line in lines.iter_mut().filter(|line| line.contains("\"tool_result\"")) {
+            *line = r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"PreToolUse:Bash hook error: [exit 2]: No stderr output","is_error":true,"tool_use_id":"t"}]},"parent_tool_use_id":null}"#.to_string();
+        }
     }
     for line in lines {
         if let Some(ms) = value("delay=") {

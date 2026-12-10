@@ -1,12 +1,13 @@
 //! The `--engine` option of `probe` and `test`, and the run with `--engine claude`.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use aigent::probe::{
-    catch_interrupt, check_skill, ClaudeOptions, ClaudeProbe, ProbeQuery, ProbeReport,
+    catch_interrupt, check_skill, one_line, ClaudeOptions, ClaudeProbe, ProbeQuery, ProbeReport,
 };
+use aigent::AigentError;
 use clap::{CommandFactory, ValueEnum};
 
 /// How queries are judged.
@@ -29,7 +30,7 @@ pub(crate) struct EngineArgs {
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
     runs: Option<u32>,
     /// With --engine claude: trigger rate from which a query counts as triggering [default: 0.5]
-    #[arg(long, value_name = "RATE")]
+    #[arg(long, value_name = "RATE", value_parser = parse_threshold)]
     threshold: Option<f64>,
     /// With --engine claude: how many trials to run at the same time [default: 4]
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
@@ -76,13 +77,26 @@ impl EngineArgs {
     }
 }
 
+fn parse_threshold(text: &str) -> Result<f64, String> {
+    match text.parse() {
+        Ok(rate) if rate > 0.0 && rate <= 1.0 => Ok(rate),
+        _ => Err("not a number above 0 and up to 1".to_string()),
+    }
+}
+
 /// Ends the program the way clap does for a wrong command line.
 pub(crate) fn usage_error(message: &str) -> ! {
     let kind = clap::error::ErrorKind::ArgumentConflict;
     super::Cli::command().error(kind, message).exit()
 }
 
-/// Probes each skill with its queries and passes the reports to `show`. Returns whether every
+/// Exit code of a run in which something has failed
+const FAILED: i32 = 1;
+/// Exit code of a run that was stopped with Ctrl-C
+const INTERRUPTED: i32 = 130;
+
+/// Probes each skill with its queries and passes each report to `show` as soon as it is there, so
+/// that what has been paid for is not lost if a later skill fails. Returns the exit code: 0 if every
 /// query was decided and nothing else went wrong.
 pub(crate) fn run(
     command: &str,
@@ -90,8 +104,12 @@ pub(crate) fn run(
     skills: Vec<(PathBuf, Vec<ProbeQuery>)>,
     eval_set: Option<&Path>,
     mut show: impl FnMut(ProbeReport, &Path),
-) -> bool {
-    let mut ok = true;
+) -> i32 {
+    let mut code = 0;
+    let error = |dir: &Path, e: &AigentError| {
+        eprintln!("{command}: {}: {}", dir.display(), one_line(&e.to_string()));
+        FAILED
+    };
     // Before anything is paid for
     let (skills, unusable): (Vec<_>, Vec<_>) = skills
         .into_iter()
@@ -99,45 +117,49 @@ pub(crate) fn run(
         .partition(|(checked, ..)| checked.is_ok());
     for (checked, dir, _) in unusable {
         if let Err(e) = checked {
-            eprintln!("{command}: {}: {e}", dir.display());
-            ok = false;
+            code = error(&dir, &e);
         }
     }
     let queries: usize = skills.iter().map(|(.., queries)| queries.len()).sum();
     if queries == 0 {
-        if ok {
+        if code == 0 {
             eprintln!("{command}: no queries to run");
         }
-        return false;
+        return FAILED;
     }
     let interrupted = catch_interrupt();
+    let failed = || match interrupted.load(Ordering::SeqCst) {
+        true => INTERRUPTED,
+        false => FAILED,
+    };
     options.cancel = Some(interrupted);
     let (runs, model) = (options.runs, options.model.clone());
     let probe = match ClaudeProbe::new(options) {
         Ok(probe) => probe,
         Err(e) => {
-            eprintln!("{command}: {e}");
-            exit_if(interrupted);
-            return false;
+            eprintln!("{command}: {}", one_line(&e.to_string()));
+            return failed();
         }
     };
-    if let Some(warning) = probe.version_warning() {
-        eprintln!("warning: {warning}");
-    }
+    let warn = |warnings: &[String]| {
+        for warning in warnings {
+            eprintln!("warning: {}", one_line(warning));
+        }
+    };
+    warn(probe.warnings());
     eprintln!(
-        "{command}: {} model calls (queries: {queries}, runs of each: {runs}) with {}, through \
-         claude {}. They use your Claude plan or API credit.",
-        probe.calls(queries),
+        "{command}: {} trials (queries: {queries}, runs of each: {runs}), each at least one model \
+         call, with {}, through claude {}. They use your Claude plan or API credit.",
+        probe.trials(queries),
         model.as_deref().unwrap_or("your default model"),
         probe.version(),
     );
 
-    for (_, dir, queries) in &skills {
-        match probe.run(dir, queries, eval_set) {
+    let mut skills = skills.into_iter();
+    while let Some((_, dir, queries)) = skills.next() {
+        match probe.run(&dir, &queries, eval_set) {
             Ok(report) => {
-                for warning in &report.warnings {
-                    eprintln!("warning: {warning}");
-                }
+                warn(&report.warnings);
                 if report.summary.undecided > 0 {
                     eprintln!(
                         "{command}: {} of {} queries have no result, because every trial failed or \
@@ -145,25 +167,24 @@ pub(crate) fn run(
                         report.summary.undecided,
                         queries.len()
                     );
-                    ok = false;
+                    code = FAILED;
                 }
-                show(report, dir);
+                show(report, &dir);
             }
             Err(e) => {
-                eprintln!("{command}: {}: {e}", dir.display());
-                ok = false;
-                exit_if(interrupted);
-                // The other skills would meet the same problem, each at a cost.
-                break;
+                error(&dir, &e);
+                code = failed();
+                if matches!(e, AigentError::ProbeStopped { .. }) {
+                    let rest: Vec<String> = skills
+                        .map(|(_, dir, _)| dir.display().to_string())
+                        .collect();
+                    if !rest.is_empty() {
+                        eprintln!("{command}: not run: {}", rest.join(", "));
+                    }
+                    break;
+                }
             }
         }
     }
-    ok
-}
-
-/// Ends the program with the exit code of a command that was stopped with Ctrl-C.
-fn exit_if(interrupted: &AtomicBool) {
-    if interrupted.load(Ordering::SeqCst) {
-        std::process::exit(130);
-    }
+    code
 }

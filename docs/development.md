@@ -73,6 +73,7 @@ src/
 │   ├── mod.rs                      # Model-backed probe: options, trials, report
 │   ├── claude.rs                   # Trigger decision from a `claude -p` event stream
 │   ├── install.rs                  # Copy of the skill under a unique name
+│   ├── policy.rs                   # Settings that interfere with the hook that denies tools
 │   └── process.rs                  # Process trees and Ctrl-C (system calls)
 ├── plugin/
 │   ├── mod.rs                      # Plugin module declarations
