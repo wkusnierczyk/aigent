@@ -62,10 +62,11 @@ src/
 ├── scorer.rs                       # Quality scoring with pass/fail labels (0–100)
 ├── structure.rs                    # Directory structure validation
 ├── conflict.rs                     # Cross-skill conflict detection
-├── tester.rs                       # Skill activation probe with weighted scoring
+├── tester.rs                       # Lexical-match probe with weighted scoring
 ├── formatter.rs                    # SKILL.md formatting (canonical key order, whitespace)
 ├── assembler.rs                    # Skill-to-plugin assembly
 ├── test_runner.rs                  # Fixture-based testing (tests.yml)
+├── trigger_set.rs                  # skill-creator trigger eval sets: run, import, export
 ├── fs_util.rs                      # Symlink-safe filesystem helpers
 ├── yaml_guard.rs                   # Limits on untrusted YAML, checked before parsing
 ├── main.rs                         # CLI entry point (clap)
@@ -175,6 +176,29 @@ UPDATE_EXPECTED=1 cargo test --test anthropics_skills -- --ignored codes_match_e
 ```
 
 The `PIN` file next to it names the upstream commit and describes how to update the snapshot.
+
+### Upstream drift
+
+`.github/workflows/drift.yml` runs weekly (Monday, 05:17 UTC) and on demand. It builds aigent,
+clones `anthropics/skills` HEAD, and compares `aigent check` with the snapshot through
+`scripts/drift.sh`. Skills under `excluded` in `expected.json` are ignored.
+
+```bash
+scripts/drift.sh <aigent-binary> <clone-of-anthropics-skills>   # Markdown report on stdout
+```
+
+The report lists added, removed and changed skills (`+I001` and `-E007` mark codes that appeared
+and disappeared), the upstream commit against the one in `PIN`, and skills whose `LICENSE.txt`
+changed. Exit status: 0 no drift, 1 drift, 2 the comparison could not run (aigent crashed, or
+printed nothing usable). Names from the clone are reduced to `[A-Za-z0-9._-]` in the report.
+
+On drift the workflow opens one issue labelled `upstream-drift`, or updates it if one is open; it
+never fails the build for drift, only when the comparison cannot run. A manual run
+(`workflow_dispatch`) has a `dry-run` input, on by default, that writes the report to the job
+summary only. Refresh the snapshot as described in `PIN` and close the issue.
+
+Scheduled workflows run only from the default branch: the workflow becomes active once the
+release that adds it reaches `main`.
 
 ### Development flow
 

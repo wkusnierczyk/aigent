@@ -25,6 +25,7 @@ src/
 ├── conflict.rs     # Conflict detection between skills
 ├── tester.rs       # Skill activation probing
 ├── test_runner.rs  # Fixture-based test runner
+├── trigger_set.rs  # skill-creator trigger eval sets (run, import, export)
 ├── prompt.rs       # XML prompt generation
 ├── assembler.rs    # Skill assembly into plugins
 ├── evals/          # Eval case folders: T001 to T022 (parse, rules, graders, js_regex, legacy)

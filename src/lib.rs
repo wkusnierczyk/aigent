@@ -57,6 +57,8 @@ pub mod structure;
 pub mod test_runner;
 /// Skill tester and previewer for evaluation-driven development.
 pub mod tester;
+/// Trigger eval sets: run, import and export skill-creator's query lists.
+pub mod trigger_set;
 /// Skill directory and metadata validator.
 pub mod validator;
 /// Limits on untrusted YAML, checked before it is parsed.
@@ -98,6 +100,10 @@ pub use test_runner::{
     TestSuiteResult,
 };
 pub use tester::{test_skill, TestResult};
+pub use trigger_set::{
+    export_eval_set, import_eval_set, run_eval_set, DroppedConstraint, ExportResult,
+    ImportConflict, ImportResult,
+};
 pub use validator::{
     discover_skills, discover_skills_verbose, known_keys_for, validate, validate_metadata,
     validate_metadata_with_target, validate_with_target, DiscoveryWarning,
