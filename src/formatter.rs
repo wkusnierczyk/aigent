@@ -4,6 +4,7 @@
 //! and checks that by parsing its own result: see [`format_content`].
 //! It is idempotent — running it twice produces no further changes.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -383,7 +384,7 @@ fn format_body(body: &str) -> String {
     }
 
     // Each line with whether it is kept as it is (a fenced code block).
-    let mut result: Vec<(&str, bool)> = Vec::new();
+    let mut result: Vec<(Cow<str>, bool)> = Vec::new();
     let mut fence: Option<(char, usize)> = None;
     let mut blank_count = 0;
 
@@ -392,13 +393,13 @@ fn format_body(body: &str) -> String {
             if fence_end(line, mark, len) {
                 fence = None;
             }
-            result.push((line, true));
+            result.push((line.into(), true));
             continue;
         }
         fence = fence_start(line);
         if fence.is_some() {
             blank_count = 0;
-            result.push((line, true));
+            result.push((line.into(), true));
             continue;
         }
 
@@ -407,19 +408,17 @@ fn format_body(body: &str) -> String {
             // Collapse consecutive blank lines (max 2).
             blank_count += 1;
             if blank_count <= 2 {
-                result.push(("", false));
+                result.push(("".into(), false));
             }
         } else {
             blank_count = 0;
-            let hard_break = line.ends_with("  ");
-            result.push((
-                if hard_break {
-                    &line[..text.len() + 2]
-                } else {
-                    text
-                },
-                false,
-            ));
+            // Built from the text: what was trimmed may be other whitespace.
+            let kept = if line.ends_with("  ") {
+                format!("{text}  ").into()
+            } else {
+                text.into()
+            };
+            result.push((kept, false));
         }
     }
 
@@ -429,7 +428,7 @@ fn format_body(body: &str) -> String {
     }
 
     // End with exactly one newline.
-    let lines: Vec<&str> = result.into_iter().map(|(line, _)| line).collect();
+    let lines: Vec<Cow<str>> = result.into_iter().map(|(line, _)| line).collect();
     let mut out = lines.join("\n");
     out.push('\n');
     out
@@ -841,6 +840,15 @@ mod tests {
         assert_eq!(
             format_checked(input),
             "---\nname: a\ndescription: b\n---\nline one  \nline two  \nline three\n\nend\n"
+        );
+    }
+
+    #[test]
+    fn hard_line_break_after_other_whitespace() {
+        let input = "---\nname: a\ndescription: b\n---\ntab\t  \nem\u{2003}  \nend\u{2003}\n";
+        assert_eq!(
+            format_checked(input),
+            "---\nname: a\ndescription: b\n---\ntab  \nem  \nend\n"
         );
     }
 
