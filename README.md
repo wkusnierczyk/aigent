@@ -403,7 +403,7 @@ Features in `aigent` that go beyond the specification and reference implementati
 | Skill upgrade | Detect and apply best-practice upgrades with `--full` mode (validate + lint + fix + upgrade); select rules with `--rules` |
 | LLM upgrade | `upgrade --llm`: a better description (diff first, checked, applied on request), description/body mismatches, missing examples, a proposed split of the body |
 | Unified check command | `check` = validate + semantic lint; `--no-validate` for lint-only |
-| Directory structure validation | Check for missing references, script permissions, nesting depth (the top-level `evals/` folder is exempt) |
+| Directory structure validation | Check for missing references, script permissions, nesting depth (the top-level `evals/` folder is exempt), and folders that cannot be read |
 | Eval case validation | Check the `evals/` folders that `claude plugin eval` runs, with [codes T001 to T022](docs/cli.md#eval-case-checks), before a run costs anything |
 | Cross-skill conflict detection | Name collisions, description similarity, token budget analysis |
 | Documentation generation | Markdown skill catalog with diff-aware output |

@@ -682,6 +682,9 @@ $ aigent test --generate my-skill/
 Generated my-skill/tests.yml
 ```
 
+A skill that has a `tests.yml` is skipped. The file is only ever created, never written
+over, and a symlink of that name is not followed, wherever it leads.
+
 ```yaml
 # Test fixture for my-skill
 # Run with: aigent test my-skill/
@@ -814,8 +817,10 @@ Exported 8 queries to trigger-evals.json
 
 An existing file is not overwritten unless `--force` is given.
 
-aigent reads files of at most 1 MiB. If the result of `--import` or `--export` would be
-larger, nothing is written and the command fails.
+aigent reads regular files of at most 1 MiB, here and in every other command. Anything
+else under the name of a file it reads (a device, a FIFO, a folder, or a symlink to one) is
+refused with `not a regular file`. If the result of `--import`, `--export` or
+`--generate --llm` would be larger than 1 MiB, nothing is written and the command fails.
 
 ### `upgrade` — Detect and apply best-practice improvements
 
@@ -948,6 +953,9 @@ $ aigent validate skills/aigent-validator --structure
 warning: unexpected metadata field: 'argument-hint'
 ```
 
+A folder of the skill that cannot be read gives a warning (S007), and a folder nested too
+deep (S004) is not looked into: neither passes as checked.
+
 Multiple directories trigger cross-skill conflict detection automatically:
 
 ```
@@ -1004,6 +1012,10 @@ files, and scripts that hooks run.
 - Paths in the manifest are relative to the plugin root. As in Claude Code, they must start
   with `./`, exist, and stay inside the plugin (P006, P007, P011, P013). What a symlink brings
   in from outside the plugin is not read, and gives a P011 warning.
+- What was not looked at does not pass: a folder that cannot be read gives an error (P014),
+  and so does a component file that is not a regular file (a FIFO or a device, for example).
+  Agents and commands are searched 10 levels of subfolders deep; a folder below that gives a
+  P014 warning.
 - A `plugin.json` in the plugin root, where `aigent build` wrote it up to 0.8.0, is still
   checked, with a warning (P012): Claude Code ignores it there. A `hooks.json` in the root gives
   a warning too (H012).
@@ -1043,9 +1055,10 @@ evals/totals-orders/prompt.md: unknown key `max_turn` in the settings block
 warning: evals/totals-orders/case.yaml: `max_turns` is ignored by the CLI
 ```
 
-A case is a folder under `evals/`, at any depth, that holds a `prompt.md` or a `case.yaml`.
-`evals/files/` and any `results/`, `mocks/`, `node_modules/`, `.claude/` and `.git/` are
-skipped, and symlinks are not followed.
+A case is a folder under `evals/`, up to 10 levels deep, that holds a `prompt.md` or a
+`case.yaml`. `evals/files/` and any `results/`, `mocks/`, `node_modules/`, `.claude/` and
+`.git/` are skipped, and symlinks are not followed. A folder that cannot be read, or lies
+deeper, gives a T021 warning.
 
 Other tools also keep prompts in an `evals/` folder. When no case has a settings block, a
 `graders/` folder or a `case.yaml`, `check` and `validate-plugin` give a single T022 and
@@ -1087,7 +1100,7 @@ The severity says what the CLI does with the case:
 | T018 | error | A path in the case does not exist or leads out of the case folder, an `add_dirs` entry is not a folder or is one that the CLI refuses (the case itself, `graders`, `mocks`), or a `plugins` entry does not exist or is outside the plugin. Absolute `plugins` paths are not checked |
 | T019 | error | A regex that JavaScript, which the CLI uses, cannot compile |
 | T020 | error | The `TODO:` line of the blank template is still there |
-| T021 | info | A file or folder was not checked because it is a symlink |
+| T021 | info, warning | A file or folder was not checked: it is a symlink (info), or a folder that cannot be read or lies deeper than 10 levels (warning) |
 | T022 | info | The suite was not checked, because nothing in it belongs to the `claude plugin eval` format (only from `check` and `validate-plugin`) |
 
 A settings block or `case.yaml` that is larger than 256 KiB, very deeply nested, or expands

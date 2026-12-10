@@ -13,7 +13,7 @@ use std::path::{Component, Path, PathBuf};
 
 use serde_json::Value;
 
-use crate::diagnostics::{Diagnostic, Severity, H012, P001, P006, P007, P011, P013};
+use crate::diagnostics::{Diagnostic, Severity, H012, P001, P006, P007, P011, P013, P014};
 use crate::fs_util::{is_symlink, read_regular_file_lossy};
 
 /// The folder that holds the manifest, and nothing else.
@@ -62,7 +62,8 @@ pub struct PluginLayout {
     pub commands: Vec<PluginFile>,
     /// Skill folders. The label of a skill in the plugin root is `SKILL.md`.
     pub skills: Vec<PluginFile>,
-    /// Faults of the layout itself, each with the path it is about. Faults of the
+    /// Faults of the layout itself, each with the path it is about, among them the
+    /// folders that were not searched (P014). Faults of the
     /// paths in the manifest are reported by
     /// [`validate_manifest`](crate::validate_manifest) instead.
     pub faults: Vec<(String, Diagnostic)>,
@@ -227,13 +228,40 @@ impl PluginLayout {
         found
     }
 
+    /// The names in a folder, sorted. A folder that cannot be listed gives none, and
+    /// a fault that says so: what was not looked at must not pass as checked.
+    fn list(&mut self, dir: &PluginFile) -> Vec<String> {
+        names(&dir.path).unwrap_or_else(|e| {
+            self.skip(
+                dir,
+                Severity::Error,
+                &format!("the folder cannot be read: {e}"),
+            );
+            Vec::new()
+        })
+    }
+
+    /// Records that a folder was left out, and why.
+    fn skip(&mut self, dir: &PluginFile, severity: Severity, why: &str) {
+        let label = if dir.label.is_empty() {
+            "."
+        } else {
+            dir.label.as_str()
+        };
+        let message = format!("`{label}` was not checked: {why}");
+        self.faults
+            .push((label.to_string(), Diagnostic::new(severity, P014, message)));
+    }
+
     /// Lists the `.md` files in a folder and its subfolders, without following links
     /// to folders.
     fn scan_markdown(&mut self, dir: &PluginFile, depth: usize, found: &mut Vec<PluginFile>) {
         if depth > MAX_DEPTH {
+            let why = format!("it lies deeper than {MAX_DEPTH} levels of subfolders");
+            self.skip(dir, Severity::Warning, &why);
             return;
         }
-        for name in names(&dir.path) {
+        for name in self.list(dir) {
             let file = self.file(&join(&dir.label, &name));
             if file.path.is_dir() {
                 if self.is_readable(&file) && !is_symlink(&file.path) {
@@ -276,10 +304,20 @@ impl PluginLayout {
     }
 
     fn scan_skills(&mut self, dir: &PluginFile) {
-        for name in names(&dir.path) {
+        for name in self.list(dir) {
             let skill = self.file(&join(&dir.label, &name));
-            if skill.path.is_dir() && self.is_readable(&skill) && is_skill(&skill.path) {
+            if !(skill.path.is_dir() && self.is_readable(&skill)) {
+                continue;
+            }
+            if is_skill(&skill.path) {
                 self.add_skill(skill);
+            } else if let Err(e) = names(&skill.path) {
+                // It may well hold a SKILL.md.
+                self.skip(
+                    &skill,
+                    Severity::Error,
+                    &format!("the folder cannot be read: {e}"),
+                );
             }
         }
     }
@@ -563,16 +601,13 @@ fn join(dir: &str, name: &str) -> String {
 }
 
 /// The names in a folder, sorted.
-fn names(dir: &Path) -> Vec<String> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut names: Vec<String> = entries
-        .flatten()
-        .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .collect();
+fn names(dir: &Path) -> std::io::Result<Vec<String>> {
+    let mut names = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        names.push(entry?.file_name().to_string_lossy().into_owned());
+    }
     names.sort();
-    names
+    Ok(names)
 }
 
 fn has_extension(path: &Path, extension: &str) -> bool {
@@ -698,6 +733,68 @@ mod tests {
             let layout = PluginLayout::read(dir.path());
             assert_eq!(labels(&layout.skills), ["skills/s", "SKILL.md"], "{skills}");
         }
+    }
+
+    /// A folder that cannot be listed is a fault, not an empty folder.
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_folders_are_faults() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = plugin(&[
+            (".claude-plugin/plugin.json", "{}"),
+            ("agents/team/one.md", ""),
+            ("commands/one.md", ""),
+            ("skills/s/SKILL.md", ""),
+            ("skills/t/SKILL.md", ""),
+        ]);
+        let locked = ["agents/team", "commands", "skills/t"];
+        let set_mode = |mode| {
+            for name in locked {
+                let path = dir.path().join(name);
+                fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+            }
+        };
+        set_mode(0o000);
+        if fs::read_dir(dir.path().join("commands")).is_ok() {
+            return; // Run by a user whom permissions do not stop.
+        }
+        let layout = PluginLayout::read(dir.path());
+        set_mode(0o755);
+        assert_eq!(
+            codes(&layout),
+            [
+                ("agents/team", P014),
+                ("commands", P014),
+                ("skills/t", P014)
+            ]
+        );
+        assert!(layout.faults.iter().all(|(_, diag)| diag.is_error()));
+        assert!(layout.faults[0].1.message.contains("cannot be read"));
+        assert_eq!(labels(&layout.skills), ["skills/s"]);
+    }
+
+    #[test]
+    fn folders_below_the_depth_limit_are_faults() {
+        let deep = format!("agents/{}one.md", "d/".repeat(MAX_DEPTH + 1));
+        let dir = plugin(&[("agents/top.md", ""), (&deep, "")]);
+        let layout = PluginLayout::read(dir.path());
+        assert_eq!(labels(&layout.agents), ["agents/top.md"]);
+        let [(label, diag)] = layout.faults.as_slice() else {
+            panic!("{:?}", layout.faults);
+        };
+        assert_eq!(
+            *label,
+            format!("agents/{}", "d/".repeat(MAX_DEPTH + 1)).trim_end_matches('/')
+        );
+        assert_eq!((diag.code, diag.severity), (P014, Severity::Warning));
+        assert!(diag.message.contains("deeper than 10 levels"));
+
+        // The last level that is searched.
+        let deep = format!("agents/{}one.md", "d/".repeat(MAX_DEPTH));
+        let dir = plugin(&[(&deep, "")]);
+        let layout = PluginLayout::read(dir.path());
+        assert_eq!(layout.agents.len(), 1);
+        assert!(layout.faults.is_empty());
     }
 
     #[test]
