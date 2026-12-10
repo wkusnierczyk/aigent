@@ -679,7 +679,6 @@ mod tests {
     // ── S005: Symlink detected ───────────────────────────────────────
 
     #[cfg(unix)]
-    #[cfg(unix)]
     #[test]
     fn s007_unreadable_folder() {
         use std::os::unix::fs::PermissionsExt;
@@ -710,6 +709,7 @@ mod tests {
         assert!(s004.message.contains("not checked"), "{diags:?}");
     }
 
+    #[cfg(unix)]
     #[test]
     fn s005_symlink_detected() {
         let (_parent, dir) =
