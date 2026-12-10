@@ -1,0 +1,89 @@
+name: Upstream drift
+
+# Weekly comparison of `aigent check` on anthropics/skills HEAD with the recorded snapshot
+# (tests/fixtures/anthropics-skills). Drift opens or updates ONE issue and never fails the
+# build; the build fails only when the comparison itself cannot run.
+#
+# Scheduled workflows run only from the default branch, so this one becomes active once the
+# release that adds it reaches main.
+
+on:
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+    inputs:
+      dry-run:
+        description: "Report in the job summary only; do not create or update an issue"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: upstream-drift
+  cancel-in-progress: false
+
+env:
+  DRIFT_LABEL: upstream-drift
+
+jobs:
+  drift:
+    name: Compare with anthropics/skills HEAD
+    if: github.repository == 'wkusnierczyk/aigent'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo registry & build
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build aigent
+        run: cargo build --release --locked
+
+      # The clone is untrusted data: it is only read by `aigent check` and by the script.
+      # Nothing in it is executed or interpolated into a shell command or an expression.
+      - name: Clone anthropics/skills
+        run: git clone --quiet --depth 1 --no-tags https://github.com/anthropics/skills.git "$RUNNER_TEMP/skills"
+
+      - name: Compare with the snapshot
+        id: compare
+        run: |
+          status=0
+          scripts/drift.sh target/release/aigent "$RUNNER_TEMP/skills" > "$RUNNER_TEMP/report.md" || status=$?
+          case "$status" in
+            0) echo "drift=false" >> "$GITHUB_OUTPUT" ;;
+            1) echo "drift=true" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::The drift comparison could not run (status $status)"; exit 1 ;;
+          esac
+          cat "$RUNNER_TEMP/report.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Open or update the drift issue
+        if: steps.compare.outputs.drift == 'true' && inputs.dry-run != true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          gh label create "$DRIFT_LABEL" --color FBCA04 \
+            --description "Drift against anthropics/skills HEAD" 2> /dev/null || true
+          {
+            head -c 60000 "$RUNNER_TEMP/report.md"
+            printf '\nUpdated by the [drift workflow run](%s). Close this issue once the snapshot is refreshed (see tests/fixtures/anthropics-skills/PIN).\n' "$RUN_URL"
+          } > "$RUNNER_TEMP/issue.md"
+          number=$(gh issue list --label "$DRIFT_LABEL" --state open --limit 1 --json number --jq '.[0].number // empty')
+          if [ -n "$number" ]; then
+            gh issue edit "$number" --body-file "$RUNNER_TEMP/issue.md"
+            echo "Updated issue #$number" >> "$GITHUB_STEP_SUMMARY"
+          else
+            url=$(gh issue create --title "Drift against anthropics/skills HEAD" \
+              --label "$DRIFT_LABEL" --body-file "$RUNNER_TEMP/issue.md")
+            echo "Opened issue: $url" >> "$GITHUB_STEP_SUMMARY"
+          fi

@@ -6,9 +6,9 @@ description: >-
   markdown body following the Anthropic agent skill specification. Use when
   creating new skills, generating SKILL.md files, or scaffolding skill
   directories.
+context: fork
 allowed-tools: Bash(aigent *), Bash(command -v *), Write, Read, Glob
 argument-hint: "[skill-description]"
-context: fork
 ---
 
 # Skill Builder

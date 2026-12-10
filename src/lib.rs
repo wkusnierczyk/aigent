@@ -57,8 +57,12 @@ pub mod structure;
 pub mod test_runner;
 /// Skill tester and previewer for evaluation-driven development.
 pub mod tester;
+/// Trigger eval sets: run, import and export skill-creator's query lists.
+pub mod trigger_set;
 /// Skill directory and metadata validator.
 pub mod validator;
+/// Limits on untrusted YAML, checked before it is parsed.
+pub(crate) mod yaml_guard;
 
 // Re-export key types at crate root for convenience.
 pub use assembler::{assemble_plugin, AssembleOptions, AssembleResult, AssembleWarning};
@@ -68,7 +72,8 @@ pub use diagnostics::{Diagnostic, Severity, ValidationTarget};
 #[doc(inline)]
 pub use errors::{AigentError, Result};
 pub use evals::{
-    discover_cases, parse_case, validate_case, validate_cases, validate_plugin_cases, EvalCase,
+    check_cases, discover_cases, parse_case, validate_case, validate_cases, validate_plugin_cases,
+    EvalCase,
 };
 pub use fixer::apply_fixes;
 pub use formatter::{diff_skill, format_content, format_skill, FormatResult};
@@ -95,6 +100,10 @@ pub use test_runner::{
     TestSuiteResult,
 };
 pub use tester::{test_skill, TestResult};
+pub use trigger_set::{
+    export_eval_set, import_eval_set, run_eval_set, DroppedConstraint, ExportResult,
+    ImportConflict, ImportResult,
+};
 pub use validator::{
     discover_skills, discover_skills_verbose, known_keys_for, validate, validate_metadata,
     validate_metadata_with_target, validate_with_target, DiscoveryWarning,

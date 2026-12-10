@@ -56,7 +56,7 @@ pub(crate) fn run(plugin_dir: PathBuf, format: super::Format) {
                 if path.is_dir() && path.join("SKILL.md").exists() {
                     let label = format!("skills/{}", path.file_name().unwrap().to_string_lossy());
                     let mut skill_diags = aigent::validate(&path);
-                    skill_diags.extend(aigent::validate_cases(&path));
+                    skill_diags.extend(aigent::check_cases(&path));
                     all_diags.push((label, skill_diags));
                 }
             }
