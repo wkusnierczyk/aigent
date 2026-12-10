@@ -1,9 +1,10 @@
 //! Skill tester and previewer for evaluation-driven development.
 //!
-//! Simulates how Claude would discover and activate a skill given a sample
-//! user query. Shows what metadata would be injected into the system prompt
-//! and identifies potential issues (description mismatch, broken references,
-//! token budget).
+//! Measures the lexical match between a sample user query and a skill's name and
+//! description (stemmed word overlap, a small synonym table and trigger-phrase
+//! words). The result is a repeatable text-similarity score, not a prediction
+//! of whether a model would use the skill: it gives the same answer on every
+//! model. Also reports validation issues, broken references and token cost.
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -11,10 +12,11 @@ use std::sync::LazyLock;
 
 use rust_stemmers::{Algorithm, Stemmer};
 
-use crate::diagnostics::Diagnostic;
+use crate::diagnostics::{joined_line, Diagnostic};
 use crate::linter::TRIGGER_PHRASES;
 use crate::models::SkillProperties;
 use crate::parser::read_properties;
+use crate::probe::one_line;
 use crate::prompt::estimate_tokens;
 use crate::structure::validate_structure;
 use crate::validator::validate;
@@ -29,7 +31,7 @@ pub struct TestResult {
     pub description: String,
     /// The test query provided by the user.
     pub query: String,
-    /// Whether the description appears relevant to the query.
+    /// Lexical match category for the query (word overlap, not model behaviour).
     pub query_match: QueryMatch,
     /// Numeric match score (0.0–1.0) from the weighted formula.
     pub score: f64,
@@ -43,7 +45,10 @@ pub struct TestResult {
     pub properties: SkillProperties,
 }
 
-/// Describes how well the skill description matches a test query.
+/// Describes the lexical match between a skill description and a test query.
+///
+/// This is a text-overlap category, not a prediction that a model will use
+/// the skill.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QueryMatch {
     /// Strong match: weighted score ≥ 0.4.
@@ -56,15 +61,15 @@ pub enum QueryMatch {
 
 /// Test a skill against a sample user query.
 ///
-/// Simulates skill discovery by checking:
-/// 1. Whether the description is relevant to the query (word overlap)
+/// Measures:
+/// 1. The lexical match between the query and the skill (word overlap)
 /// 2. Whether the skill passes validation (metadata + structure)
 /// 3. The estimated token cost
 ///
 /// # Arguments
 ///
 /// * `dir` - Path to the skill directory
-/// * `query` - A sample user query to test activation against
+/// * `query` - A sample user query to compute the lexical match against
 ///
 /// # Errors
 ///
@@ -73,8 +78,7 @@ pub fn test_skill(dir: &Path, query: &str) -> Result<TestResult> {
     let properties = read_properties(dir)?;
 
     // Compute weighted match score and category.
-    let (query_match, score) =
-        compute_query_match(query, &properties.name, &properties.description);
+    let (query_match, score) = query_match(query, &properties);
 
     // Estimate token footprint: name + description (what goes into system prompt).
     let estimated_tokens =
@@ -169,29 +173,36 @@ pub fn format_test_result(result: &TestResult) -> String {
 pub(crate) fn format_test_result_width(result: &TestResult, width: usize) -> String {
     let mut out = String::new();
 
-    // Aligned label width (widest label is "Description:" at 12 chars + 1 padding).
-    const W: usize = 13;
+    // Aligned label width (widest label is "Lexical match:" at 14 chars + 1 padding).
+    const W: usize = 15;
 
-    fmt_field(&mut out, "Skill:", &result.name, W, width);
+    // Name and description are the skill's own text: no control character reaches the terminal.
+    fmt_field(&mut out, "Skill:", &one_line(&result.name), W, width);
     fmt_field(
         &mut out,
         "Query:",
-        &format!("\"{}\"", result.query),
+        &format!("\"{}\"", one_line(&result.query)),
         W,
         width,
     );
-    fmt_field(&mut out, "Description:", &result.description, W, width);
+    fmt_field(
+        &mut out,
+        "Description:",
+        &joined_line(&result.description),
+        W,
+        width,
+    );
     out.push('\n');
 
     // Query match assessment.
     let match_label = match &result.query_match {
-        QueryMatch::Strong => "STRONG ✓ — description aligns well with query",
-        QueryMatch::Weak => "WEAK ⚠ — some overlap, but description may not trigger reliably",
-        QueryMatch::None => "NONE ✗ — description does not match the test query",
+        QueryMatch::Strong => "STRONG ✓ — query words overlap the description strongly",
+        QueryMatch::Weak => "WEAK ⚠ — some query words overlap the description",
+        QueryMatch::None => "NONE ✗ — query words do not overlap the description",
     };
     fmt_field(
         &mut out,
-        "Activation:",
+        "Lexical match:",
         &format!("{match_label} (score: {:.2})", result.score),
         W,
         width,
@@ -216,18 +227,18 @@ pub(crate) fn format_test_result_width(result: &TestResult, width: usize) -> Str
         .collect();
 
     if errors.is_empty() && warnings.is_empty() && result.structure_diagnostics.is_empty() {
-        out.push_str("Validation: PASS — no issues found\n");
+        fmt_field(&mut out, "Validation:", "PASS — no issues found", W, width);
     } else {
         if !errors.is_empty() {
             out.push_str(&format!("Validation errors ({}):\n", errors.len()));
             for d in &errors {
-                out.push_str(&format!("  {d}\n"));
+                out.push_str(&format!("{}\n", d.to_text("  ")));
             }
         }
         if !warnings.is_empty() {
             out.push_str(&format!("Validation warnings ({}):\n", warnings.len()));
             for d in &warnings {
-                out.push_str(&format!("  {d}\n"));
+                out.push_str(&format!("{}\n", d.to_text("  ")));
             }
         }
         if !result.structure_diagnostics.is_empty() {
@@ -236,7 +247,7 @@ pub(crate) fn format_test_result_width(result: &TestResult, width: usize) -> Str
                 result.structure_diagnostics.len()
             ));
             for d in &result.structure_diagnostics {
-                out.push_str(&format!("  {d}\n"));
+                out.push_str(&format!("{}\n", d.to_text("  ")));
             }
         }
     }
@@ -295,23 +306,26 @@ fn tokenize(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// Expand query tokens with synonyms from `SYNONYM_GROUPS`.
+/// Whether a query word is in the description, as itself or as one of its
+/// synonyms from `SYNONYM_GROUPS`.
 ///
-/// For each query token that matches a word in any synonym group,
-/// all other words in that group are added to the result set.
-/// Original tokens are always preserved.
-fn expand_synonyms(tokens: &[String]) -> HashSet<String> {
-    let mut expanded: HashSet<String> = tokens.iter().cloned().collect();
-    for token in tokens {
-        for group in SYNONYM_GROUPS {
-            if group.contains(&token.as_str()) {
-                for &syn in *group {
-                    expanded.insert(syn.to_string());
-                }
-            }
-        }
-    }
-    expanded
+/// Synonyms are applied to query words only (not to the description). A word
+/// counts once, however many of its synonyms the description has.
+fn matches_description(token: &str, description: &HashSet<&str>) -> bool {
+    description.contains(token)
+        || SYNONYM_GROUPS
+            .iter()
+            .filter(|group| group.contains(&token))
+            .any(|group| group.iter().any(|synonym| description.contains(synonym)))
+}
+
+/// The lexical match between a query and a skill's name and description: the
+/// category and the score (0.0–1.0).
+///
+/// This is the part of [`test_skill`] that depends on the query. A caller with
+/// many queries for one skill reads the skill once and calls this for each.
+pub(crate) fn query_match(query: &str, properties: &SkillProperties) -> (QueryMatch, f64) {
+    compute_query_match(query, &properties.name, &properties.description)
 }
 
 /// Extract a trigger phrase from a description.
@@ -332,8 +346,8 @@ fn extract_trigger(description: &str) -> Option<String> {
 /// Compute a weighted match score between a query and a skill.
 ///
 /// Uses a three-component weighted formula:
-/// - **0.5 × description overlap** (matches against synonym-expanded query tokens,
-///   normalized by original query size so synonyms can only help, never hurt)
+/// - **0.5 × description overlap** (fraction of the distinct query words found in the
+///   description, directly or through a synonym; a word counts once)
 /// - **0.3 × trigger score** (fraction of query tokens found in the trigger phrase)
 /// - **0.2 × name score** (fraction of query tokens found as substrings of the name)
 ///
@@ -348,16 +362,14 @@ fn compute_query_match(query: &str, name: &str, description: &str) -> (QueryMatc
 
     let desc_tokens = tokenize(description);
 
-    // Expand query tokens with synonyms for better recall.
-    let expanded_query = expand_synonyms(&query_tokens);
-
-    // Description overlap: check expanded query tokens against description,
-    // but normalize by original query size so synonyms can only help, never hurt.
+    // Description overlap: the distinct query words that the description has,
+    // as themselves or as a synonym. Each word counts once, so the overlap is at
+    // most 1.0: synonyms can only help a word to match, never add to the count.
     let query_set: HashSet<&str> = query_tokens.iter().map(|s| s.as_str()).collect();
     let desc_set: HashSet<&str> = desc_tokens.iter().map(|s| s.as_str()).collect();
-    let intersection = expanded_query
+    let intersection = query_set
         .iter()
-        .filter(|t| desc_set.contains(t.as_str()))
+        .filter(|t| matches_description(t, &desc_set))
         .count();
     let desc_overlap = if query_set.is_empty() {
         0.0
@@ -483,21 +495,62 @@ mod tests {
     // ── Synonym expansion ─────────────────────────────────────────────
 
     #[test]
-    fn expand_synonyms_adds_group_members() {
-        let tokens = vec!["valid".to_string()];
-        let expanded = expand_synonyms(&tokens);
-        assert!(expanded.contains("valid"), "original token preserved");
-        assert!(expanded.contains("check"), "synonym 'check' added");
-        assert!(expanded.contains("verifi"), "synonym 'verifi' added");
-        assert!(expanded.contains("lint"), "synonym 'lint' added");
+    fn query_word_matches_through_a_synonym() {
+        let description: HashSet<&str> = ["check", "lint"].into_iter().collect();
+        assert!(matches_description("valid", &description), "by synonym");
+        assert!(matches_description("lint", &description), "as itself");
+        assert!(!matches_description("pdf", &description), "no synonym");
     }
 
     #[test]
-    fn expand_synonyms_preserves_unmatched_tokens() {
-        let tokens = vec!["pdf".to_string()];
-        let expanded = expand_synonyms(&tokens);
-        assert_eq!(expanded.len(), 1, "no synonyms for 'pdf'");
-        assert!(expanded.contains("pdf"));
+    fn score_never_exceeds_one() {
+        // Four synonyms of the one query word: each used to count as a match.
+        let (_, score) = compute_query_match(
+            "validate",
+            "validating-skills",
+            "Check, lint, verify and validate skill files. Use when you validate a skill.",
+        );
+        assert!(score <= 1.0, "score {score} is above 1.0");
+        assert!(
+            (score - 1.0).abs() < 1e-9,
+            "every component matches: {score}"
+        );
+    }
+
+    #[test]
+    fn synonyms_of_one_word_count_once() {
+        // One of two query words matches, through any number of synonyms.
+        let (_, one) = compute_query_match("validate pdf", "x", "Check things");
+        let (_, many) = compute_query_match("validate pdf", "x", "Check lint verify things");
+        assert!((one - 0.25).abs() < 1e-9, "0.5 × 1/2, got {one}");
+        assert!(
+            (many - one).abs() < 1e-9,
+            "more synonyms, same score: {many}"
+        );
+    }
+
+    #[test]
+    fn repeated_query_word_counts_once() {
+        let (_, score) = compute_query_match("check check check", "x", "Check things");
+        assert!(score <= 1.0, "score {score} is above 1.0");
+    }
+
+    #[test]
+    fn text_result_shows_code_and_suggestion() {
+        let parent = tempdir().unwrap();
+        let dir = parent.path().join("Bad--Name");
+        fs::create_dir(&dir).unwrap();
+        fs::write(
+            dir.join("SKILL.md"),
+            "---\nname: Bad--Name\ndescription: Does things\n---\n",
+        )
+        .unwrap();
+        let text = format_test_result(&test_skill(&dir, "things").unwrap());
+        assert!(text.contains("[E006]"), "{text}");
+        assert!(
+            text.contains("suggestion: Remove consecutive hyphens"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -650,11 +703,37 @@ mod tests {
     }
 
     #[test]
-    fn format_shows_activation_status() {
-        let (_parent, dir) = make_skill("activation-test", "Processes PDF files quickly", "Body.");
+    fn format_shows_lexical_match_status() {
+        let (_parent, dir) = make_skill("lexical-test", "Processes PDF files quickly", "Body.");
         let result = test_skill(&dir, "deploy kubernetes cluster").unwrap();
         let text = format_test_result(&result);
         assert!(text.contains("NONE"));
+    }
+
+    #[test]
+    fn format_aligns_value_columns() {
+        let (_parent, dir) = make_skill(
+            "align-skill",
+            "A clean skill that passes validation",
+            "Body content.",
+        );
+        let result = test_skill(&dir, "clean skill").unwrap();
+        let text = format_test_result(&result);
+        for label in [
+            "Skill:",
+            "Query:",
+            "Description:",
+            "Lexical match:",
+            "Tokens:",
+            "Validation:",
+        ] {
+            let line = text
+                .lines()
+                .find(|l| l.starts_with(label))
+                .unwrap_or_else(|| panic!("missing {label}: {text}"));
+            let value_col = line.len() - line[label.len()..].trim_start().len();
+            assert_eq!(value_col, 16, "value of {label} misaligned: {line:?}");
+        }
     }
 
     #[test]
@@ -708,9 +787,9 @@ mod tests {
         // char boundaries, not byte offsets, to avoid a panic.
         fmt_field(
             &mut out,
-            "Activation:",
-            "WEAK ⚠ — some overlap, but description may not trigger reliably (score: 0.33)",
-            13,
+            "Lexical match:",
+            "WEAK ⚠ — some query words overlap the description (score: 0.33)",
+            15,
             50,
         );
         let lines: Vec<&str> = out.lines().collect();

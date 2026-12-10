@@ -8,6 +8,7 @@ use aigent::diagnostics::ValidationTarget;
 mod build;
 mod check;
 mod doc;
+mod engine;
 mod format;
 mod init;
 mod new;
@@ -35,6 +36,10 @@ pub struct Cli {
     /// Show project information
     #[arg(long)]
     about: bool,
+
+    /// Never use the configured LLM provider (an API key or OLLAMA_HOST); give the deterministic result. Goes before the subcommand
+    #[arg(long)]
+    no_llm: bool,
 }
 
 /// Output format for validation results.
@@ -111,10 +116,13 @@ enum Commands {
         /// Run directory structure checks
         #[arg(long)]
         structure: bool,
+        /// Check the eval cases under evals/ (the `claude plugin eval` layout)
+        #[arg(long)]
+        evals: bool,
         /// Discover skills recursively
         #[arg(long)]
         recursive: bool,
-        /// Apply automatic fixes for fixable issues
+        /// Apply automatic fixes for fixable issues (with --evals, also in eval cases)
         #[arg(long)]
         apply_fixes: bool,
         /// Watch for changes and re-validate (requires 'watch' feature)
@@ -142,7 +150,7 @@ enum Commands {
         /// Discover skills recursively
         #[arg(long)]
         recursive: bool,
-        /// Apply automatic fixes for fixable issues
+        /// Apply automatic fixes for fixable issues, also in eval cases
         #[arg(long)]
         apply_fixes: bool,
     },
@@ -180,9 +188,9 @@ enum Commands {
         /// Output directory
         #[arg(long)]
         dir: Option<PathBuf>,
-        /// Force deterministic mode (no LLM)
-        #[arg(long)]
-        no_llm: bool,
+        /// Moved: `--no-llm` is now a global option (`aigent --no-llm new ...`)
+        #[arg(long = "no-llm", hide = true)]
+        moved_no_llm: bool,
         /// Interactive mode with step-by-step confirmation
         #[arg(long, short = 'i')]
         interactive: bool,
@@ -211,17 +219,19 @@ enum Commands {
         #[arg(long)]
         recursive: bool,
     },
-    /// Probe skill activation against a sample query
+    /// Measure the lexical match between a skill and a sample query, or ask Claude (--engine claude)
     Probe {
         /// Paths to skill directories or SKILL.md files [default: .]
         #[arg(default_value = ".")]
         skill_dirs: Vec<PathBuf>,
-        /// Sample user query to test activation against
+        /// Sample user query to measure the lexical match against
         #[arg(long, short)]
         query: String,
         /// Output format
         #[arg(long, value_enum, default_value_t = Format::Text)]
         format: Format,
+        #[command(flatten)]
+        engine: engine::EngineArgs,
     },
     /// Assemble skills into a Claude Code plugin
     Build {
@@ -249,9 +259,16 @@ enum Commands {
         /// Discover skills recursively
         #[arg(long)]
         recursive: bool,
-        /// Generate a starter tests.yml for skills that lack one
-        #[arg(long)]
-        generate: bool,
+        #[command(flatten)]
+        mode: test::Mode,
+        #[command(flatten)]
+        engine: engine::EngineArgs,
+        /// With --generate, draft trigger and near-miss queries with an LLM
+        #[arg(long, requires = "generate")]
+        llm: bool,
+        /// Let --export overwrite an existing file
+        #[arg(long, requires = "export")]
+        force: bool,
     },
     /// Check a skill for upgrade opportunities
     Upgrade {
@@ -267,6 +284,18 @@ enum Commands {
         /// Run validate + lint before upgrade (with --apply, also fix errors first)
         #[arg(long)]
         full: bool,
+        /// Also ask the configured LLM provider for suggestions (rules U004 to U007); sends it the text of SKILL.md
+        #[arg(long)]
+        llm: bool,
+        /// Check and apply only these rules (comma-separated codes) [default: all]
+        #[arg(
+            long,
+            value_enum,
+            value_delimiter = ',',
+            value_name = "CODES",
+            ignore_case = true
+        )]
+        rules: Vec<upgrade::Rule>,
         /// Output format
         #[arg(long, value_enum, default_value_t = Format::Text)]
         format: Format,
@@ -318,6 +347,7 @@ pub fn run(cli: Cli) {
             format,
             target,
             structure,
+            evals,
             recursive,
             apply_fixes,
             watch,
@@ -326,6 +356,7 @@ pub fn run(cli: Cli) {
             format,
             target,
             structure,
+            evals,
             recursive,
             apply_fixes,
             watch,
@@ -359,10 +390,19 @@ pub fn run(cli: Cli) {
             purpose,
             name,
             dir,
-            no_llm,
+            moved_no_llm,
             interactive,
             minimal,
-        }) => new::run(purpose, name, dir, no_llm, interactive, minimal),
+        }) => {
+            if moved_no_llm {
+                eprintln!(
+                    "aigent new: --no-llm is a global option now and goes before the subcommand: \
+                     `aigent --no-llm new ...`"
+                );
+                std::process::exit(2);
+            }
+            new::run(purpose, name, dir, cli.no_llm, interactive, minimal)
+        }
         Some(Commands::Doc {
             skill_dirs,
             output,
@@ -372,7 +412,8 @@ pub fn run(cli: Cli) {
             skill_dirs,
             query,
             format,
-        }) => probe::run(skill_dirs, query, format),
+            engine,
+        }) => probe::run(skill_dirs, query, format, &engine),
         Some(Commands::Build {
             skill_dirs,
             output,
@@ -383,15 +424,32 @@ pub fn run(cli: Cli) {
             skill_dirs,
             format,
             recursive,
-            generate,
-        }) => test::run(skill_dirs, format, recursive, generate),
+            mode,
+            engine,
+            llm,
+            force,
+        }) => {
+            if llm && cli.no_llm {
+                eprintln!("aigent test: --llm and --no-llm contradict each other; use one");
+                std::process::exit(1);
+            }
+            test::run(skill_dirs, format, recursive, mode, &engine, llm, force)
+        }
         Some(Commands::Upgrade {
             skill_dir,
             apply,
             dry_run,
             full,
+            llm,
+            rules,
             format,
-        }) => upgrade::run(skill_dir, apply, dry_run, full, format),
+        }) => {
+            if llm && cli.no_llm {
+                eprintln!("aigent upgrade: --llm and --no-llm contradict each other; use one");
+                std::process::exit(1);
+            }
+            upgrade::run(skill_dir, apply, dry_run, full, llm, &rules, format)
+        }
         Some(Commands::Format {
             skill_dirs,
             check,
@@ -428,12 +486,53 @@ fn print_about() {
     );
 }
 
+/// The provider for a command's `--llm`; exits when none is configured.
+fn require_llm_provider(command: &str) -> Box<dyn aigent::llm::LlmProvider> {
+    aigent::llm::detect_provider().unwrap_or_else(|| {
+        eprintln!(
+            "aigent {command}: --llm needs an LLM provider; set ANTHROPIC_API_KEY, \
+             OPENAI_API_KEY, GOOGLE_API_KEY or OLLAMA_HOST (nothing was written)"
+        );
+        std::process::exit(1);
+    })
+}
+
+/// A path for a line of text output. A folder or file name may hold any character, also the
+/// control characters that move the cursor or clear the screen: they are shown as escapes.
+pub(crate) fn shown(path: impl AsRef<std::path::Path>) -> String {
+    aigent::probe::one_line(&path.as_ref().display().to_string())
+}
+
+/// A message for one line of text output. Messages quote the files they are about and the replies
+/// of models, so control characters are shown as escapes.
+pub(crate) fn line(message: impl std::fmt::Display) -> String {
+    aigent::probe::one_line(&message.to_string())
+}
+
+/// Text of several lines, such as a diff, for text output: only line breaks and tabs stay.
+pub(crate) fn lines(text: impl std::fmt::Display) -> String {
+    aigent::diagnostics::escape_lines(&text.to_string())
+}
+
+/// An error for text output. A list of validation problems has a line for each, and each is
+/// escaped by itself; every other error is one line.
+pub(crate) fn error(e: &aigent::AigentError) -> String {
+    match e {
+        aigent::AigentError::Validation { .. } => e.to_string(),
+        _ => line(e),
+    }
+}
+
 /// If path points to a SKILL.md file, resolve to its parent directory.
-fn resolve_skill_dir(path: &std::path::Path) -> PathBuf {
+///
+/// The parent of a bare `SKILL.md` is the empty path, which names no folder: it
+/// is the current folder, `.`.
+pub(crate) fn resolve_skill_dir(path: &std::path::Path) -> PathBuf {
     if path.is_file() {
-        path.parent()
-            .map(|p| p.to_path_buf())
-            .unwrap_or_else(|| PathBuf::from("."))
+        match path.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
+            _ => PathBuf::from("."),
+        }
     } else {
         path.to_path_buf()
     }
@@ -446,6 +545,9 @@ fn resolve_skill_dir(path: &std::path::Path) -> PathBuf {
 /// directory before recursive discovery.
 /// When false, treats each path as a direct skill directory (resolving
 /// SKILL.md file paths to their parent).
+///
+/// A folder that is named twice, or found under two of the paths, is listed once,
+/// as it was first given. Folders are compared by their resolved paths.
 fn resolve_dirs(
     paths: &[PathBuf],
     recursive: bool,
@@ -464,5 +566,67 @@ fn resolve_dirs(
             dirs.push(resolve_skill_dir(path));
         }
     }
+    let mut seen = std::collections::HashSet::new();
+    dirs.retain(|dir| seen.insert(identity(dir)));
+    let mut seen = std::collections::HashSet::new();
+    warnings.retain(|w| seen.insert((identity(&w.path), w.message.clone())));
     (dirs, warnings)
+}
+
+/// What tells two spellings of one folder apart from two folders: the resolved
+/// path, or the absolute one for a path that does not exist.
+fn identity(path: &std::path::Path) -> PathBuf {
+    std::fs::canonicalize(path)
+        .or_else(|_| std::path::absolute(path))
+        .unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// The cross-skill conflict checks (C001 to C003) for the skills of one run; nothing
+/// for a single skill. Skills that cannot be read are reported on stderr.
+fn conflict_diagnostics(dirs: &[PathBuf]) -> Vec<aigent::Diagnostic> {
+    if dirs.len() < 2 {
+        return Vec::new();
+    }
+    let dirs: Vec<&std::path::Path> = dirs.iter().map(|p| p.as_path()).collect();
+    let (entries, warnings) = aigent::collect_skills_verbose(&dirs);
+    for w in &warnings {
+        eprintln!("warning: {}: {}", shown(&w.path), line(&w.message));
+    }
+    aigent::detect_conflicts(&entries)
+}
+
+/// Prints the result of `validate` or `check` when there is no skill to look at:
+/// the reason on stderr and, for `--format json`, an empty list on stdout, so that
+/// a program reading the output always gets JSON.
+fn no_skills(command: &str, recursive: bool, format: Format) {
+    if recursive {
+        eprintln!("No SKILL.md files found under the specified path(s).");
+    } else {
+        eprintln!("Usage: aigent {command} <skill-dir> [<skill-dir>...]");
+    }
+    if matches!(format, Format::Json) {
+        println!("[]");
+    }
+}
+
+/// Fix the eval cases of a skill (`--apply-fixes`), and report each change on stderr:
+/// some of them add files.
+fn fix_eval_cases(dir: &std::path::Path) {
+    let fixes = aigent::fix_cases(dir);
+    if !fixes.applied.is_empty() {
+        let count = fixes.applied.len();
+        eprintln!("Applied {count} fix(es) to eval cases in {}:", shown(dir));
+        for fix in &fixes.applied {
+            eprintln!("  {fix}", fix = line(fix));
+        }
+    }
+    if let Some(reason) = &fixes.skipped {
+        eprintln!("note: {reason}", reason = line(reason));
+    }
+    for failure in &fixes.failed {
+        eprintln!(
+            "warning: could not apply a fix: {failure}",
+            failure = line(failure)
+        );
+    }
 }

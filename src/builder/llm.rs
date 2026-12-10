@@ -1,40 +1,7 @@
 use crate::builder::ClarityAssessment;
 use crate::errors::{AigentError, Result};
 
-use super::providers::{anthropic, google, ollama, openai};
-
-/// Trait for LLM text generation providers.
-///
-/// Synchronous, not async. Each provider implements this with `ureq`.
-/// Provider structs hold the API key and model configuration.
-pub trait LlmProvider: Send + Sync {
-    /// Generate a text response given a system prompt and user message.
-    fn generate(&self, system: &str, user: &str) -> Result<String>;
-}
-
-/// Detect an available LLM provider from environment variables.
-///
-/// Checks in priority order: Anthropic, OpenAI, Google, Ollama.
-/// Returns `None` for deterministic mode (no provider available).
-///
-/// No network probes — detection is purely env-var based. Ollama requires
-/// `OLLAMA_HOST` to be explicitly set (opt-in).
-#[must_use]
-pub fn detect_provider() -> Option<Box<dyn LlmProvider>> {
-    if let Some(p) = anthropic::AnthropicProvider::from_env() {
-        return Some(Box::new(p));
-    }
-    if let Some(p) = openai::OpenAiProvider::from_env() {
-        return Some(Box::new(p));
-    }
-    if let Some(p) = google::GoogleProvider::from_env() {
-        return Some(Box::new(p));
-    }
-    if let Some(p) = ollama::OllamaProvider::from_env() {
-        return Some(Box::new(p));
-    }
-    None
-}
+pub use crate::llm::{detect_provider, LlmProvider};
 
 /// Derive a skill name using an LLM provider.
 ///
@@ -115,7 +82,7 @@ pub fn llm_generate_body(
     let user_msg = format!("Skill name: {name}\nDescription: {description}\nPurpose: {purpose}");
 
     let raw = provider.generate(system, &user_msg)?;
-    let body = raw.trim().to_string();
+    let body = strip_body_fence(&raw).to_string();
 
     if body.is_empty() {
         return Err(AigentError::Build {
@@ -124,6 +91,73 @@ pub fn llm_generate_body(
     }
 
     Ok(body)
+}
+
+/// The number of backticks a line starts with (after indentation), and the rest of it.
+fn fence_run(line: &str) -> (usize, &str) {
+    let line = line.trim();
+    let rest = line.trim_start_matches('`');
+    (line.len() - rest.len(), rest)
+}
+
+/// Remove a Markdown fence that a model put around the whole body.
+///
+/// The text is kept as it is unless the fence is clearly a wrapper:
+///
+/// - A fence labelled `markdown` or `md` is one when the code blocks inside it are
+///   complete.
+/// - A fence without a label is one only when no line inside it is a fence of the
+///   same or a greater length, as Markdown requires of a block that holds other
+///   blocks. Otherwise the text may be a body that starts and ends with code blocks
+///   of its own.
+///
+/// A fence with any other label is a code block of the body.
+fn strip_body_fence(text: &str) -> &str {
+    let trimmed = text.trim();
+    let Some((first, rest)) = trimmed.split_once('\n') else {
+        return trimmed;
+    };
+    let (open_len, info) = fence_run(first);
+    if open_len < 3 {
+        return trimmed;
+    }
+    let labelled = match info.trim().to_ascii_lowercase().as_str() {
+        "" => false,
+        "markdown" | "md" => true,
+        _ => return trimmed,
+    };
+    // The last line must be a closing fence: backticks only, at least as many.
+    let (inner, last) = match rest.rsplit_once('\n') {
+        Some((inner, last)) => (inner, last),
+        None => ("", rest),
+    };
+    let (close_len, after) = fence_run(last);
+    if close_len < open_len || !after.is_empty() {
+        return trimmed;
+    }
+    if labelled {
+        // Inside a wrapper, every block that opens also closes. A fence with a
+        // language can only open a block, so one met inside a block is part of it.
+        let mut open = false;
+        for line in inner.lines() {
+            let (run, info) = fence_run(line);
+            if run < 3 {
+                continue;
+            }
+            if !open {
+                open = true;
+            } else if info.is_empty() {
+                open = false;
+            }
+        }
+        if open {
+            return trimmed;
+        }
+    } else if inner.lines().any(|line| fence_run(line).0 >= open_len) {
+        // Two blocks of the body, or a wrapper: it cannot be told, so nothing is cut.
+        return trimmed;
+    }
+    inner.trim()
 }
 
 /// Evaluate purpose clarity using an LLM provider.
@@ -194,17 +228,6 @@ mod tests {
     }
 
     #[test]
-    fn detect_provider_returns_none_when_no_env_vars() {
-        // In test environment, no API keys should be set.
-        // This test may fail if the runner has API keys — that's acceptable.
-        // The purpose is to verify the detection logic path.
-        let result = detect_provider();
-        // We can't assert None here because the test environment might have
-        // API keys set. Instead, we just verify it doesn't panic.
-        let _ = result;
-    }
-
-    #[test]
     fn llm_name_derivation_falls_back_on_invalid_response() {
         // Provider returns uppercase (invalid).
         let provider = MockProvider::new("NOT-VALID-Name!");
@@ -227,6 +250,84 @@ mod tests {
         let provider = FailingProvider;
         let result = llm_generate_body(&provider, "Process PDFs", "processing-pdfs", "Desc.");
         assert!(result.is_err(), "should return error for fallback");
+    }
+
+    #[test]
+    fn body_fence_around_the_whole_answer_is_removed() {
+        for raw in [
+            "```markdown\n# T\n\ntext\n```",
+            "```\n# T\n\ntext\n```\n",
+            "  ```md\n# T\n\ntext\n```",
+        ] {
+            let provider = MockProvider::new(raw);
+            let body = llm_generate_body(&provider, "p", "n", "d").unwrap();
+            assert_eq!(body, "# T\n\ntext", "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn body_fence_keeps_the_code_blocks_inside() {
+        let provider = MockProvider::new("```markdown\n# T\n\n```bash\nrun\n```\n```");
+        let body = llm_generate_body(&provider, "p", "n", "d").unwrap();
+        assert_eq!(body, "# T\n\n```bash\nrun\n```");
+    }
+
+    #[test]
+    fn body_with_its_own_code_blocks_is_kept() {
+        for raw in [
+            "# T\n\n```bash\nrun\n```",
+            "```bash\nrun\n```\n\ntext\n\n```bash\nrun\n```",
+            "```\nrun\n```\ntext\n```sh\nrun\n```\nmore\n```\nx\n```",
+        ] {
+            let provider = MockProvider::new(raw);
+            let body = llm_generate_body(&provider, "p", "n", "d").unwrap();
+            assert_eq!(body, raw, "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn body_that_starts_and_ends_with_unlabelled_code_blocks_is_kept() {
+        for raw in [
+            "```\nfirst\n```\n\nSome text.\n\n```\nlast\n```",
+            "```\nfirst\n```\ntext\n```bash\nrun\n```\ntext\n```\nlast\n```",
+            "````\nfirst\n````\ntext\n`````\nlast\n`````",
+        ] {
+            let provider = MockProvider::new(raw);
+            let body = llm_generate_body(&provider, "p", "n", "d").unwrap();
+            assert_eq!(body, raw, "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn unlabelled_wrapper_with_a_longer_fence_is_removed() {
+        for raw in [
+            "````\n# T\n\n```bash\nrun\n```\n````",
+            "````\n# T\n\n```\nrun\n```\n\ntext\n\n```\nrun\n```\n`````",
+        ] {
+            let provider = MockProvider::new(raw);
+            let body = llm_generate_body(&provider, "p", "n", "d").unwrap();
+            assert!(body.starts_with("# T\n\n```"), "{raw:?}: {body:?}");
+            assert!(body.ends_with("run\n```"), "{raw:?}: {body:?}");
+        }
+    }
+
+    #[test]
+    fn a_fence_that_is_not_closed_is_kept() {
+        for raw in [
+            "```markdown\n# T\n\ntext",
+            "````\n# T\n```",
+            "```\n# T\n``` trailing",
+        ] {
+            let provider = MockProvider::new(raw);
+            let body = llm_generate_body(&provider, "p", "n", "d").unwrap();
+            assert_eq!(body, raw, "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn body_that_is_only_a_fence_is_an_error() {
+        let provider = MockProvider::new("```markdown\n```");
+        assert!(llm_generate_body(&provider, "p", "n", "d").is_err());
     }
 
     #[test]

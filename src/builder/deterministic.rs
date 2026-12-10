@@ -9,56 +9,59 @@ const FILLER_WORDS: &[&str] = &[
 
 /// Derive a kebab-case skill name from a natural language description.
 ///
-/// Steps: lowercase → remove filler words → gerund-form first word →
-/// join with hyphens → sanitize → truncate to 64 characters.
+/// Steps: lowercase → remove filler words → keep `[a-z0-9-]` → gerund-form first
+/// word → join with hyphens → truncate to 64 characters. Returns `my-skill` when
+/// the purpose has no word that can be part of a name.
 #[must_use]
 pub fn derive_name(purpose: &str) -> String {
+    derive_name_checked(purpose).unwrap_or_else(|| "my-skill".to_string())
+}
+
+/// [`derive_name`], or `None` when the purpose gives no usable word (for example
+/// when it is written in a script other than Latin).
+pub(crate) fn derive_name_checked(purpose: &str) -> Option<String> {
     let lower = purpose.to_lowercase();
 
-    // Split into words, filter fillers.
-    let words: Vec<&str> = lower
+    // Split into words, filter fillers, and keep what a name may hold. A word that
+    // loses characters here (another script, accents) is not put into gerund form.
+    let words: Vec<(String, bool)> = lower
         .split_whitespace()
-        .filter(|w| {
-            let stripped = w.trim_matches(|c: char| !c.is_alphanumeric());
-            !FILLER_WORDS.contains(&stripped)
+        .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()))
+        .filter(|w| !FILLER_WORDS.contains(w))
+        .map(|w| {
+            let kept: String = w
+                .chars()
+                .filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-')
+                .collect();
+            let intact = kept == w;
+            (kept, intact)
         })
         .collect();
 
-    if words.is_empty() {
-        return "my-skill".to_string();
-    }
-
-    // Apply gerund form to the first word.
-    let mut result_words: Vec<String> = Vec::with_capacity(words.len());
-    let first = words[0].trim_matches(|c: char| !c.is_alphanumeric());
-    result_words.push(to_gerund(first));
-
-    for w in &words[1..] {
-        let cleaned = w.trim_matches(|c: char| !c.is_alphanumeric());
-        if !cleaned.is_empty() {
-            result_words.push(cleaned.to_string());
-        }
-    }
-
-    // Join with hyphens, sanitize.
-    let joined = result_words.join("-");
-
-    // Remove characters not in [a-z0-9-].
-    let sanitized: String = joined
-        .chars()
-        .filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-')
+    // Only the first word of the purpose is a verb to put into gerund form.
+    let result_words: Vec<String> = words
+        .iter()
+        .enumerate()
+        .filter(|(_, (kept, _))| !kept.trim_matches('-').is_empty())
+        .map(|(i, (kept, intact))| {
+            if i == 0 && *intact {
+                to_gerund(kept)
+            } else {
+                kept.clone()
+            }
+        })
         .collect();
 
-    // Collapse consecutive hyphens and trim.
-    let collapsed = collapse_hyphens(&sanitized);
+    // Join with hyphens, collapse consecutive hyphens and trim.
+    let collapsed = collapse_hyphens(&result_words.join("-"));
     let trimmed = collapsed.trim_matches('-');
 
     if trimmed.is_empty() {
-        return "my-skill".to_string();
+        return None;
     }
 
     // Truncate to 64 characters at a hyphen boundary if possible.
-    truncate_at_boundary(trimmed, 64)
+    Some(truncate_at_boundary(trimmed, 64))
 }
 
 /// Convert a word to gerund form (add "ing").
@@ -380,6 +383,23 @@ mod tests {
                 .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'),
             "should only contain [a-z0-9-], got: {name}"
         );
+    }
+
+    #[test]
+    fn derive_name_other_scripts_do_not_give_ing() {
+        for purpose in [
+            "Обработка файлов данных",
+            "处理 PDF 文件",
+            "データを処理する",
+            "!!! ???",
+        ] {
+            assert_ne!(derive_name(purpose), "ing", "{purpose}");
+        }
+        assert_eq!(derive_name("Обработка файлов данных"), "my-skill");
+        assert_eq!(derive_name_checked("Обработка файлов данных"), None);
+        // The words that can be used are; a word that lost letters is not a verb.
+        assert_eq!(derive_name("Обработка PDF files"), "pdf-files");
+        assert_eq!(derive_name("处理 PDF 文件"), "pdf");
     }
 
     #[test]

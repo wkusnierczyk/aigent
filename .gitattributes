@@ -1,3 +1,6 @@
 graphics/*.png filter=lfs diff=lfs merge=lfs -text
 graphics/*.gif filter=lfs diff=lfs merge=lfs -text
 graphics/*.mp4 filter=lfs diff=lfs merge=lfs -text
+# aigent's canonical format is LF, and the tests run over these files on Windows too
+skills/** text=auto eol=lf
+tests/fixtures/** text=auto eol=lf

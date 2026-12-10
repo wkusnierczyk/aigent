@@ -8,11 +8,12 @@ use unicode_normalization::UnicodeNormalization;
 
 use crate::diagnostics::{
     Diagnostic, Severity, ValidationTarget, E000, E001, E002, E003, E004, E005, E006, E007, E009,
-    E010, E011, E012, E013, E014, E015, E016, E017, E018, W001, W002,
+    E010, E011, E012, E013, E014, E015, E016, E017, E018, E019, E020, W001, W002, W003, W004,
 };
 use crate::fs_util::{is_regular_dir, is_regular_file};
 use crate::parser::{
-    find_skill_md, parse_frontmatter, read_file_checked, CLAUDE_CODE_KEYS, KNOWN_KEYS,
+    allowed_tools_text, find_skill_md, parse_frontmatter, read_file_checked, CLAUDE_CODE_KEYS,
+    KNOWN_KEYS,
 };
 
 /// A warning collected during skill discovery when a path cannot be read or parsed.
@@ -40,12 +41,21 @@ fn contains_xml_tags(s: &str) -> bool {
 }
 
 /// Returns the set of known keys for the given validation target.
+///
+/// `metadata` is a field of the Agent Skills specification, but the parser
+/// does not list it in `KNOWN_KEYS` (it keeps the key in the extra-metadata
+/// map), so it is added here for the `standard` and `claude-code` targets.
 #[must_use]
 pub fn known_keys_for(target: ValidationTarget) -> Vec<&'static str> {
     match target {
-        ValidationTarget::Standard => KNOWN_KEYS.to_vec(),
+        ValidationTarget::Standard => {
+            let mut keys = KNOWN_KEYS.to_vec();
+            keys.push("metadata");
+            keys
+        }
         ValidationTarget::ClaudeCode => {
             let mut keys = KNOWN_KEYS.to_vec();
+            keys.push("metadata");
             keys.extend_from_slice(CLAUDE_CODE_KEYS);
             keys
         }
@@ -86,20 +96,23 @@ fn validate_name(name: &str, dir: Option<&Path>) -> Vec<Diagnostic> {
 
     // 2. Max length.
     if normalized.chars().count() > 64 {
-        // Find the last hyphen at or before position 64 to truncate cleanly.
+        // Find the last hyphen at or before position 64 to truncate cleanly. A
+        // hyphen at the very start is no place to cut: nothing would be left.
         let truncated: String = {
             let s: String = normalized.chars().take(64).collect();
-            if let Some(pos) = s.rfind('-') {
-                s[..pos].to_string()
-            } else {
-                s
+            match s.rfind('-') {
+                Some(pos) if pos > 0 => s[..pos].trim_end_matches('-').to_string(),
+                _ => s,
             }
         };
-        diags.push(
-            Diagnostic::new(Severity::Error, E002, "name exceeds 64 characters")
-                .with_field("name")
-                .with_suggestion(format!("Truncate to: '{truncated}'")),
-        );
+        let diag =
+            Diagnostic::new(Severity::Error, E002, "name exceeds 64 characters").with_field("name");
+        // No suggestion when the cut leaves nothing (a name of hyphens only).
+        diags.push(if truncated.is_empty() {
+            diag
+        } else {
+            diag.with_suggestion(format!("Truncate to: '{truncated}'"))
+        });
     }
 
     // 3. Character validation: a-z, 0-9, hyphen, or alphabetic non-uppercase.
@@ -181,9 +194,11 @@ fn validate_name(name: &str, dir: Option<&Path>) -> Vec<Diagnostic> {
         }
     }
 
-    // 8. Directory name match.
+    // 8. Directory name match. The path is made absolute first, without resolving
+    //    symlinks, because `.` (the default path) has no name of its own.
     if let Some(dir) = dir {
-        if let Some(dir_name) = dir.file_name().and_then(|n| n.to_str()) {
+        let absolute = std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
+        if let Some(dir_name) = absolute.file_name().and_then(|n| n.to_str()) {
             let dir_normalized: String = dir_name.nfkc().collect();
             if normalized != dir_normalized {
                 diags.push(
@@ -201,6 +216,32 @@ fn validate_name(name: &str, dir: Option<&Path>) -> Vec<Diagnostic> {
     }
 
     diags
+}
+
+/// Returns `true` for a character that can move the cursor, clear the screen or
+/// change the direction of the text when it is printed.
+fn is_control_character(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+/// W004: control characters in a name or a description. Line breaks and tabs are
+/// part of a description of several lines and are not reported there.
+fn control_character_warning(field: &'static str, value: &str) -> Option<Diagnostic> {
+    let allowed = |c: char| field == "description" && matches!(c, '\n' | '\r' | '\t');
+    let count = value
+        .chars()
+        .filter(|c| is_control_character(*c) && !allowed(*c))
+        .count();
+    (count > 0).then(|| {
+        Diagnostic::new(
+            Severity::Warning,
+            W004,
+            format!("{field} contains {count} control character(s)"),
+        )
+        .with_field(field)
+        .with_suggestion("Remove them: they are invisible and can change what a terminal shows")
+    })
 }
 
 /// Validate a skill description.
@@ -281,6 +322,7 @@ pub fn validate_metadata_with_target(
     match metadata.get("name") {
         Some(Value::String(name)) => {
             diags.extend(validate_name(name, dir));
+            diags.extend(control_character_warning("name", name));
         }
         Some(_) => diags.push(
             Diagnostic::new(Severity::Error, E014, "`name` must be a string").with_field("name"),
@@ -295,6 +337,7 @@ pub fn validate_metadata_with_target(
     match metadata.get("description") {
         Some(Value::String(desc)) => {
             diags.extend(validate_description(desc));
+            diags.extend(control_character_warning("description", desc));
         }
         Some(_) => diags.push(
             Diagnostic::new(Severity::Error, E015, "`description` must be a string")
@@ -318,6 +361,44 @@ pub fn validate_metadata_with_target(
                 Diagnostic::new(Severity::Error, E016, "`compatibility` must be a string")
                     .with_field("compatibility"),
             ),
+        }
+    }
+
+    // 3a. `license` must be a string: every command that reads the properties
+    //     refuses anything else.
+    if metadata.get("license").is_some_and(|v| !v.is_string()) {
+        diags.push(
+            Diagnostic::new(Severity::Error, E019, "`license` must be a string")
+                .with_field("license"),
+        );
+    }
+
+    // 3b. `allowed-tools` is a string, or a list of strings. Claude Code reads
+    //     both; the Agent Skills specification allows the string only.
+    if let Some(val) = metadata.get("allowed-tools") {
+        if allowed_tools_text(val).is_none() {
+            diags.push(
+                Diagnostic::new(
+                    Severity::Error,
+                    E020,
+                    "`allowed-tools` must be a string or a list of strings",
+                )
+                .with_field("allowed-tools"),
+            );
+        } else if val.is_sequence() && target == ValidationTarget::Standard {
+            diags.push(
+                Diagnostic::new(
+                    Severity::Warning,
+                    W003,
+                    "`allowed-tools` is a YAML list: Claude Code reads it, but the Agent \
+                     Skills specification allows only a string",
+                )
+                .with_field("allowed-tools")
+                .with_suggestion(
+                    "Write the tools as one string, separated by spaces or commas, or \
+                     validate with `--target claude-code`",
+                ),
+            );
         }
     }
 
@@ -368,8 +449,17 @@ pub fn validate_with_target(dir: &Path, target: ValidationTarget) -> Vec<Diagnos
         Err(e) => return vec![Diagnostic::new(Severity::Error, E000, e.to_string())],
     };
 
+    validate_content(&content, dir, target)
+}
+
+/// Validate `SKILL.md` text as if it were the file in `dir`.
+///
+/// The directory is used for its name only; nothing is read from it.
+/// Returns a list of diagnostics (empty = valid).
+#[must_use]
+pub fn validate_content(content: &str, dir: &Path, target: ValidationTarget) -> Vec<Diagnostic> {
     // 3. Parse frontmatter.
-    let (metadata, body) = match parse_frontmatter(&content) {
+    let (metadata, body) = match parse_frontmatter(content) {
         Ok(result) => result,
         Err(e) => return vec![Diagnostic::new(Severity::Error, E000, e.to_string())],
     };
@@ -402,55 +492,23 @@ const MAX_DISCOVERY_DEPTH: usize = 10;
 /// `skill.md` files. Returns the parent directory of each found file.
 /// Skips hidden directories (names starting with `.`) and stops
 /// recursing beyond 10 levels of nesting.
+///
+/// A folder that cannot be read, or that lies too deep, is left out without a
+/// word: this function has no way to say so. Use [`discover_skills_verbose`],
+/// which returns the same folders and a warning for each one it could not search.
+#[deprecated(
+    since = "0.12.0",
+    note = "use `discover_skills_verbose`, which also reports the folders it could not search"
+)]
 #[must_use]
 pub fn discover_skills(root: &Path) -> Vec<std::path::PathBuf> {
-    let mut dirs = Vec::new();
-    discover_skills_recursive(root, &mut dirs, 0);
-    dirs.sort();
-    dirs
-}
-
-/// Recursive helper for `discover_skills`.
-///
-/// Stops recursing when `depth` exceeds [`MAX_DISCOVERY_DEPTH`].
-fn discover_skills_recursive(dir: &Path, results: &mut Vec<std::path::PathBuf>, depth: usize) {
-    if depth > MAX_DISCOVERY_DEPTH {
-        return;
-    }
-
-    let entries = match std::fs::read_dir(dir) {
-        Ok(e) => e,
-        Err(_) => return,
-    };
-
-    let mut has_skill_md = false;
-    let mut subdirs = Vec::new();
-
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-            if is_regular_file(&path) && (name == "SKILL.md" || name == "skill.md") {
-                has_skill_md = true;
-            }
-            if is_regular_dir(&path) && !name.starts_with('.') {
-                subdirs.push(path);
-            }
-        }
-    }
-
-    if has_skill_md {
-        results.push(dir.to_path_buf());
-    }
-
-    for subdir in subdirs {
-        discover_skills_recursive(&subdir, results, depth + 1);
-    }
+    discover_skills_verbose(root).0
 }
 
 /// Discover skill directories, collecting warnings for paths that could not be read.
 ///
-/// Returns `(skill_paths, warnings)`. The original [`discover_skills()`] function
-/// remains unchanged for backward compatibility.
+/// Returns `(skill_paths, warnings)`: a warning for each folder that could not be
+/// read and for each one deeper than 10 levels, which is not searched.
 #[must_use]
 pub fn discover_skills_verbose(root: &Path) -> (Vec<std::path::PathBuf>, Vec<DiscoveryWarning>) {
     let mut skills = Vec::new();
@@ -521,6 +579,9 @@ fn discover_skills_recursive_verbose(
 
 #[cfg(test)]
 mod tests {
+    // The quiet `discover_skills` is deprecated and still tested.
+    #![allow(deprecated)]
+
     use super::*;
     use std::fs;
     use tempfile::tempdir;
@@ -544,6 +605,115 @@ mod tests {
     }
 
     // ── validate_metadata tests ──────────────────────────────────────
+
+    #[test]
+    fn e002_suggestion_is_never_empty() {
+        // A leading hyphen is the only one in the first 64 characters.
+        let name = format!("-{}", "a".repeat(70));
+        let meta = make_metadata(&[("name", &name), ("description", "desc")]);
+        let diags = validate_metadata(&meta, None);
+        let e002 = diags.iter().find(|d| d.code == E002).unwrap();
+        let expected = format!("Truncate to: '-{}'", "a".repeat(63));
+        assert_eq!(e002.suggestion.as_deref(), Some(expected.as_str()));
+
+        // Hyphens only: nothing is left, so nothing is suggested.
+        let name = "-".repeat(70);
+        let meta = make_metadata(&[("name", &name), ("description", "desc")]);
+        let diags = validate_metadata(&meta, None);
+        let e002 = diags.iter().find(|d| d.code == E002).unwrap();
+        assert_eq!(e002.suggestion, None);
+
+        // The usual case still cuts at the last hyphen.
+        let name = format!("{}-{}", "a".repeat(40), "b".repeat(40));
+        let meta = make_metadata(&[("name", &name), ("description", "desc")]);
+        let diags = validate_metadata(&meta, None);
+        let e002 = diags.iter().find(|d| d.code == E002).unwrap();
+        let expected = format!("Truncate to: '{}'", "a".repeat(40));
+        assert_eq!(e002.suggestion.as_deref(), Some(expected.as_str()));
+    }
+
+    #[test]
+    fn e009_for_a_path_without_a_name_of_its_own() {
+        let (_parent, dir) = make_skill_dir("wrong-dir", "");
+        let meta = make_metadata(&[("name", "other-name"), ("description", "desc")]);
+        let diags = validate_metadata(&meta, Some(&dir.join(".")));
+        assert!(diags.iter().any(|d| d.code == E009), "{diags:?}");
+
+        let meta = make_metadata(&[("name", "wrong-dir"), ("description", "desc")]);
+        let diags = validate_metadata(&meta, Some(&dir.join(".")));
+        assert!(diags.is_empty(), "{diags:?}");
+    }
+
+    #[test]
+    fn w004_control_characters() {
+        let meta = make_metadata(&[
+            ("name", "my-skill"),
+            (
+                "description",
+                "Does\u{1b}[2J things\u{202e} here\n\tand there",
+            ),
+        ]);
+        let diags = validate_metadata(&meta, None);
+        let w004: Vec<_> = diags.iter().filter(|d| d.code == W004).collect();
+        assert_eq!(w004.len(), 1, "{diags:?}");
+        assert_eq!(
+            w004[0].message,
+            "description contains 2 control character(s)"
+        );
+        assert!(w004[0].is_warning());
+
+        // In a name, a line break is a control character too (and E003 an error).
+        let meta = make_metadata(&[("name", "my\nskill"), ("description", "desc")]);
+        let diags = validate_metadata(&meta, None);
+        assert!(diags
+            .iter()
+            .any(|d| d.code == W004 && d.field == Some("name")));
+        assert!(diags.iter().any(|d| d.code == E003));
+    }
+
+    #[test]
+    fn allowed_tools_list_by_target() {
+        let mut meta = make_metadata(&[("name", "my-skill"), ("description", "desc")]);
+        let list = Value::Sequence(vec![
+            Value::String("Bash".to_string()),
+            Value::String("Read".to_string()),
+        ]);
+        meta.insert("allowed-tools".to_string(), list);
+        let codes = |target| -> Vec<&str> {
+            validate_metadata_with_target(&meta, None, target)
+                .iter()
+                .map(|d| d.code)
+                .collect()
+        };
+        assert_eq!(codes(ValidationTarget::Standard), [W003]);
+        assert!(codes(ValidationTarget::ClaudeCode).is_empty());
+        assert!(codes(ValidationTarget::Permissive).is_empty());
+
+        // Neither form: an error under every target.
+        meta.insert("allowed-tools".to_string(), Value::Bool(true));
+        for target in [
+            ValidationTarget::Standard,
+            ValidationTarget::ClaudeCode,
+            ValidationTarget::Permissive,
+        ] {
+            let diags = validate_metadata_with_target(&meta, None, target);
+            assert!(diags.iter().any(|d| d.code == E020 && d.is_error()));
+        }
+    }
+
+    #[test]
+    fn quiet_discovery_finds_what_the_verbose_one_finds() {
+        let parent = tempdir().unwrap();
+        for name in ["a", "b/c"] {
+            let dir = parent.path().join(name);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("SKILL.md"), "---\nname: x\ndescription: y\n---\n").unwrap();
+        }
+        assert_eq!(
+            discover_skills(parent.path()),
+            discover_skills_verbose(parent.path()).0
+        );
+    }
 
     #[test]
     fn valid_metadata_all_fields() {
@@ -1001,6 +1171,51 @@ mod tests {
             warnings.is_empty(),
             "argument-hint should not warn with claude-code target, got: {warnings:?}"
         );
+    }
+
+    #[test]
+    fn every_current_claude_code_field_known_with_claude_code_target() {
+        for key in [
+            "when_to_use",
+            "argument-hint",
+            "arguments",
+            "disable-model-invocation",
+            "user-invocable",
+            "disallowed-tools",
+            "model",
+            "effort",
+            "context",
+            "agent",
+            "background",
+            "hooks",
+            "paths",
+            "shell",
+        ] {
+            let meta = make_metadata(&[("name", "test"), ("description", "desc"), (key, "x")]);
+            let cc = validate_metadata_with_target(&meta, None, ValidationTarget::ClaudeCode);
+            assert!(
+                !cc.iter().any(|d| d.is_warning() && d.message.contains(key)),
+                "{key} should be known with claude-code target"
+            );
+            let std = validate_metadata_with_target(&meta, None, ValidationTarget::Standard);
+            assert!(
+                std.iter()
+                    .any(|d| d.is_warning() && d.message.contains(key)),
+                "{key} should warn with standard target"
+            );
+        }
+    }
+
+    #[test]
+    fn spec_metadata_field_known_for_standard_and_claude_code() {
+        let meta = make_metadata(&[("name", "test"), ("description", "desc"), ("metadata", "x")]);
+        for target in [ValidationTarget::Standard, ValidationTarget::ClaudeCode] {
+            let diags = validate_metadata_with_target(&meta, None, target);
+            assert!(
+                !diags.iter().any(|d| d.is_warning()),
+                "metadata should be known for {target:?}, got: {diags:?}"
+            );
+        }
     }
 
     #[test]

@@ -27,7 +27,7 @@ skill files so you can focus on writing the instructions rather than fighting th
 Beyond individual skills, `aigent` assembles and validates entire
 [Claude Code plugin](https://docs.anthropic.com/en/docs/agents-and-tools/claude-code/extensions)
 directories — building plugins from skills with `aigent build`, and checking
-the `plugin.json` manifest, `hooks.json` configuration, agent and command files,
+the `.claude-plugin/plugin.json` manifest, `hooks/hooks.json` configuration, agent and command files,
 skill subdirectories, and cross-component consistency with `aigent validate-plugin`.
 
 <p align="center">
@@ -113,7 +113,7 @@ cargo install --path .
 aigent init my-skill/
 
 # Create a skill from a description
-aigent new "Process PDF files and extract text" --no-llm
+aigent --no-llm new "Process PDF files and extract text"
 
 # Validate (from inside a skill directory — path defaults to .)
 cd my-skill/
@@ -121,6 +121,12 @@ aigent validate --structure
 
 # Or specify a path explicitly
 aigent validate my-skill/ --structure
+
+# Check the skill's eval cases (the `claude plugin eval` layout)
+aigent validate my-skill/ --evals
+
+# Fix what has one right answer, also in eval cases
+aigent validate my-skill/ --evals --apply-fixes
 
 # Run validate + semantic quality checks
 aigent check my-skill/
@@ -131,14 +137,27 @@ aigent score my-skill/
 # Format a SKILL.md (canonical key order, clean whitespace)
 aigent format my-skill/
 
-# Probe skill activation against a query
+# Measure the lexical match between a skill and a query
 aigent probe my-skill/ --query "process PDF files"
 
 # Run fixture-based test suite
 aigent test my-skill/
 
+# Run a skill-creator trigger eval set, or merge it into tests.yml
+aigent test my-skill/ --eval-set trigger-evals.json
+aigent test my-skill/ --import trigger-evals.json
+
+# Ask Claude instead of comparing words. Costs money or plan usage
+# (at least 3 model calls per query), and results vary between runs
+aigent test my-skill/ --engine claude
+aigent test my-skill/ --engine claude --in-project my-app/  # next to its other skills
+
 # Check for upgrade opportunities
 aigent upgrade my-skill/
+
+# Ask an LLM for semantic improvements: preview a diff, then apply
+aigent upgrade --llm my-skill/
+aigent upgrade --llm --rules U004 --apply my-skill/
 
 # Assemble skills into a Claude Code plugin
 aigent build my-skill/ other-skill/ --output ./dist
@@ -159,7 +178,8 @@ aigent validate-plugin my-plugin/
 To enable LLM-enhanced generation, set an API key for any
 [supported provider](#builder-modes) (Anthropic, OpenAI, Google, or Ollama).
 Without an API key, the builder uses deterministic mode, which requires
-no configuration.
+no configuration. `test --generate --llm` and `upgrade --llm` use the same
+providers, only when asked to with `--llm`.
 
 ## Library usage
 
@@ -212,7 +232,7 @@ Use this skill when:
 | `description` | yes | Free-text description of what the skill does and when to use it |
 | `license` | no | Free-text licence string (e.g., `MIT`) |
 | `compatibility` | no | Free-text string indicating compatible agent platforms (e.g., `claude-code`) |
-| `allowed-tools` | no | Comma-separated list of tools the skill may use (e.g., `Bash, Read, Write`) |
+| `allowed-tools` | no | Tools the skill may use, as one string separated by spaces or commas (e.g., `Bash, Read, Write`). A YAML list, which Claude Code also reads, is accepted with a warning under the default `standard` target |
 
 ### Validation rules
 
@@ -250,19 +270,45 @@ independently falls back to deterministic on LLM failure.
 
 ### Available models
 
-Default models as of 2026-02-20:
+The default model of each provider is a documented constant in the code
+(`DEFAULT_MODEL` in `src/llm/providers/`, one file per provider), kept
+current there rather than repeated here. Set the override variable to use
+another model.
 
 | Provider | Environment Variable | Default Model | Override Variable |
 |----------|---------------------|---------------|-------------------|
-| Anthropic | `ANTHROPIC_API_KEY` | `claude-sonnet-4-20250514` | `ANTHROPIC_MODEL` |
-| OpenAI | `OPENAI_API_KEY` | `gpt-4o` | `OPENAI_MODEL` |
-| Google | `GOOGLE_API_KEY` | `gemini-2.0-flash` | `GOOGLE_MODEL` |
-| Ollama | `OLLAMA_HOST` | `llama3.2` | `OLLAMA_MODEL` |
+| Anthropic | `ANTHROPIC_API_KEY` | `DEFAULT_MODEL` in [`anthropic.rs`](src/llm/providers/anthropic.rs) | `ANTHROPIC_MODEL` |
+| OpenAI | `OPENAI_API_KEY` | `DEFAULT_MODEL` in [`openai.rs`](src/llm/providers/openai.rs) | `OPENAI_MODEL` |
+| Google | `GOOGLE_API_KEY` | `DEFAULT_MODEL` in [`google.rs`](src/llm/providers/google.rs) | `GOOGLE_MODEL` |
+| Ollama | `OLLAMA_HOST` | `DEFAULT_MODEL` in [`ollama.rs`](src/llm/providers/ollama.rs) | `OLLAMA_MODEL` |
 
 OpenAI-compatible endpoints (vLLM, LM Studio, etc.) are supported via
-`OPENAI_API_BASE` or `OPENAI_BASE_URL`.
+`OPENAI_API_BASE` or `OPENAI_BASE_URL`. The first of the two that holds a value is used; a
+variable that is set but empty counts as not set. When the requests do not go to
+`api.openai.com`, the provider is named `OpenAI-compatible server at <host>`, with a note when
+the API key and the text travel over plain `http` to another machine.
 
-Use `--no-llm` to force deterministic mode regardless of available providers.
+`OLLAMA_HOST` is read as Ollama reads it: a URL (`http://127.0.0.1:11434`), or `host:port`,
+`host` or `:port` without a scheme (then `http`, and port 11434 when none is given). `0.0.0.0`
+is called at `127.0.0.1`.
+
+### Provider calls
+
+- **Time limits.** One request may take 120 seconds (300 for Ollama, which may have to load
+  the model), of which at most 10 to connect. After that the call fails; it is not sent again,
+  because the provider may have run it.
+- **Retries.** An answer with status 429 or 5xx is tried again, at most twice, after 1 and
+  2 seconds or after the time the provider names in `Retry-After`. When it names more than
+  10 seconds, the call fails at once and the message says how long to wait.
+- **Errors.** A failed request shows the status and the provider's own reason, for example
+  `Anthropic API request failed: HTTP 400: Your credit balance is too low`.
+- **Cut-off replies.** A reply that stops at the output limit is an error, as is a refusal; a
+  partial text is never used.
+
+Use the global option `--no-llm`, before the subcommand (`aigent --no-llm new ...`), to ignore the
+configured providers and give the deterministic result. It does not combine with `--llm`. It
+covers the provider configured above, not `--engine claude`. Commands that use no LLM accept it and
+ignore it. (Before 0.11.0 it was an option of `new`: `aigent new ... --no-llm` is now an error.)
 
 ## Compliance
 
@@ -304,7 +350,7 @@ go beyond both the specification and the reference implementation.
 
 `aigent` is integration-tested against the
 [Anthropic skill collection](https://github.com/anthropics/skills)
-(12 Apache 2.0-licensed skills).
+(18 Apache 2.0-licensed skills).
 
 ### `aigent` vs. `plugin-dev`
 
@@ -333,6 +379,29 @@ Use `plugin-dev` to learn patterns; use `aigent` to enforce them.
 
 For a complete comparison, see [docs/plugin-dev.md](docs/plugin-dev.md).
 
+### `aigent` vs. `skill-creator`
+
+Anthropic's **`skill-creator`** (in [anthropics/skills](https://github.com/anthropics/skills))
+is a skill that drafts, runs and tunes skills with Claude; `aigent` is the deterministic
+check that every change passes through. They overlap in the middle, and complement each
+other at the ends.
+
+| Layer | **`aigent`** | **`skill-creator`** |
+|---|---|---|
+| Static checks | `validate`, `validate-plugin`: typed codes, JSON, `--target claude-code`, auto-fix. Free | `quick_validate.py`: a short list of frontmatter rules; rejects Claude Code fields such as `argument-hint`. Free |
+| Lint and score | `check`, `score` (0 to 100), `format`. Free | None as scripts; Claude applies the advice in the skill |
+| Triggering | `probe`, `test`: lexical match, free; with `--engine claude` it asks Claude (**costs plan usage**); does not rewrite the description | `run_eval.py` asks Claude (**plan usage**); `run_loop.py` also rewrites the description, tested on a held-out set |
+| Output evals | None; `validate --evals` checks `claude plugin eval` case files, free | With-skill against baseline runs, graded, benchmarked, with a review viewer (**plan usage**) |
+| Packaging | `build`: a Claude Code plugin directory | `package_skill.py`: a `.skill` file |
+
+Recommended pipeline: **`aigent` on every edit and in CI** (free, repeatable), and
+**`skill-creator` before a release** (its model-backed runs cost plan usage, so they pay
+off when a release is at stake). The same trigger queries serve both:
+`aigent test --eval-set`, `--import` and `--export` read and write skill-creator's eval
+sets, and the bundled `aigent-tester` skill asks you before any run that costs money.
+
+For the details, see [docs/skill-creator.md](docs/skill-creator.md).
+
 ### Extras
 
 Features in `aigent` that go beyond the specification and reference implementation.
@@ -341,24 +410,29 @@ Features in `aigent` that go beyond the specification and reference implementati
 |---------|-------------|
 | Semantic linting | Quality checks: third-person descriptions, trigger phrases, gerund names, generic names |
 | Quality scoring | Weighted 0–100 score with distinct pass/fail labels per check |
-| Auto-fix | Automatic correction of fixable issues (e.g., name casing) |
+| Auto-fix | Automatic correction of fixable issues (e.g., name casing, [eval cases](docs/cli.md#eval-case-fixes)) |
 | Skill builder | Generate skills from natural language (deterministic + multi-provider LLM) |
 | Interactive build | Step-by-step confirmation mode for skill generation |
-| Skill tester (probe) | Simulate skill activation with weighted scoring formula (0.5×description + 0.3×trigger + 0.2×name) |
+| Skill tester (probe) | Lexical match score between a query and a skill (0.5×description + 0.3×trigger + 0.2×name); a text-similarity measure, not a model trigger prediction |
 | Fixture-based testing | Run test suites from `tests.yml` with expected match/no-match and minimum score thresholds |
+| Trigger eval sets | Run skill-creator's trigger eval JSON directly, or import it into and export it from `tests.yml` |
+| Model-backed trials | `probe` and `test` with `--engine claude` measure how often Claude calls the skill, through the `claude` CLI. **Costs money or plan usage**, varies between runs, and is never on by default ([details](docs/cli.md#model-backed-trials)) |
+| Lexical-unreliable flag | `aigent test` marks near-misses and paraphrases, which word overlap cannot judge |
 | `SKILL.md` formatter | Canonical YAML key ordering, consistent whitespace, idempotent formatting |
-| Skill-to-plugin assembly | Package skill directories into a Claude Code plugin with `plugin.json` manifest |
-| Skill upgrade | Detect and apply best-practice upgrades with `--full` mode (validate + lint + fix + upgrade) |
+| Skill-to-plugin assembly | Package skill directories into a Claude Code plugin with a `.claude-plugin/plugin.json` manifest |
+| Skill upgrade | Detect and apply best-practice upgrades with `--full` mode (validate + lint + fix + upgrade); select rules with `--rules` |
+| LLM upgrade | `upgrade --llm`: a better description (diff first, checked, applied on request), description/body mismatches, missing examples, a proposed split of the body |
 | Unified check command | `check` = validate + semantic lint; `--no-validate` for lint-only |
-| Directory structure validation | Check for missing references, script permissions, nesting depth |
+| Directory structure validation | Check for missing references, script permissions, nesting depth (the top-level `evals/` folder is exempt), and folders that cannot be read |
+| Eval case validation | Check the `evals/` folders that `claude plugin eval` runs, with [codes T001 to T022](docs/cli.md#eval-case-checks), before a run costs anything |
 | Cross-skill conflict detection | Name collisions, description similarity, token budget analysis |
 | Documentation generation | Markdown skill catalog with diff-aware output |
 | Watch mode | Continuous validation on filesystem changes (optional `notify` feature) |
 | Multi-format prompt output | XML, JSON, YAML, Markdown prompt generation |
 | Multi-format validation output | Text and JSON diagnostic output |
 | Token budget estimation | Per-skill and total token usage reporting |
-| Plugin ecosystem validation | Validate full plugin directories: manifest, hooks, agents, commands, skills, cross-component |
-| Claude Code plugin | Hybrid skills that work with or without the CLI installed |
+| Plugin ecosystem validation | Validate full plugin directories: manifest, hooks, agents, commands, skills, eval cases, cross-component |
+| Claude Code plugin | Four hybrid skills (`aigent-builder`, `-validator`, `-scorer`, `-tester`) that work with or without the CLI installed; `aigent-tester` asks before any run that costs money |
 
 ## CLI reference
 
@@ -370,7 +444,7 @@ See [docs/api.md](docs/api.md). Full Rust API documentation is at [docs.rs/aigen
 
 ## Claude Code plugin
 
-See [docs/plugin.md](docs/plugin.md).
+Skills `aigent-builder`, `aigent-validator`, `aigent-scorer` and `aigent-tester`, and a hook that validates on every edit. See [docs/plugin.md](docs/plugin.md).
 
 ## Development
 
@@ -399,7 +473,7 @@ See [docs/development.md](docs/development.md).
 
 ```
 aigent: Rust AI Agent Skills Tool
-├─ version:    0.7.1
+├─ version:    0.12.0
 ├─ author:     Wacław Kuśnierczyk
 ├─ developer:  mailto:waclaw.kusnierczyk@gmail.com
 ├─ source:     https://github.com/wkusnierczyk/aigent

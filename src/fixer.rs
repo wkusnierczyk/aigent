@@ -3,24 +3,25 @@
 //! Reads a SKILL.md file, applies fixes for diagnostics that have
 //! suggestions, and writes the result back. Currently supports fixing
 //! frontmatter fields only (name and description).
+//!
+//! A fix is computed from the parsed value and written with
+//! [`crate::frontmatter::replace_field`], which changes that value only and
+//! checks its own result. A field that cannot be edited that way is an error.
 
 use std::path::Path;
 use std::sync::LazyLock;
 
 use regex::Regex;
+use serde_yaml_ng::Value;
+use unicode_normalization::UnicodeNormalization;
 
 use crate::diagnostics::{Diagnostic, E002, E003, E006, E012};
 use crate::errors::Result;
-use crate::parser::{find_skill_md, read_file_checked};
+use crate::frontmatter::replace_field;
+use crate::parser::{find_skill_md, parse_frontmatter, read_file_checked};
 
-/// Regex for matching the `name` field line in frontmatter.
-static NAME_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?m)^name:\s*(.*)$").expect("name regex must compile"));
-
-/// Regex for matching the `description` field line in frontmatter.
-static DESCRIPTION_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?m)^description:\s*(.*)$").expect("description regex must compile")
-});
+/// Longest name the specification allows, in characters.
+const MAX_NAME_CHARS: usize = 64;
 
 /// Regex for matching XML/HTML tags.
 static TAG_RE: LazyLock<Regex> =
@@ -30,115 +31,137 @@ static TAG_RE: LazyLock<Regex> =
 ///
 /// Only fixes diagnostics that have a suggestion and are in the fixable
 /// set (E002, E003, E006, E012). Returns the number of fixes applied.
+/// The file is replaced as a whole, through a temporary file, and only if it
+/// still holds the text that was read.
 ///
 /// # Errors
 ///
 /// Returns `AigentError::Io` if the file cannot be read or written.
-/// Returns `AigentError::Parse` if the file cannot be parsed.
+/// Returns `AigentError::Parse` if the file cannot be parsed, or if a field to
+/// fix is written in a form that cannot be edited safely; nothing is written then.
 pub fn apply_fixes(dir: &Path, diagnostics: &[Diagnostic]) -> Result<usize> {
     let path = find_skill_md(dir).ok_or_else(|| crate::errors::AigentError::Parse {
         message: "SKILL.md not found".to_string(),
     })?;
 
     let content = read_file_checked(&path)?;
-    let mut modified = content.clone();
-    let mut fix_count = 0;
-
-    for diag in diagnostics {
-        if diag.suggestion.is_none() {
-            continue;
-        }
-        let before = modified.clone();
-        match diag.code {
-            E002 => {
-                // Truncate name at hyphen boundary.
-                if let Some(truncated) = extract_quoted_value(&diag.suggestion) {
-                    modified = fix_frontmatter_field(&modified, "name", &truncated);
-                }
-            }
-            E003 => {
-                // Lowercase the entire name.
-                if diag
-                    .suggestion
-                    .as_deref()
-                    .is_some_and(|s| s.starts_with("Use lowercase:"))
-                {
-                    modified = lowercase_name_in_frontmatter(&modified);
-                }
-            }
-            E006 => {
-                // Collapse consecutive hyphens.
-                if let Some(collapsed) = extract_quoted_value(&diag.suggestion) {
-                    modified = fix_frontmatter_field(&modified, "name", &collapsed);
-                }
-            }
-            E012 => {
-                // Strip XML tags from description.
-                modified = strip_xml_from_description(&modified);
-            }
-            _ => {}
-        }
-        if modified != before {
-            fix_count += 1;
-        }
-    }
+    let (modified, fix_count) = fix_content(&content, diagnostics)?;
 
     if fix_count > 0 && modified != content {
-        // Re-check that the target is still a regular file to reduce the TOCTOU
-        // window between initial read and write-back.
-        if !crate::fs_util::is_regular_file(&path) {
-            return Err(crate::errors::AigentError::Io(std::io::Error::other(
-                format!("target is no longer a regular file: {}", path.display()),
-            )));
-        }
-        std::fs::write(&path, &modified)?;
+        crate::fs_util::rewrite_regular_file(&path, &content, &modified)?;
     }
 
     Ok(fix_count)
 }
 
-/// Extract a single-quoted value from a suggestion string.
+/// Apply automatic fixes to `SKILL.md` text, without touching any file.
 ///
-/// e.g., `"Truncate to: 'my-skill'"` → `Some("my-skill")`
-fn extract_quoted_value(suggestion: &Option<String>) -> Option<String> {
-    let s = suggestion.as_deref()?;
-    let start = s.find('\'')?;
-    let end = s.rfind('\'')?;
-    if start < end {
-        Some(s[start + 1..end].to_string())
-    } else {
-        None
+/// The text form of [`apply_fixes`]. Returns the new text and the number of
+/// fixes applied. The new text differs from the old one in the values of
+/// `name` and `description` only.
+///
+/// # Errors
+///
+/// Returns an error if there is something to fix and the frontmatter cannot be
+/// parsed, or the field is written in a form that cannot be edited safely (an
+/// anchor, a tag, a flow mapping).
+pub fn fix_content(content: &str, diagnostics: &[Diagnostic]) -> Result<(String, usize)> {
+    let fixable = |code: &str| {
+        diagnostics
+            .iter()
+            .any(|d| d.code == code && d.suggestion.is_some())
+    };
+    let lowercase = diagnostics.iter().any(|d| {
+        d.code == E003
+            && d.suggestion
+                .as_deref()
+                .is_some_and(|s| s.starts_with("Use lowercase:"))
+    });
+    let (truncate, collapse, strip_tags) = (fixable(E002), fixable(E006), fixable(E012));
+    if !(lowercase || truncate || collapse || strip_tags) {
+        return Ok((content.to_string(), 0));
+    }
+
+    let (map, _) = parse_frontmatter(content)?;
+    let mut modified = content.to_string();
+    let mut fix_count = 0;
+
+    // The name is computed once, from the parsed value, with every fix in an
+    // order in which none undoes another, and written once.
+    if let Some(Value::String(name)) = map.get("name") {
+        let mut fixed: String = name.nfkc().collect();
+        let mut steps = 0;
+        let mut step = |fixed: &mut String, new: String| {
+            if new != *fixed {
+                *fixed = new;
+                steps += 1;
+            }
+        };
+        if lowercase {
+            let lowered = fixed.to_lowercase();
+            step(&mut fixed, lowered);
+        }
+        if collapse {
+            let collapsed = collapse_hyphens(&fixed);
+            step(&mut fixed, collapsed);
+        }
+        if truncate {
+            let truncated = truncate_name(&fixed);
+            step(&mut fixed, truncated);
+        }
+        if steps > 0 && !fixed.is_empty() {
+            modified = replace_field(&modified, "name", &fixed)?;
+            fix_count += steps;
+        }
+    }
+
+    if strip_tags {
+        if let Some(Value::String(description)) = map.get("description") {
+            let cleaned = strip_tags_from(description);
+            if cleaned != *description && !cleaned.is_empty() {
+                modified = replace_field(&modified, "description", &cleaned)?;
+                fix_count += 1;
+            }
+        }
+    }
+
+    Ok((modified, fix_count))
+}
+
+/// Replace each run of hyphens with one hyphen.
+fn collapse_hyphens(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for c in name.chars() {
+        if c != '-' || !out.ends_with('-') {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Cut a name to the allowed length, at a hyphen if it has one to cut at.
+fn truncate_name(name: &str) -> String {
+    if name.chars().count() <= MAX_NAME_CHARS {
+        return name.to_string();
+    }
+    let cut: String = name.chars().take(MAX_NAME_CHARS).collect();
+    match cut.rfind('-') {
+        // A hyphen at the start is no place to cut: nothing would be left.
+        Some(pos) if pos > 0 => cut[..pos].to_string(),
+        _ => cut,
     }
 }
 
-/// Replace a frontmatter field value in SKILL.md content.
-fn fix_frontmatter_field(content: &str, field: &str, new_value: &str) -> String {
-    let re = match field {
-        "name" => &*NAME_RE,
-        "description" => &*DESCRIPTION_RE,
-        _ => return content.to_string(),
-    };
-    re.replace(content, format!("{field}: {new_value}"))
-        .to_string()
-}
-
-/// Lowercase the `name` field value in frontmatter.
-fn lowercase_name_in_frontmatter(content: &str) -> String {
-    NAME_RE
-        .replace(content, |caps: &regex::Captures| {
-            format!("name: {}", caps[1].to_lowercase())
-        })
-        .to_string()
-}
-
-/// Strip XML/HTML tags from the `description` field in frontmatter.
-fn strip_xml_from_description(content: &str) -> String {
-    DESCRIPTION_RE
-        .replace(content, |caps: &regex::Captures| {
-            let cleaned = TAG_RE.replace_all(&caps[1], "").to_string();
-            format!("description: {cleaned}")
-        })
-        .to_string()
+/// Remove XML/HTML tags, also those that only appear once others are gone.
+fn strip_tags_from(description: &str) -> String {
+    let mut text = description.to_string();
+    loop {
+        let cleaned = TAG_RE.replace_all(&text, "").into_owned();
+        if cleaned == text {
+            return text.trim().to_string();
+        }
+        text = cleaned;
+    }
 }
 
 #[cfg(test)]
@@ -157,44 +180,125 @@ mod tests {
         (parent, dir)
     }
 
-    #[test]
-    fn extract_quoted_value_basic() {
-        let s = Some("Truncate to: 'my-skill'".to_string());
-        assert_eq!(extract_quoted_value(&s), Some("my-skill".to_string()));
+    fn diag(code: &'static str, suggestion: &str) -> Diagnostic {
+        Diagnostic::new(Severity::Error, code, "message").with_suggestion(suggestion)
+    }
+
+    /// Every fixable diagnostic, as the validator gives them for a bad name.
+    fn name_diags() -> Vec<Diagnostic> {
+        vec![
+            diag(E002, "Truncate to: 'x'"),
+            diag(E003, "Use lowercase: 'x'"),
+            diag(E006, "Remove consecutive hyphens: 'x'"),
+        ]
+    }
+
+    fn fixed_name(content: &str) -> (String, usize) {
+        let (fixed, count) = fix_content(content, &name_diags()).unwrap();
+        let (map, _) = parse_frontmatter(&fixed).unwrap();
+        (map["name"].as_str().unwrap().to_string(), count)
     }
 
     #[test]
-    fn extract_quoted_value_none() {
-        assert_eq!(extract_quoted_value(&None), None);
+    fn name_fixes_do_not_undo_each_other() {
+        let content = "---\nname: My--Skill\ndescription: d\n---\n";
+        let (fixed, count) =
+            fix_content(content, &[name_diags().remove(1), name_diags().remove(2)]).unwrap();
+        assert_eq!(fixed, "---\nname: my-skill\ndescription: d\n---\n");
+        assert_eq!(count, 2);
+
+        // Truncation is the last step: collapsing hyphens cannot undo it.
+        let long = format!(
+            "---\nname: Abc--{}-tail\ndescription: d\n---\n",
+            "b".repeat(62)
+        );
+        let (name, count) = fixed_name(&long);
+        assert_eq!(name, "abc");
+        assert_eq!(count, 3);
     }
 
     #[test]
-    fn extract_quoted_value_no_quotes() {
-        let s = Some("No quotes here".to_string());
-        assert_eq!(extract_quoted_value(&s), None);
+    fn truncation_never_leaves_an_empty_name() {
+        let content = format!("---\nname: -{}\ndescription: d\n---\n", "a".repeat(70));
+        let (name, _) = fixed_name(&content);
+        assert_eq!(name, format!("-{}", "a".repeat(63)));
     }
 
     #[test]
-    fn fix_frontmatter_field_replaces_name() {
-        let content = "---\nname: old-name\ndescription: desc\n---\n";
-        let result = fix_frontmatter_field(content, "name", "new-name");
-        assert!(result.contains("name: new-name"));
-        assert!(!result.contains("old-name"));
+    fn name_text_is_not_expanded_as_a_pattern() {
+        let content = "---\nname: pay--$name-x\ndescription: d\n---\n";
+        assert_eq!(fixed_name(content).0, "pay-$name-x");
     }
 
     #[test]
-    fn lowercase_name_in_frontmatter_lowercases() {
-        let content = "---\nname: MySkill\ndescription: desc\n---\n";
-        let result = lowercase_name_in_frontmatter(content);
-        assert!(result.contains("name: myskill"));
+    fn only_the_value_changes() {
+        let content = "---\r\nname: My--Skill   # Owner: Jane DOE\r\ndescription: d\r\n---\r\nname: Jane DOE wrote this\r\n";
+        let (fixed, _) = fix_content(content, &name_diags()).unwrap();
+        assert_eq!(fixed, content.replace("My--Skill", "my-skill"));
     }
 
     #[test]
-    fn strip_xml_from_description_removes_tags() {
-        let content = "---\nname: test\ndescription: A <script>alert</script> skill\n---\n";
-        let result = strip_xml_from_description(content);
-        assert!(result.contains("description: A alert skill"));
-        assert!(!result.contains("<script>"));
+    fn fixes_the_frontmatter_however_the_key_is_written() {
+        for key in ["\"name\":", "name :", "'name':"] {
+            let content =
+                format!("---\n{key} Jane-DOE\ndescription: d\n---\nname: Jane DOE wrote this\n");
+            let (fixed, count) = fix_content(&content, &name_diags()).unwrap();
+            assert_eq!(fixed, content.replace("Jane-DOE", "jane-doe"), "{key}");
+            assert_eq!(count, 1);
+        }
+    }
+
+    #[test]
+    fn tag_fix_leaves_the_body_and_valid_yaml() {
+        let tags = [diag(E012, "Remove XML tags from description")];
+        for (description, expected) in [
+            ("<command> [args] runs a command", "[args] runs a command"),
+            ("<tool> - does things with <files>", "- does things with"),
+            ("A <b>bold</b> skill, <i>yes</i>", "A bold skill, yes"),
+            ("\"quoted <b>text</b>\"", "quoted text"),
+            (">-\n  folded <b>text</b>\n  goes on", "folded text goes on"),
+            ("a <<b>b>c", "a c"),
+        ] {
+            let content = format!(
+                "---\n\"description\": {description}\nname: a\n---\ndescription: <div class=x>\n"
+            );
+            let (fixed, count) = fix_content(&content, &tags).unwrap();
+            assert_eq!(count, 1, "{description}");
+            let (map, body) = parse_frontmatter(&fixed).unwrap();
+            assert_eq!(map["description"].as_str(), Some(expected));
+            assert_eq!(map["name"].as_str(), Some("a"));
+            assert_eq!(body, "description: <div class=x>\n");
+        }
+    }
+
+    #[test]
+    fn a_description_of_tags_only_is_left_alone() {
+        let content = "---\nname: a\ndescription: <b></b>\n---\n";
+        let tags = [diag(E012, "Remove XML tags from description")];
+        assert_eq!(
+            fix_content(content, &tags).unwrap(),
+            (content.to_string(), 0)
+        );
+    }
+
+    #[test]
+    fn a_field_that_cannot_be_edited_is_an_error() {
+        for content in [
+            "---\n{name: My-Skill, description: d}\n---\n",
+            "---\nname: &n My-Skill\ndescription: d\n---\n",
+        ] {
+            assert!(fix_content(content, &name_diags()).is_err(), "{content}");
+        }
+        // Nothing to fix: the text is not even parsed.
+        assert_eq!(fix_content("not a skill", &[]).unwrap().1, 0);
+    }
+
+    #[test]
+    fn apply_fixes_writes_nothing_when_a_fix_is_refused() {
+        let content = "---\n{name: My-Skill, description: d}\n---\n";
+        let (_parent, dir) = make_skill_dir("my-skill", content);
+        assert!(apply_fixes(&dir, &name_diags()).is_err());
+        assert_eq!(fs::read_to_string(dir.join("SKILL.md")).unwrap(), content);
     }
 
     #[test]

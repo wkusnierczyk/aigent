@@ -7,6 +7,8 @@ use std::fmt;
 
 use serde::Serialize;
 
+use crate::probe::one_line;
+
 /// Severity of a diagnostic message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -63,6 +65,18 @@ impl Diagnostic {
         self
     }
 
+    /// The diagnostic for text output: the [`Display`](fmt::Display) line followed by the
+    /// code in brackets and, on a line of its own, the suggestion if there is one. Every
+    /// line starts with `indent`; control characters are shown as escapes.
+    #[must_use]
+    pub fn to_text(&self, indent: &str) -> String {
+        let mut text = format!("{indent}{self} [{}]", self.code);
+        if let Some(suggestion) = &self.suggestion {
+            text.push_str(&format!("\n{indent}  suggestion: {}", one_line(suggestion)));
+        }
+        text
+    }
+
     /// Returns `true` if this diagnostic is an error.
     #[must_use]
     pub fn is_error(&self) -> bool {
@@ -86,14 +100,58 @@ impl Diagnostic {
 /// - Errors: `"message"` (no prefix)
 /// - Warnings: `"warning: message"`
 /// - Info: `"info: message"`
+///
+/// The result is one line: control characters in the message are shown as escapes
+/// (see [`one_line`]), because messages quote names, keys and paths from
+/// the files they describe. [`Diagnostic::message`] and the JSON form hold the text as it is.
 impl fmt::Display for Diagnostic {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let message = one_line(&self.message);
         match self.severity {
-            Severity::Error => write!(f, "{}", self.message),
-            Severity::Warning => write!(f, "warning: {}", self.message),
-            Severity::Info => write!(f, "info: {}", self.message),
+            Severity::Error => write!(f, "{message}"),
+            Severity::Warning => write!(f, "warning: {message}"),
+            Severity::Info => write!(f, "info: {message}"),
         }
     }
+}
+
+/// Like [`one_line`], for text of several lines: line breaks (`\n`, also
+/// after `\r`) and tabs stay, every other control character and those that change the direction of
+/// the text are shown as escapes. For diffs and other text that quotes a file or a model reply.
+#[must_use]
+pub fn escape_lines(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for (i, line) in text.split('\n').enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        let (line, ending) = match line.strip_suffix('\r') {
+            Some(line) => (line, "\r"),
+            None => (line, ""),
+        };
+        for (j, cell) in line.split('\t').enumerate() {
+            if j > 0 {
+                out.push('\t');
+            }
+            out.push_str(&one_line(cell));
+        }
+        out.push_str(ending);
+    }
+    out
+}
+
+/// A value from a file as part of one line of Markdown or other text: its lines are joined with
+/// a space, and control characters are shown as escapes. A description of several lines can then
+/// not write lines of its own, such as headings.
+#[must_use]
+pub fn joined_line(text: &str) -> String {
+    let joined = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    one_line(&joined)
 }
 
 // ── Error code constants ────────────────────────────────────────────────
@@ -154,14 +212,24 @@ pub const E017: &str = "E017";
 /// Missing required field `description`.
 pub const E018: &str = "E018";
 
-// Warning codes (W001–W002)
+/// `license` field is not a string.
+pub const E019: &str = "E019";
+/// `allowed-tools` field is neither a string nor a list of strings.
+pub const E020: &str = "E020";
+
+// Warning codes (W001–W004)
 
 /// Unexpected metadata field.
 pub const W001: &str = "W001";
 /// Body exceeds 500 lines.
 pub const W002: &str = "W002";
+/// `allowed-tools` is a YAML list, which Claude Code reads and the Agent Skills
+/// specification does not allow (`standard` target only).
+pub const W003: &str = "W003";
+/// Name or description contains control characters.
+pub const W004: &str = "W004";
 
-// Structure validation codes (S001–S006)
+// Structure validation codes (S001–S007)
 
 /// Referenced file does not exist.
 pub const S001: &str = "S001";
@@ -175,6 +243,8 @@ pub const S004: &str = "S004";
 pub const S005: &str = "S005";
 /// Path traversal in reference link.
 pub const S006: &str = "S006";
+/// Folder not checked, because it cannot be read.
+pub const S007: &str = "S007";
 
 // Conflict detection codes (C001–C003)
 
@@ -185,7 +255,7 @@ pub const C002: &str = "C002";
 /// Total token budget exceeded.
 pub const C003: &str = "C003";
 
-// ── Plugin manifest codes (P001–P010) ──────────────────────────────────
+// ── Plugin manifest and layout codes (P001–P014) ───────────────────────
 
 /// JSON syntax error in plugin.json.
 pub const P001: &str = "P001";
@@ -207,10 +277,16 @@ pub const P008: &str = "P008";
 pub const P009: &str = "P009";
 /// Missing recommended field (author, homepage, license).
 pub const P010: &str = "P010";
-/// Path traversal (`..`) in plugin path override.
+/// Component path leads outside the plugin, through `..` or a symlink.
 pub const P011: &str = "P011";
+/// Manifest in the plugin root instead of `.claude-plugin/`.
+pub const P012: &str = "P012";
+/// Component path, or definition, in a form that Claude Code rejects.
+pub const P013: &str = "P013";
+/// Folder of the plugin not checked: it cannot be read, or lies deeper than the search goes.
+pub const P014: &str = "P014";
 
-// ── Hook validation codes (H001–H011) ──────────────────────────────────
+// ── Hook validation codes (H001–H012) ──────────────────────────────────
 
 /// Invalid JSON syntax in hooks file.
 pub const H001: &str = "H001";
@@ -234,6 +310,8 @@ pub const H009: &str = "H009";
 pub const H010: &str = "H010";
 /// Prompt hook on suboptimal event.
 pub const H011: &str = "H011";
+/// `hooks.json` in the plugin root, where Claude Code does not load it.
+pub const H012: &str = "H012";
 
 // ── Agent file validation codes (A001–A010) ────────────────────────────
 
@@ -290,6 +368,58 @@ pub const X005: &str = "X005";
 /// Duplicate component names across types.
 pub const X006: &str = "X006";
 
+// ── Eval case codes (T001–T022) ─────────────────────────────────────────
+//
+// Error: the case does not load, never runs or can only score 0. Warning: it
+// loads, but something in it is ignored or changed. Info: no effect on the CLI.
+// A code can have more than one severity.
+
+/// Case folder name breaks skill-creator's convention (lowercase letters, digits, hyphens).
+pub const T001: &str = "T001";
+/// Case folder has a reserved name.
+pub const T002: &str = "T002";
+/// `prompt.md` missing, or its settings block missing or unreadable.
+pub const T003: &str = "T003";
+/// Unknown key in the settings block of `prompt.md`.
+pub const T004: &str = "T004";
+/// Prompt is empty.
+pub const T005: &str = "T005";
+/// `case.yaml` unreadable, `schema_version` unusable, or `name` not text or not the folder name.
+pub const T006: &str = "T006";
+/// Case has no grader.
+pub const T007: &str = "T007";
+/// Grader has no header block, or one without a known `type`.
+pub const T008: &str = "T008";
+/// The only grader is a placeholder.
+pub const T009: &str = "T009";
+/// Input files are not staged, or the scaffold script is missing.
+pub const T010: &str = "T010";
+/// Prompt does not name the input files.
+pub const T011: &str = "T011";
+/// Legacy `evals/evals.json` present.
+pub const T012: &str = "T012";
+/// Setting is ignored: unknown key in `case.yaml`, or a repeated key.
+pub const T013: &str = "T013";
+/// Settings block starts late or ends early.
+pub const T014: &str = "T014";
+/// File or folder looks like part of a case but is never read.
+pub const T015: &str = "T015";
+/// Required setting missing, or a setting of the wrong type or range.
+pub const T016: &str = "T016";
+/// Grader has an unknown, missing or invalid option, or a name that is taken.
+pub const T017: &str = "T017";
+/// Path does not exist or leaves the case folder.
+pub const T018: &str = "T018";
+/// Regex that JavaScript cannot compile.
+pub const T019: &str = "T019";
+/// Blank template text not replaced.
+pub const T020: &str = "T020";
+/// File or folder not checked: a symlink, which is not followed, or a folder that cannot be
+/// read or lies deeper than the search goes.
+pub const T021: &str = "T021";
+/// Suite shows no sign of being written for `claude plugin eval`, so it is not checked.
+pub const T022: &str = "T022";
+
 /// Validation target profile for controlling which fields are considered known.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ValidationTarget {
@@ -322,6 +452,37 @@ mod tests {
     fn info_display_with_prefix() {
         let d = Diagnostic::new(Severity::Info, "I001", "description uses first person");
         assert_eq!(d.to_string(), "info: description uses first person");
+    }
+
+    #[test]
+    fn display_shows_control_characters_as_escapes() {
+        let hostile = "name 'a\u{1b}]0;x\u{7}\u{1b}[2J\nok\u{202e}'";
+        for severity in [Severity::Error, Severity::Warning, Severity::Info] {
+            let d = Diagnostic::new(severity, E003, hostile);
+            let text = d.to_string();
+            assert!(!text.chars().any(char::is_control), "{text:?}");
+            assert!(!text.contains('\u{202e}'), "{text:?}");
+            assert!(text.contains("\\u{1b}[2J\\nok"), "{text:?}");
+            // The data keeps the text as it is.
+            assert_eq!(d.message, hostile);
+        }
+    }
+
+    #[test]
+    fn escape_lines_keeps_line_breaks_and_tabs_only() {
+        assert_eq!(
+            escape_lines("-a\tb\r\n+c\u{1b}[2K\rd\u{202e}\n"),
+            "-a\tb\r\n+c\\u{1b}[2K\\rd\\u{202e}\n"
+        );
+        assert_eq!(escape_lines("plain – “Łódź”"), "plain – “Łódź”");
+    }
+
+    #[test]
+    fn joined_line_is_one_line() {
+        assert_eq!(
+            joined_line("First.\r\n\n## fake\n  > quote\u{1b}[0m"),
+            "First. ## fake > quote\\u{1b}[0m"
+        );
     }
 
     #[test]
@@ -411,11 +572,13 @@ mod tests {
     fn error_codes_are_unique() {
         let codes = [
             E000, E001, E002, E003, E004, E005, E006, E007, E008, E009, E010, E011, E012, E013,
-            E014, E015, E016, E017, E018, W001, W002, S001, S002, S003, S004, S005, S006, C001,
-            C002, C003, P001, P002, P003, P004, P005, P006, P007, P008, P009, P010, P011, H001,
-            H002, H003, H004, H005, H006, H007, H008, H009, H010, H011, A001, A002, A003, A004,
-            A005, A006, A007, A008, A009, A010, K001, K002, K003, K004, K005, K006, K007, X001,
-            X002, X003, X004, X005, X006,
+            E014, E015, E016, E017, E018, W001, W002, S001, S002, S003, S004, S005, S006, S007,
+            C001, C002, C003, P001, P002, P003, P004, P005, P006, P007, P008, P009, P010, P011,
+            P012, P013, P014, H001, H002, H003, H004, H005, H006, H007, H008, H009, H010, H011,
+            H012, A001, A002, A003, A004, A005, A006, A007, A008, A009, A010, K001, K002, K003,
+            K004, K005, K006, K007, X001, X002, X003, X004, X005, X006, T001, T002, T003, T004,
+            T005, T006, T007, T008, T009, T010, T011, T012, T013, T014, T015, T016, T017, T018,
+            T019, T020, T021, T022,
         ];
         let mut seen = std::collections::HashSet::new();
         for code in &codes {

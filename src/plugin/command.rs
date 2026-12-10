@@ -4,8 +4,19 @@ use std::path::Path;
 
 use crate::diagnostics::{Diagnostic, Severity, K001, K002, K003, K004, K005, K006, K007};
 
-/// Valid model values for commands (no `inherit`).
-const VALID_MODELS: &[&str] = &["sonnet", "opus", "haiku"];
+/// Model aliases that Claude Code accepts for commands, besides a full model ID:
+/// the values of `/model`, and `inherit`.
+const VALID_MODELS: &[&str] = &[
+    "inherit", "default", "best", "sonnet", "opus", "haiku", "fable", "opusplan",
+];
+
+/// Whether `model` is a value that Claude Code documents for the `model` field of
+/// a command: an alias or a full model ID such as `claude-opus-5-5`, either with
+/// the `[1m]` suffix that asks for the long context window, or `inherit`.
+fn is_known_model(model: &str) -> bool {
+    let base = model.strip_suffix("[1m]").unwrap_or(model);
+    VALID_MODELS.contains(&base) || super::is_model_id(base)
+}
 
 /// Common English verbs for the "starts with verb" heuristic (K004).
 const COMMON_VERBS: &[&str] = &[
@@ -152,12 +163,13 @@ pub fn validate_command(path: &Path) -> Vec<Diagnostic> {
         // K002: Description exceeds 60 chars
         if let Some(desc_val) = metadata.get("description") {
             if let Some(desc) = desc_val.as_str() {
-                if desc.len() > 60 {
+                let len = desc.chars().count();
+                if len > 60 {
                     diags.push(
                         Diagnostic::new(
                             Severity::Warning,
                             K002,
-                            format!("`description` is {} chars (recommended max 60)", desc.len()),
+                            format!("`description` is {len} chars (recommended max 60)"),
                         )
                         .with_field("description"),
                     );
@@ -194,18 +206,22 @@ pub fn validate_command(path: &Path) -> Vec<Diagnostic> {
             );
         }
 
-        // K003: Model must be one of valid values
+        // K003: Model should be a value that Claude Code documents. A warning, not
+        // an error: the list of models grows, and other providers have IDs of their own.
         if let Some(model_val) = metadata.get("model") {
             if let Some(model) = model_val.as_str() {
-                if !VALID_MODELS.contains(&model) {
+                if !is_known_model(model) {
                     diags.push(
                         Diagnostic::new(
-                            Severity::Error,
+                            Severity::Warning,
                             K003,
-                            format!("`model` is not valid: \"{model}\""),
+                            format!("`model` is not a known value: \"{model}\""),
                         )
                         .with_field("model")
-                        .with_suggestion(format!("Valid models: {}", VALID_MODELS.join(", "))),
+                        .with_suggestion(format!(
+                            "Known models: {}, or a full model ID such as claude-opus-5-5",
+                            VALID_MODELS.join(", ")
+                        )),
                     );
                 }
             }
@@ -312,19 +328,42 @@ mod tests {
     }
 
     #[test]
-    fn invalid_model_k003() {
+    fn unknown_model_is_a_warning_k003() {
         let (_dir, path) =
             write_command("---\nmodel: gpt-4\ndescription: Run tests\n---\nBody text.\n");
         let diags = validate_command(&path);
-        assert!(diags.iter().any(|d| d.code == K003));
+        let k003: Vec<_> = diags.iter().filter(|d| d.code == K003).collect();
+        assert_eq!(k003.len(), 1, "{diags:?}");
+        assert!(k003[0].is_warning(), "{k003:?}");
+        assert!(!diags.iter().any(Diagnostic::is_error), "{diags:?}");
     }
 
     #[test]
-    fn inherit_model_invalid_for_commands_k003() {
-        let (_dir, path) =
-            write_command("---\nmodel: inherit\ndescription: Run tests\n---\nBody text.\n");
+    fn documented_models_no_k003() {
+        for model in [
+            "inherit",
+            "fable",
+            "claude-opus-5-5",
+            "sonnet[1m]",
+            "opusplan",
+        ] {
+            let (_dir, path) = write_command(&format!(
+                "---\nmodel: {model}\ndescription: Run tests\n---\nBody text.\n"
+            ));
+            let diags = validate_command(&path);
+            assert!(!diags.iter().any(|d| d.code == K003), "{model}: {diags:?}");
+        }
+    }
+
+    #[test]
+    fn description_length_counts_characters_not_bytes() {
+        // 40 Cyrillic letters are 80 bytes.
+        let (_dir, path) = write_command(&format!(
+            "---\ndescription: Run {}\n---\nCommand body text.\n",
+            "\u{43e}".repeat(40)
+        ));
         let diags = validate_command(&path);
-        assert!(diags.iter().any(|d| d.code == K003));
+        assert!(!diags.iter().any(|d| d.code == K002), "{diags:?}");
     }
 
     #[test]

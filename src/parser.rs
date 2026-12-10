@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use serde_yaml_ng::Value;
@@ -8,23 +9,51 @@ use crate::fs_util::is_regular_file;
 use crate::models::SkillProperties;
 
 /// Maximum file size for SKILL.md and related files (1 MiB).
-const MAX_FILE_SIZE: u64 = 1_048_576;
+pub(crate) const MAX_FILE_SIZE: u64 = 1_048_576;
 
-/// Reads a file with a size check, returning an error if the file exceeds 1 MiB.
+/// Returns `true` if a file of `len` bytes is too large for [`read_file_checked`].
 ///
-/// This prevents memory exhaustion from maliciously large files.
+/// Code that writes a file for aigent to read later checks this first.
+pub(crate) fn exceeds_size_limit(len: u64) -> bool {
+    len > MAX_FILE_SIZE
+}
+
+/// Reads a regular file of at most 1 MiB as UTF-8.
+///
+/// A symlink is followed, but what it leads to must be a regular file too. A
+/// device, a FIFO or a folder is refused before it is opened, and never more than
+/// the limit is read, whatever size the file system reports: this prevents memory
+/// exhaustion and hangs from files that are not what their name says.
 pub(crate) fn read_file_checked(path: &Path) -> Result<String> {
-    let metadata = std::fs::metadata(path).map_err(|e| AigentError::Parse {
-        message: format!("cannot read {}: {e}", path.display()),
-    })?;
-    if metadata.len() > MAX_FILE_SIZE {
-        return Err(AigentError::Parse {
-            message: format!("file exceeds 1 MiB size limit: {}", path.display()),
-        });
+    let fail = |why: &dyn std::fmt::Display| AigentError::Parse {
+        message: format!("cannot read {}: {why}", path.display()),
+    };
+    let too_large = || AigentError::Parse {
+        message: format!("file exceeds 1 MiB size limit: {}", path.display()),
+    };
+    let check = |metadata: std::fs::Metadata| {
+        if !metadata.is_file() {
+            return Err(fail(&"not a regular file"));
+        }
+        if exceeds_size_limit(metadata.len()) {
+            return Err(too_large());
+        }
+        Ok(())
+    };
+    // Before opening, because opening a FIFO waits for a writer.
+    check(std::fs::metadata(path).map_err(|e| fail(&e))?)?;
+    let file = std::fs::File::open(path).map_err(|e| fail(&e))?;
+    // Again on the open file, which may no longer be the one checked above.
+    check(file.metadata().map_err(|e| fail(&e))?)?;
+    let mut bytes = Vec::new();
+    // One byte over the limit is enough to know that the file is too large.
+    file.take(MAX_FILE_SIZE + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| fail(&e))?;
+    if exceeds_size_limit(bytes.len() as u64) {
+        return Err(too_large());
     }
-    std::fs::read_to_string(path).map_err(|e| AigentError::Parse {
-        message: format!("cannot read {}: {e}", path.display()),
-    })
+    String::from_utf8(bytes).map_err(|_| fail(&"the file is not valid UTF-8"))
 }
 
 /// Locate SKILL.md in a directory (prefer uppercase over lowercase).
@@ -57,6 +86,9 @@ pub fn find_skill_md(dir: &Path) -> Option<PathBuf> {
 /// - `AigentError::Parse` if the content does not start with `---`, the closing
 ///   `---` delimiter is missing, the YAML parses to a non-mapping value, or a
 ///   mapping key is not a string.
+/// - `AigentError::Parse` if the YAML is larger than 256 KiB, too many brackets or
+///   expands to too much data through aliases. It is then not parsed, because that
+///   could take minutes or gigabytes.
 /// - `AigentError::Yaml` if the YAML between delimiters has syntax errors
 ///   (propagated naturally via `?` to preserve line/column info).
 pub fn parse_frontmatter(content: &str) -> Result<(HashMap<String, Value>, String)> {
@@ -65,6 +97,13 @@ pub fn parse_frontmatter(content: &str) -> Result<(HashMap<String, Value>, Strin
     // Step 1: Verify content starts with `---`.
     match lines.next() {
         Some((_, line)) if line.trim_end() == "---" => {}
+        Some((_, line)) if line.strip_prefix('\u{feff}').map(str::trim_end) == Some("---") => {
+            return Err(AigentError::Parse {
+                message: "content starts with a byte order mark (BOM) before `---`; \
+                          save the file as UTF-8 without BOM"
+                    .to_string(),
+            });
+        }
         _ => {
             return Err(AigentError::Parse {
                 message: "content does not start with `---`".to_string(),
@@ -92,6 +131,10 @@ pub fn parse_frontmatter(content: &str) -> Result<(HashMap<String, Value>, Strin
         .take(yaml_end_line - 1)
         .collect::<Vec<_>>()
         .join("\n");
+
+    crate::yaml_guard::check(&yaml_str).map_err(|why| AigentError::Parse {
+        message: format!("frontmatter {why}"),
+    })?;
 
     // The `?` operator converts serde_yaml_ng::Error → AigentError::Yaml via #[from].
     let parsed: Value = serde_yaml_ng::from_str(&yaml_str)?;
@@ -166,18 +209,45 @@ pub const KNOWN_KEYS: &[&str] = &[
 
 /// Claude Code extension fields (recognized with `--target claude-code`).
 ///
-/// These fields are not part of the base Anthropic specification but are
-/// recognized by Claude Code. Placed alongside `KNOWN_KEYS` as both define
-/// known metadata fields.
+/// These fields are not part of the base Agent Skills specification but are
+/// recognized by Claude Code (frontmatter reference of the Claude Code skills
+/// documentation, checked 2026-12-10). Placed alongside `KNOWN_KEYS` as both
+/// define known metadata fields. `when_to_use` is the one field name written
+/// with an underscore.
 pub const CLAUDE_CODE_KEYS: &[&str] = &[
+    "when_to_use",
+    "argument-hint",
+    "arguments",
     "disable-model-invocation",
     "user-invocable",
+    "disallowed-tools",
+    "model",
+    "effort",
     "context",
     "agent",
-    "model",
+    "background",
     "hooks",
-    "argument-hint",
+    "paths",
+    "shell",
 ];
+
+/// The `allowed-tools` value as one string, or `None` when it has neither accepted form.
+///
+/// The Agent Skills specification allows a string; Claude Code also reads a YAML
+/// list of strings. A list is joined with `", "`, which is unambiguous where a
+/// tool pattern such as `Bash(git add *)` contains spaces.
+#[must_use]
+pub(crate) fn allowed_tools_text(value: &Value) -> Option<String> {
+    match value {
+        Value::String(s) => Some(s.clone()),
+        Value::Sequence(items) => items
+            .iter()
+            .map(|item| item.as_str().map(str::trim))
+            .collect::<Option<Vec<_>>>()
+            .map(|tools| tools.join(", ")),
+        _ => None,
+    }
+}
 
 /// Extract a required string field from metadata.
 ///
@@ -244,8 +314,20 @@ pub fn read_properties(dir: &Path) -> Result<SkillProperties> {
     // Step 2: Read file with size check.
     let content = read_file_checked(&path)?;
 
+    parse_skill(&content).map(|(properties, _body)| properties)
+}
+
+/// Parse `SKILL.md` text into its properties and its markdown body.
+///
+/// The text form of [`read_properties`] and [`read_body`].
+///
+/// # Errors
+///
+/// - `AigentError::Parse` or `AigentError::Yaml` if the frontmatter is malformed.
+/// - `AigentError::Validation` if required fields are missing or have wrong types.
+pub fn parse_skill(content: &str) -> Result<(SkillProperties, String)> {
     // Step 3: Parse frontmatter.
-    let (mut metadata, _body) = parse_frontmatter(&content)?;
+    let (mut metadata, body) = parse_frontmatter(content)?;
 
     // Step 4: Extract and validate required fields.
     let name = require_string(&metadata, "name")?;
@@ -254,7 +336,19 @@ pub fn read_properties(dir: &Path) -> Result<SkillProperties> {
     // Step 5: Extract optional string fields.
     let license = optional_string(&metadata, "license")?;
     let compatibility = optional_string(&metadata, "compatibility")?;
-    let allowed_tools = optional_string(&metadata, "allowed-tools")?;
+    let allowed_tools = match metadata.get("allowed-tools") {
+        None => None,
+        Some(value) => Some(allowed_tools_text(value).ok_or_else(|| {
+            use crate::diagnostics::{Diagnostic, Severity, E000};
+            AigentError::Validation {
+                errors: vec![Diagnostic::new(
+                    Severity::Error,
+                    E000,
+                    "`allowed-tools` must be a string or a list of strings",
+                )],
+            }
+        })?),
+    };
 
     // Step 6: Remove known keys; remaining entries become metadata.
     for key in KNOWN_KEYS {
@@ -269,14 +363,15 @@ pub fn read_properties(dir: &Path) -> Result<SkillProperties> {
     };
 
     // Step 8: Construct and return.
-    Ok(SkillProperties {
+    let properties = SkillProperties {
         name,
         description,
         license,
         compatibility,
         allowed_tools,
         metadata: extra,
-    })
+    };
+    Ok((properties, body))
 }
 
 /// Read the markdown body (post-frontmatter) from a skill directory.
@@ -575,6 +670,33 @@ custom-key: value
         assert!(props.metadata.is_none());
     }
 
+    #[test]
+    fn costly_frontmatter_is_not_parsed() {
+        let deep = format!("a: {}", "[".repeat(100_000));
+        let aliases = format!(
+            "a: &a [{}]\nb: [{}]",
+            "1,".repeat(10_000),
+            "*a,".repeat(10_000)
+        );
+        let large = format!("a: {}", "x ".repeat(200_000));
+        for (yaml, why) in [
+            (deep, "too many brackets"),
+            (aliases, "too much data"),
+            (large, "larger than 256 KiB"),
+        ] {
+            let content = format!("---\nname: x\n{yaml}\n---\nBody\n");
+            let err = parse_frontmatter(&content).unwrap_err();
+            assert!(matches!(err, AigentError::Parse { .. }), "{err}");
+            assert!(err.to_string().contains(why), "{err}");
+        }
+    }
+
+    #[test]
+    fn brackets_in_the_body_do_not_count() {
+        let content = format!("---\nname: x\n---\n{}", "[".repeat(1000));
+        assert!(parse_frontmatter(&content).is_ok());
+    }
+
     // ── read_file_checked tests ───────────────────────────────────────
 
     #[test]
@@ -623,6 +745,59 @@ custom-key: value
         );
     }
 
+    #[test]
+    fn read_file_checked_refuses_a_folder() {
+        let dir = tempdir().unwrap();
+        let err = read_file_checked(dir.path()).unwrap_err();
+        assert!(err.to_string().contains("not a regular file"), "{err}");
+    }
+
+    #[test]
+    fn read_file_checked_refuses_invalid_utf8() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("latin1.md");
+        fs::write(&path, [b'a', 0xff, b'b']).unwrap();
+        let err = read_file_checked(&path).unwrap_err();
+        assert!(err.to_string().contains("not valid UTF-8"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_file_checked_follows_a_link_to_a_regular_file() {
+        let dir = tempdir().unwrap();
+        fs::write(dir.path().join("real.md"), "hello").unwrap();
+        let link = dir.path().join("link.md");
+        std::os::unix::fs::symlink("real.md", &link).unwrap();
+        assert_eq!(read_file_checked(&link).unwrap(), "hello");
+    }
+
+    /// A device reports a size of 0 and never ends.
+    #[cfg(unix)]
+    #[test]
+    fn read_file_checked_refuses_a_device() {
+        let dir = tempdir().unwrap();
+        let link = dir.path().join("endless.md");
+        std::os::unix::fs::symlink("/dev/zero", &link).unwrap();
+        for path in [link.as_path(), Path::new("/dev/zero")] {
+            let err = read_file_checked(path).unwrap_err();
+            assert!(err.to_string().contains("not a regular file"), "{err}");
+        }
+    }
+
+    /// Opening a FIFO that nobody writes to would wait forever.
+    #[cfg(unix)]
+    #[test]
+    fn read_file_checked_refuses_a_fifo() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("pipe.md");
+        let made = std::process::Command::new("mkfifo").arg(&path).status();
+        if !made.is_ok_and(|status| status.success()) {
+            return; // No mkfifo here.
+        }
+        let err = read_file_checked(&path).unwrap_err();
+        assert!(err.to_string().contains("not a regular file"), "{err}");
+    }
+
     // ── read_body tests ───────────────────────────────────────────────
 
     #[test]
@@ -658,5 +833,36 @@ custom-key: value
             "error message should contain 'no SKILL.md found', got: {}",
             err
         );
+    }
+
+    #[test]
+    fn allowed_tools_as_a_list_is_joined() {
+        let content =
+            "---\nname: a\ndescription: b\nallowed-tools:\n  - Bash(git add *)\n  - Read\n---\n";
+        let (props, _) = parse_skill(content).unwrap();
+        assert_eq!(
+            props.allowed_tools.as_deref(),
+            Some("Bash(git add *), Read")
+        );
+
+        let content = "---\nname: a\ndescription: b\nallowed-tools: Bash Read\n---\n";
+        let (props, _) = parse_skill(content).unwrap();
+        assert_eq!(props.allowed_tools.as_deref(), Some("Bash Read"));
+
+        for bad in [
+            "allowed-tools: 42",
+            "allowed-tools:\n  - 1",
+            "allowed-tools:\n  a: b",
+        ] {
+            let content = format!("---\nname: a\ndescription: b\n{bad}\n---\n");
+            let err = parse_skill(&content).unwrap_err().to_string();
+            assert_eq!(err, "`allowed-tools` must be a string or a list of strings");
+        }
+    }
+
+    #[test]
+    fn byte_order_mark_is_named_in_the_error() {
+        let err = parse_frontmatter("\u{feff}---\nname: a\n---\n").unwrap_err();
+        assert!(err.to_string().contains("byte order mark"), "{err}");
     }
 }
