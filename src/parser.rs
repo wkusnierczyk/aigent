@@ -267,8 +267,20 @@ pub fn read_properties(dir: &Path) -> Result<SkillProperties> {
     // Step 2: Read file with size check.
     let content = read_file_checked(&path)?;
 
+    parse_skill(&content).map(|(properties, _body)| properties)
+}
+
+/// Parse `SKILL.md` text into its properties and its markdown body.
+///
+/// The text form of [`read_properties`] and [`read_body`].
+///
+/// # Errors
+///
+/// - `AigentError::Parse` or `AigentError::Yaml` if the frontmatter is malformed.
+/// - `AigentError::Validation` if required fields are missing or have wrong types.
+pub fn parse_skill(content: &str) -> Result<(SkillProperties, String)> {
     // Step 3: Parse frontmatter.
-    let (mut metadata, _body) = parse_frontmatter(&content)?;
+    let (mut metadata, body) = parse_frontmatter(content)?;
 
     // Step 4: Extract and validate required fields.
     let name = require_string(&metadata, "name")?;
@@ -292,14 +304,15 @@ pub fn read_properties(dir: &Path) -> Result<SkillProperties> {
     };
 
     // Step 8: Construct and return.
-    Ok(SkillProperties {
+    let properties = SkillProperties {
         name,
         description,
         license,
         compatibility,
         allowed_tools,
         metadata: extra,
-    })
+    };
+    Ok((properties, body))
 }
 
 /// Read the markdown body (post-frontmatter) from a skill directory.

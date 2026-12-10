@@ -67,11 +67,14 @@ src/
 ├── assembler.rs                    # Skill-to-plugin assembly
 ├── test_runner.rs                  # Fixture-based testing (tests.yml)
 ├── trigger_set.rs                  # skill-creator trigger eval sets: run, import, export
+├── frontmatter.rs                  # Byte-preserving edits of SKILL.md frontmatter
+├── llm_upgrade.rs                  # LLM review of a skill (upgrade --llm)
 ├── fs_util.rs                      # Symlink-safe filesystem helpers
 ├── yaml_guard.rs                   # Limits on untrusted YAML, checked before parsing
 ├── main.rs                         # CLI entry point (clap)
 ├── llm/
 │   ├── mod.rs                      # LlmProvider trait, provider detection, resolve_provider
+│   ├── prompt.rs                   # Helpers for prompts with skill text and JSON answers
 │   └── providers/                  # Anthropic, OpenAI, Google, Ollama
 ├── probe/
 │   ├── mod.rs                      # Model-backed probe: options, trials, report

@@ -27,6 +27,20 @@ let result = aigent::format_skill(Path::new("my-skill")).unwrap();
 let suite = aigent::run_eval_set(Path::new("my-skill"), Path::new("trigger-evals.json")).unwrap();
 let import = aigent::import_eval_set(Path::new("my-skill"), Path::new("trigger-evals.json")).unwrap();
 
+// Ask an LLM for a better description, then write it. The text is sent to the provider.
+if let Some(provider) = aigent::llm::detect_provider() {
+    let dir = Path::new("my-skill");
+    let (path, text) = aigent::llm_upgrade::read_skill_text(dir).unwrap();
+    let rules = [aigent::LlmRule::Description];
+    let review = aigent::review_skill(&text, dir, &rules, provider.as_ref()).unwrap();
+    for suggestion in &review.suggestions {
+        if let aigent::LlmSuggestion::Description { proposed, .. } = suggestion {
+            let updated = aigent::frontmatter::replace_description(&text, proposed).unwrap();
+            aigent::llm_upgrade::write_if_unchanged(&path, &text, &updated).unwrap();
+        }
+    }
+}
+
 // Ask Claude each query of tests.yml. This costs money or plan usage: at least one model
 // call per query and run, through the `claude` CLI. Results vary between runs.
 let queries = aigent::probe::trigger_queries(Path::new("my-skill")).unwrap();

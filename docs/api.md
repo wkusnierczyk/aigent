@@ -26,6 +26,10 @@ Full Rust API documentation with examples is published at
 | `ImportConflict` | `trigger_set` | Query whose expectation differs between the eval set and `tests.yml` |
 | `ExportResult` | `trigger_set` | Outcome of writing `tests.yml` out as an eval set (count, dropped constraints) |
 | `DroppedConstraint` | `trigger_set` | `min_score` / `strength` of a query that an eval set cannot hold |
+| `LlmReview` | `llm_upgrade` | Outcome of `review_skill` (suggestions, why a proposed description was discarded) |
+| `LlmRule` | `llm_upgrade` | Model-backed upgrade rule: `Description` (U004), `Mismatch` (U005), `Examples` (U006), `Structure` (U007) |
+| `LlmSuggestion` | `llm_upgrade` | Suggestion from a model, with the data of its rule (proposed description, example, split) |
+| `SplitFile` | `llm_upgrade` | Reference file proposed by `LlmRule::Structure` (path, what moves there) |
 | `ClaudeProbe` | `probe` | Model-backed trigger probe; each trial is a billed model call |
 | `ClaudeOptions` | `probe` | Its settings (runs, threshold, workers, model, timeout, project, program, cancel flag) |
 | `ProbeQuery` | `probe` | Query with its expectation, if any |
@@ -51,16 +55,22 @@ Full Rust API documentation with examples is published at
 |----------|--------|-------------|
 | `validate(&Path) -> Vec<Diagnostic>` | `validator` | Validate skill directory |
 | `validate_with_target(&Path, ValidationTarget)` | `validator` | Validate with target profile |
+| `validate_content(&str, &Path, ValidationTarget) -> Vec<Diagnostic>` | `validator` | Validate `SKILL.md` text as if it were the file in that directory |
 | `read_properties(&Path) -> Result<SkillProperties>` | `parser` | Parse directory into `SkillProperties` |
+| `parse_skill(&str) -> Result<(SkillProperties, String)>` | `parser` | Parse `SKILL.md` text into properties and body |
 | `find_skill_md(&Path) -> Option<PathBuf>` | `parser` | Find `SKILL.md` in directory (prefers uppercase) |
 | `parse_frontmatter(&str) -> Result<(HashMap, String)>` | `parser` | Split YAML frontmatter and body |
 | `to_prompt(&[&Path]) -> String` | `prompt` | Generate `<available_skills>` XML system prompt |
 | `to_prompt_format(&[&Path], PromptFormat) -> String` | `prompt` | Generate prompt in specified format |
 | `lint(&SkillProperties, &str) -> Vec<Diagnostic>` | `linter` | Run semantic quality checks |
 | `score(&Path) -> ScoreResult` | `scorer` | Score skill against best-practices checklist |
+| `score_content(&str, &Path) -> ScoreResult` | `scorer` | Score `SKILL.md` text as if it were the file in that directory |
 | `test_skill(&Path, &str) -> Result<TestResult>` | `tester` | Measure the lexical match between a skill and a query |
 | `format_skill(&Path) -> Result<FormatResult>` | `formatter` | Format `SKILL.md` with canonical key order |
 | `format_content(&str) -> Result<String>` | `formatter` | Format `SKILL.md` content string |
+| `diff_text(&str, &str, &str, &str) -> String` | `formatter` | Unified diff between two versions of a file's text |
+| `replace_description(&str, &str) -> Result<String>` | `frontmatter` | Replace the `description` value in `SKILL.md` text; every other byte stays |
+| `append_field(&str, &str, &str) -> Result<String>` | `frontmatter` | Add a field at the end of the frontmatter; every other byte stays |
 | `assemble_plugin(&[&Path], &AssembleOptions) -> Result<AssembleResult>` | `assembler` | Assemble skills into a plugin |
 | `run_test_suite(&Path) -> Result<TestSuiteResult>` | `test_runner` | Run fixture-based test suite |
 | `generate_fixture(&Path) -> Result<String>` | `test_runner` | Generate template `tests.yml` from skill metadata |
@@ -87,6 +97,10 @@ Full Rust API documentation with examples is published at
 | `fix_cases(&Path) -> CaseFixes` | `evals` | Fix the eval case faults that have one right answer |
 | `detect_conflicts(&[SkillEntry]) -> Vec<Diagnostic>` | `conflict` | Detect cross-skill conflicts |
 | `apply_fixes(&Path, &[Diagnostic]) -> Result<usize>` | `fixer` | Apply automatic fixes |
+| `fix_content(&str, &[Diagnostic]) -> (String, usize)` | `fixer` | Apply automatic fixes to `SKILL.md` text |
+| `review_skill(&str, &Path, &[LlmRule], &dyn LlmProvider) -> Result<LlmReview>` | `llm_upgrade` | Ask a model for improvements of a skill; checks the answer, writes nothing |
+| `read_skill_text(&Path) -> Result<(PathBuf, String)>` | `llm_upgrade` | Read a skill's `SKILL.md`: its path and text |
+| `write_if_unchanged(&Path, &str, &str) -> Result<()>` | `llm_upgrade` | Write a file only if it still holds the text it was read with |
 | `build_skill(&SkillSpec) -> Result<BuildResult>` | `builder` | Full build pipeline with post-build validation |
 | `derive_name(&str) -> String` | `builder` | Derive kebab-case name from purpose (deterministic) |
 | `assess_clarity(&str) -> ClarityAssessment` | `builder` | Evaluate if purpose is clear enough for generation |

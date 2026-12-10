@@ -13,8 +13,9 @@ use std::path::Path;
 
 use serde::Serialize;
 
-use crate::diagnostics::Diagnostic;
+use crate::diagnostics::{Diagnostic, ValidationTarget};
 use crate::linter;
+use crate::models::SkillProperties;
 use crate::validator;
 
 /// Points per passing structural check.
@@ -101,20 +102,32 @@ impl CheckResult {
 /// A `ScoreResult` with total score and detailed breakdown.
 #[must_use]
 pub fn score(dir: &Path) -> ScoreResult {
-    let validation_diags = validator::validate(dir);
-    let structural = score_structural(&validation_diags);
+    let skill = crate::parser::read_properties(dir)
+        .ok()
+        .map(|props| (props, crate::parser::read_body(dir).unwrap_or_default()));
+    combine(&validator::validate(dir), skill)
+}
+
+/// Score `SKILL.md` text as if it were the file in `dir`.
+///
+/// The directory is used for its name only; nothing is read from it.
+#[must_use]
+pub fn score_content(content: &str, dir: &Path) -> ScoreResult {
+    combine(
+        &validator::validate_content(content, dir, ValidationTarget::Standard),
+        crate::parser::parse_skill(content).ok(),
+    )
+}
+
+/// Combine the validation result and the lint checks of a parsed skill.
+fn combine(validation: &[Diagnostic], skill: Option<(SkillProperties, String)>) -> ScoreResult {
+    let structural = score_structural(validation);
 
     // Only run lint checks if the skill is parseable (no infrastructure errors).
-    let quality = match crate::parser::read_properties(dir) {
-        Ok(props) => {
-            let body = crate::parser::read_body(dir).unwrap_or_default();
-            let lint_diags = linter::lint(&props, &body);
-            score_quality(&lint_diags)
-        }
-        Err(_) => {
-            // If we can't parse the skill, all lint checks fail.
-            all_quality_checks_failed()
-        }
+    let quality = match skill {
+        Some((props, body)) => score_quality(&linter::lint(&props, &body)),
+        // If we can't parse the skill, all lint checks fail.
+        None => all_quality_checks_failed(),
     };
 
     let total = structural.score + quality.score;

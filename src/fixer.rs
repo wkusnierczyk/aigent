@@ -41,7 +41,29 @@ pub fn apply_fixes(dir: &Path, diagnostics: &[Diagnostic]) -> Result<usize> {
     })?;
 
     let content = read_file_checked(&path)?;
-    let mut modified = content.clone();
+    let (modified, fix_count) = fix_content(&content, diagnostics);
+
+    if fix_count > 0 && modified != content {
+        // Re-check that the target is still a regular file to reduce the TOCTOU
+        // window between initial read and write-back.
+        if !crate::fs_util::is_regular_file(&path) {
+            return Err(crate::errors::AigentError::Io(std::io::Error::other(
+                format!("target is no longer a regular file: {}", path.display()),
+            )));
+        }
+        std::fs::write(&path, &modified)?;
+    }
+
+    Ok(fix_count)
+}
+
+/// Apply automatic fixes to `SKILL.md` text, without touching any file.
+///
+/// The text form of [`apply_fixes`]. Returns the new text and the number of
+/// fixes applied.
+#[must_use]
+pub fn fix_content(content: &str, diagnostics: &[Diagnostic]) -> (String, usize) {
+    let mut modified = content.to_string();
     let mut fix_count = 0;
 
     for diag in diagnostics {
@@ -83,18 +105,7 @@ pub fn apply_fixes(dir: &Path, diagnostics: &[Diagnostic]) -> Result<usize> {
         }
     }
 
-    if fix_count > 0 && modified != content {
-        // Re-check that the target is still a regular file to reduce the TOCTOU
-        // window between initial read and write-back.
-        if !crate::fs_util::is_regular_file(&path) {
-            return Err(crate::errors::AigentError::Io(std::io::Error::other(
-                format!("target is no longer a regular file: {}", path.display()),
-            )));
-        }
-        std::fs::write(&path, &modified)?;
-    }
-
-    Ok(fix_count)
+    (modified, fix_count)
 }
 
 /// Extract a single-quoted value from a suggestion string.

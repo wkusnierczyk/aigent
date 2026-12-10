@@ -1,10 +1,12 @@
 //! Shared LLM support: the provider trait, the providers and provider detection.
 //!
-//! Commands that can use a model (`new`, `test --generate --llm`, later `upgrade`)
+//! Commands that can use a model (`new`, `test --generate --llm`, `upgrade --llm`)
 //! resolve their provider through [`resolve_provider`], which honours the global
 //! `--no-llm` flag. The old paths `builder::llm::{LlmProvider, detect_provider}` and
 //! `builder::providers` remain as re-exports.
 
+/// Helpers for prompts that carry skill text and for reading JSON answers.
+pub(crate) mod prompt;
 /// LLM provider implementations (Anthropic, OpenAI, Google, Ollama).
 pub mod providers;
 

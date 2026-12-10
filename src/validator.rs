@@ -377,8 +377,17 @@ pub fn validate_with_target(dir: &Path, target: ValidationTarget) -> Vec<Diagnos
         Err(e) => return vec![Diagnostic::new(Severity::Error, E000, e.to_string())],
     };
 
+    validate_content(&content, dir, target)
+}
+
+/// Validate `SKILL.md` text as if it were the file in `dir`.
+///
+/// The directory is used for its name only; nothing is read from it.
+/// Returns a list of diagnostics (empty = valid).
+#[must_use]
+pub fn validate_content(content: &str, dir: &Path, target: ValidationTarget) -> Vec<Diagnostic> {
     // 3. Parse frontmatter.
-    let (metadata, body) = match parse_frontmatter(&content) {
+    let (metadata, body) = match parse_frontmatter(content) {
         Ok(result) => result,
         Err(e) => return vec![Diagnostic::new(Severity::Error, E000, e.to_string())],
     };

@@ -28,9 +28,21 @@ pub fn diff_skill(result: &FormatResult, path: &str) -> String {
     if !result.changed {
         return String::new();
     }
-    let diff = similar::TextDiff::from_lines(&result.original, &result.content);
-    diff.unified_diff()
-        .header(path, &format!("{path} (formatted)"))
+    diff_text(&result.original, &result.content, path, "formatted")
+}
+
+/// Generate a unified diff between two versions of a file's text.
+///
+/// Returns an empty string if they are the same. `path` names the file in the
+/// headers, and `label` says what the new version is, as in `path (label)`.
+#[must_use]
+pub fn diff_text(original: &str, updated: &str, path: &str, label: &str) -> String {
+    if original == updated {
+        return String::new();
+    }
+    similar::TextDiff::from_lines(original, updated)
+        .unified_diff()
+        .header(path, &format!("{path} ({label})"))
         .to_string()
 }
 

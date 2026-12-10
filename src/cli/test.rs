@@ -260,13 +260,7 @@ fn run_export(dir: &Path, file: &Path, force: bool) {
 
 /// The provider for `--generate --llm`; exits when none is configured.
 fn llm_provider() -> Box<dyn aigent::llm::LlmProvider> {
-    let Some(provider) = aigent::llm::detect_provider() else {
-        eprintln!(
-            "aigent test: --llm needs an LLM provider; set ANTHROPIC_API_KEY, OPENAI_API_KEY, \
-             GOOGLE_API_KEY or OLLAMA_HOST (nothing was written)"
-        );
-        std::process::exit(1);
-    };
+    let provider = super::require_llm_provider("test");
     eprintln!("Using {} to draft queries", provider.label());
     provider
 }

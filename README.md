@@ -155,6 +155,10 @@ aigent test my-skill/ --engine claude --in-project my-app/  # next to its other 
 # Check for upgrade opportunities
 aigent upgrade my-skill/
 
+# Ask an LLM for semantic improvements: preview a diff, then apply
+aigent upgrade --llm my-skill/
+aigent upgrade --llm --rules U004 --apply my-skill/
+
 # Assemble skills into a Claude Code plugin
 aigent build my-skill/ other-skill/ --output ./dist
 
@@ -174,7 +178,8 @@ aigent validate-plugin my-plugin/
 To enable LLM-enhanced generation, set an API key for any
 [supported provider](#builder-modes) (Anthropic, OpenAI, Google, or Ollama).
 Without an API key, the builder uses deterministic mode, which requires
-no configuration.
+no configuration. `test --generate --llm` and `upgrade --llm` use the same
+providers, only when asked to with `--llm`.
 
 ## Library usage
 
@@ -395,7 +400,8 @@ Features in `aigent` that go beyond the specification and reference implementati
 | Lexical-unreliable flag | `aigent test` marks near-misses and paraphrases, which word overlap cannot judge |
 | `SKILL.md` formatter | Canonical YAML key ordering, consistent whitespace, idempotent formatting |
 | Skill-to-plugin assembly | Package skill directories into a Claude Code plugin with a `.claude-plugin/plugin.json` manifest |
-| Skill upgrade | Detect and apply best-practice upgrades with `--full` mode (validate + lint + fix + upgrade) |
+| Skill upgrade | Detect and apply best-practice upgrades with `--full` mode (validate + lint + fix + upgrade); select rules with `--rules` |
+| LLM upgrade | `upgrade --llm`: a better description (diff first, checked, applied on request), description/body mismatches, missing examples, a proposed split of the body |
 | Unified check command | `check` = validate + semantic lint; `--no-validate` for lint-only |
 | Directory structure validation | Check for missing references, script permissions, nesting depth (the top-level `evals/` folder is exempt) |
 | Eval case validation | Check the `evals/` folders that `claude plugin eval` runs, with [codes T001 to T022](docs/cli.md#eval-case-checks), before a run costs anything |
