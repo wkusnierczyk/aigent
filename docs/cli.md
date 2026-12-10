@@ -53,7 +53,7 @@ Full API documentation is available at [docs.rs/aigent](https://docs.rs/aigent).
 <tr><td><code>prompt [dirs...]</code></td><td>Generate <code>&lt;available_skills&gt;</code> XML block</td></tr>
 <tr><td><code>properties [directory]</code></td><td>Output skill properties as JSON</td></tr>
 <tr><td><code>score [directory]</code></td><td>Score a skill against best-practices checklist (0–100)</td></tr>
-<tr><td><code>test [dirs...]</code></td><td>Run fixture-based test suites from <code>tests.yml</code></td></tr>
+<tr><td><code>test [dirs...]</code></td><td>Run fixture-based test suites from <code>tests.yml</code> or a skill-creator trigger eval set</td></tr>
 <tr><td><code>upgrade [directory]</code></td><td>Check a skill for upgrade opportunities</td></tr>
 <tr><td><code>validate [dirs...]</code></td><td>Validate skill directories against the specification</td></tr>
 <tr><td><code>validate-plugin [plugin-dir]</code></td><td>Validate a Claude Code plugin directory (manifest, hooks, agents, commands, skills, cross-component)</td></tr>
@@ -161,14 +161,24 @@ Measure the lexical match between a skill and a sample user query.
 
 ### `test` flags
 
-Run fixture-based test suites from `tests.yml`.
+Run fixture-based test suites from `tests.yml`, and exchange queries with
+skill-creator's trigger eval sets.
 
 <table>
 <tr><th width="280">Flag</th><th>Description</th></tr>
+<tr><td><code>--eval-set &lt;file&gt;</code></td><td>Run a skill-creator trigger eval set (JSON) instead of <code>tests.yml</code></td></tr>
+<tr><td><code>--export &lt;file&gt;</code></td><td>Write <code>tests.yml</code> out as a trigger eval set</td></tr>
+<tr><td><code>--force</code></td><td>Let <code>--export</code> overwrite an existing file</td></tr>
 <tr><td><code>--format &lt;format&gt;</code></td><td>Output format: <code>text</code> or <code>json</code></td></tr>
 <tr><td><code>--generate</code></td><td>Generate a template <code>tests.yml</code> for skills that lack one</td></tr>
+<tr><td><code>--import &lt;file&gt;</code></td><td>Merge a trigger eval set into <code>tests.yml</code>, creating it if missing</td></tr>
 <tr><td><code>--recursive</code></td><td>Discover skills recursively</td></tr>
 </table>
+
+`--eval-set`, `--export`, `--generate` and `--import` are mutually exclusive.
+All but `--generate` take exactly one skill, because an eval set holds the
+expectations for one skill. See
+[Trigger eval sets](#trigger-eval-sets).
 
 ### `upgrade` flags
 
@@ -631,6 +641,93 @@ $ aigent test my-skill/
 
 2 passed, 0 failed, 2 total
 ```
+
+#### Lexical-unreliable queries
+
+`aigent test` uses the same lexical match as `probe`: it compares words, and does
+not ask a model. Two kinds of queries are known to defeat it, and their results
+are marked `lexical-unreliable`:
+
+| Expected | Lexical match | Typical query |
+|----------|---------------|---------------|
+| `should_match: false` | Strong or Weak | A near-miss: same words, different task |
+| `should_match: true` | None | A paraphrase: same task, different words |
+
+```
+$ aigent test my-skill/
+[PASS] "extract the text from report.pdf" (score: 0.70)
+[FAIL] "convert this Markdown text to a PDF" (score: 0.70) [lexical-unreliable]
+      → expected no match, got match
+
+1 passed, 1 failed, 2 total
+1 lexical-unreliable: word overlap cannot judge these queries; check these with a model-backed run
+```
+
+The mark does not change the result or the exit code: the case still fails. It
+says that the failure may lie in the method and not in the description, so
+confirm with a model-backed run (for example skill-creator's `run_eval.py`)
+before rewording the description to satisfy the probe. A query that matches but
+scores below its `min_score` or `strength` is not marked.
+
+The categories are the ones `probe` reports (Strong ≥ 0.4, Weak ≥ 0.15), not the
+`strength` thresholds of `tests.yml`. In JSON output each entry of `results` has
+a boolean `lexical_unreliable`.
+
+#### Trigger eval sets
+
+skill-creator's `run_eval.py` and `run_loop.py` read trigger queries from a JSON
+file, an *eval set*:
+
+```json
+[
+  {"query": "pull the tables out of this PDF", "should_trigger": true},
+  {"query": "convert this Markdown text to a PDF", "should_trigger": false}
+]
+```
+
+`aigent test` can run such a file, and convert it from and to `tests.yml`, so one
+set of queries serves both tools:
+
+| `tests.yml` | Eval set |
+|-------------|----------|
+| `input` | `query` |
+| `should_match` | `should_trigger` |
+| `min_score`, `strength` | no equivalent |
+
+Run an eval set directly (`tests.yml` is neither read nor needed; output and exit
+code are the same as for a `tests.yml` run):
+
+```
+$ aigent test my-skill/ --eval-set trigger-evals.json
+```
+
+Merge an eval set into `tests.yml`:
+
+```
+$ aigent test my-skill/ --import trigger-evals.json
+warning: conflict on "convert this Markdown text to a PDF": kept should_match: true, skipped should_trigger: false
+Updated my-skill/tests.yml: 6 added, 1 already present, 1 in conflict
+```
+
+- A query with the same text as an existing one is not added again.
+- If the expectations differ, the existing entry is kept and the conflict is
+  reported. The exit code is still 0.
+- New queries are added as text after the existing ones, so comments, key order
+  and quoting stay as they were. Where the file's layout does not allow that (for
+  example `queries: []`, or a list written in flow style), the file is
+  rewritten: all values are kept, comments and formatting are not, and a warning
+  says so.
+- If there is nothing to add, the file is not touched.
+
+Write `tests.yml` out as an eval set:
+
+```
+$ aigent test my-skill/ --export trigger-evals.json
+warning: dropped strength of "pull the tables out of this PDF": eval sets have no equivalent
+Exported 8 queries to trigger-evals.json
+```
+
+An existing file is not overwritten unless `--force` is given.
 
 ### `upgrade` — Detect and apply best-practice improvements
 

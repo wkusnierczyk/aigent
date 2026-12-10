@@ -2585,3 +2585,284 @@ fn test_strength_weak_passes_for_matching_query() {
         .assert()
         .success();
 }
+
+// ── Trigger eval sets (#186) ───────────────────────────────────────
+
+/// Copy the trigger-evals fixture skill into a temp dir. Returns the skill
+/// directory and the eval set's path.
+fn trigger_eval_fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/trigger-evals/extracting-pdf-text");
+    let skill = fs::read_to_string(fixture.join("SKILL.md")).unwrap();
+    let (parent, dir) = make_skill_dir("extracting-pdf-text", &skill);
+    (parent, dir, fixture.join("eval-set.json"))
+}
+
+fn read_json(path: &std::path::Path) -> serde_json::Value {
+    serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
+}
+
+#[test]
+fn test_eval_set_runs_every_query() {
+    let (_parent, dir, set) = trigger_eval_fixture();
+    let output = aigent()
+        .arg("test")
+        .arg(&dir)
+        .arg("--eval-set")
+        .arg(&set)
+        .args(["--format", "json"])
+        .output()
+        .unwrap();
+    // The fixture has queries the lexical probe gets wrong.
+    assert_eq!(output.status.code(), Some(1));
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let results = json["results"].as_array().unwrap();
+    let entries = read_json(&set);
+    let entries = entries.as_array().unwrap();
+    assert_eq!(results.len(), entries.len());
+    for (result, entry) in results.iter().zip(entries) {
+        assert_eq!(result["input"], entry["query"]);
+        assert_eq!(result["should_match"], entry["should_trigger"]);
+    }
+    assert!(!dir.join("tests.yml").exists());
+}
+
+#[test]
+fn test_eval_set_reports_bad_shape() {
+    let (parent, dir, _) = trigger_eval_fixture();
+    let set = parent.path().join("bad.json");
+    fs::write(&set, r#"[{"input": "a", "should_match": true}]"#).unwrap();
+    aigent()
+        .arg("test")
+        .arg(&dir)
+        .arg("--eval-set")
+        .arg(&set)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("invalid eval set"));
+}
+
+#[test]
+fn test_import_then_export_round_trips_eval_set() {
+    let (parent, dir, set) = trigger_eval_fixture();
+    aigent()
+        .arg("test")
+        .arg(&dir)
+        .arg("--import")
+        .arg(&set)
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("Created"))
+        .stderr(predicate::str::contains("8 added"));
+    let exported = parent.path().join("exported.json");
+    aigent()
+        .arg("test")
+        .arg(&dir)
+        .arg("--export")
+        .arg(&exported)
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("Exported 8 queries"))
+        .stderr(predicate::str::contains("warning").not());
+    assert_eq!(read_json(&exported), read_json(&set));
+    // A second import finds nothing new.
+    aigent()
+        .arg("test")
+        .arg(&dir)
+        .arg("--import")
+        .arg(&exported)
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("0 added, 8 already present"));
+}
+
+#[test]
+fn test_import_keeps_existing_text_and_reports_conflict() {
+    let (_parent, dir, set) = trigger_eval_fixture();
+    let original = "# mine\nqueries:\n  - input: \"convert this Markdown text to a PDF\" # disputed\n    should_match: true\n    strength: weak\n";
+    fs::write(dir.join("tests.yml"), original).unwrap();
+    aigent()
+        .arg("test")
+        .arg(&dir)
+        .arg("--import")
+        .arg(&set)
+        .assert()
+        .success()
+        .stderr(predicate::str::contains(
+            "conflict on \"convert this Markdown text to a PDF\": kept should_match: true",
+        ))
+        .stderr(predicate::str::contains("rewritten").not())
+        .stderr(predicate::str::contains("7 added"));
+    let content = fs::read_to_string(dir.join("tests.yml")).unwrap();
+    assert!(content.starts_with(original), "{content}");
+}
+
+#[test]
+fn test_import_warns_when_comments_are_lost() {
+    let (_parent, dir, set) = trigger_eval_fixture();
+    fs::write(dir.join("tests.yml"), "# mine\nqueries: []\n").unwrap();
+    aigent()
+        .arg("test")
+        .arg(&dir)
+        .arg("--import")
+        .arg(&set)
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("was rewritten"));
+}
+
+#[test]
+fn test_export_names_dropped_constraints() {
+    let (parent, dir, _) = trigger_eval_fixture();
+    fs::write(
+        dir.join("tests.yml"),
+        "queries:\n- input: both\n  should_match: true\n  min_score: 0.5\n  strength: weak\n- input: plain\n  should_match: false\n",
+    )
+    .unwrap();
+    aigent()
+        .arg("test")
+        .arg(&dir)
+        .arg("--export")
+        .arg(parent.path().join("out.json"))
+        .assert()
+        .success()
+        .stderr(predicate::str::contains(
+            "dropped min_score and strength of \"both\"",
+        ))
+        .stderr(predicate::str::contains("plain").not());
+}
+
+#[test]
+fn test_export_overwrites_only_with_force() {
+    let (parent, dir, _) = trigger_eval_fixture();
+    fs::write(
+        dir.join("tests.yml"),
+        "queries:\n- input: a\n  should_match: true\n",
+    )
+    .unwrap();
+    let out = parent.path().join("out.json");
+    fs::write(&out, "keep").unwrap();
+    aigent()
+        .arg("test")
+        .arg(&dir)
+        .arg("--export")
+        .arg(&out)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("already exists"))
+        .stderr(predicate::str::contains("--force"));
+    assert_eq!(fs::read_to_string(&out).unwrap(), "keep");
+    aigent()
+        .arg("test")
+        .arg(&dir)
+        .arg("--export")
+        .arg(&out)
+        .arg("--force")
+        .assert()
+        .success();
+    assert_eq!(
+        read_json(&out),
+        serde_json::json!([{"query": "a", "should_trigger": true}])
+    );
+}
+
+#[test]
+fn test_modes_are_mutually_exclusive() {
+    let modes: [&[&str]; 4] = [
+        &["--generate"],
+        &["--eval-set", "x.json"],
+        &["--import", "x.json"],
+        &["--export", "x.json"],
+    ];
+    for (i, a) in modes.iter().enumerate() {
+        for b in &modes[i + 1..] {
+            aigent()
+                .arg("test")
+                .args(*a)
+                .args(*b)
+                .assert()
+                .code(2)
+                .stderr(predicate::str::contains("cannot be used with"));
+        }
+    }
+    aigent()
+        .args(["test", "--force"])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("--export"));
+}
+
+#[test]
+fn test_eval_set_modes_take_one_skill() {
+    let (parent, dir, set) = trigger_eval_fixture();
+    for flag in ["--eval-set", "--import", "--export"] {
+        aigent()
+            .arg("test")
+            .args([&dir, &dir])
+            .arg(flag)
+            .arg(&set)
+            .current_dir(parent.path())
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("exactly one skill"));
+    }
+    assert!(!dir.join("tests.yml").exists());
+}
+
+// ── Lexical-unreliable queries (#187) ──────────────────────────────
+
+#[test]
+fn test_flags_near_misses_and_paraphrases_as_lexical_unreliable() {
+    let (_parent, dir, set) = trigger_eval_fixture();
+    let output = aigent()
+        .arg("test")
+        .arg(&dir)
+        .arg("--eval-set")
+        .arg(&set)
+        .args(["--format", "json"])
+        .output()
+        .unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let flagged: Vec<&str> = json["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|result| result["lexical_unreliable"].as_bool().unwrap())
+        .map(|result| result["input"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        flagged,
+        [
+            // Paraphrases: the skill is wanted, but no words overlap.
+            "my landlord sent the lease as a scan, can you get me something i can edit?",
+            "here's what I need:\n- copy the wording of the brochure\n- keep the headings\n\nit's only two pages",
+            // Near-misses: the words overlap, but another tool is wanted.
+            "merge these three PDF files into one, don't touch the text",
+            "convert this Markdown text to a PDF",
+            "extract the text columns from users.csv into a table",
+        ]
+    );
+}
+
+#[test]
+fn test_text_output_marks_lexical_unreliable_and_hints() {
+    let (_parent, dir, set) = trigger_eval_fixture();
+    aigent()
+        .arg("test")
+        .arg(&dir)
+        .arg("--eval-set")
+        .arg(&set)
+        .assert()
+        .code(1)
+        .stderr(predicate::str::is_match(
+            r#"\[FAIL\] "convert this Markdown text to a PDF" \(score: [0-9.]+\) \[lexical-unreliable\]"#,
+        ).unwrap())
+        .stderr(predicate::str::is_match(
+            r#""extract the text from report.pdf" \(score: [0-9.]+\)\r?\n"#,
+        ).unwrap())
+        .stderr(predicate::str::contains(
+            "5 lexical-unreliable: word overlap cannot judge these queries; check these with a model-backed run",
+        ))
+        // The model-backed engine does not exist yet, so no flag is named.
+        .stderr(predicate::str::contains("--engine").not());
+}
