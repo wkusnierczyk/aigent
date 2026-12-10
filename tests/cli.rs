@@ -2024,6 +2024,47 @@ fn test_generate_creates_tests_yml() {
     assert!(content.contains("should_match: false"));
 }
 
+/// `tests.yml` in a downloaded skill may be a link to a file that does not exist yet.
+#[cfg(unix)]
+#[test]
+fn test_generate_does_not_write_through_a_dangling_link() {
+    let (parent, dir) = make_skill_dir(
+        "test-gen-link",
+        "---\nname: test-gen-link\ndescription: Processes documents. Use when handling files.\n---\nBody.\n",
+    );
+    let target = parent.path().join("outside.txt");
+    std::os::unix::fs::symlink(&target, dir.join("tests.yml")).unwrap();
+    aigent()
+        .args(["test", dir.to_str().unwrap(), "--generate"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("already exists"))
+        .stderr(predicate::str::contains("Generated").not());
+    assert!(!target.exists());
+}
+
+/// A FIFO in place of a file must not make `aigent test` wait for a writer.
+#[cfg(unix)]
+#[test]
+fn test_refuses_a_tests_yml_that_is_not_a_regular_file() {
+    let (_parent, dir) = make_skill_dir(
+        "test-fifo",
+        "---\nname: test-fifo\ndescription: Processes documents. Use when handling files.\n---\nBody.\n",
+    );
+    let made = std::process::Command::new("mkfifo")
+        .arg(dir.join("tests.yml"))
+        .status();
+    if !made.is_ok_and(|status| status.success()) {
+        return; // No mkfifo here.
+    }
+    aigent()
+        .args(["test", dir.to_str().unwrap()])
+        .timeout(std::time::Duration::from_secs(30))
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("not a regular file"));
+}
+
 #[test]
 fn test_generate_skips_existing_tests_yml() {
     let (_parent, dir) = make_skill_dir(
@@ -2284,6 +2325,46 @@ fn validate_plugin_codes(path: &Path) -> (bool, Vec<(String, String)>) {
         })
     });
     (output.status.success(), codes.collect())
+}
+
+/// A plugin from an archive may hold a FIFO where a file is expected.
+#[cfg(unix)]
+#[test]
+fn validate_plugin_refuses_a_file_that_is_not_regular() {
+    let (_dir, path) = make_plugin_dir(PLUGIN_MANIFEST);
+    fs::create_dir(path.join("commands")).unwrap();
+    let made = std::process::Command::new("mkfifo")
+        .arg(path.join("commands/wait.md"))
+        .status();
+    if !made.is_ok_and(|status| status.success()) {
+        return; // No mkfifo here.
+    }
+    aigent()
+        .args(["validate-plugin", path.to_str().unwrap()])
+        .timeout(std::time::Duration::from_secs(30))
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("not a regular file"));
+}
+
+/// Folders that cannot be listed must not count as empty.
+#[cfg(unix)]
+#[test]
+fn validate_plugin_fails_on_a_folder_it_cannot_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_dir, path) = make_plugin_dir(PLUGIN_MANIFEST);
+    let agents = path.join("agents");
+    fs::create_dir(&agents).unwrap();
+    fs::write(agents.join("one.md"), "---\nname: one\n---\nBody.\n").unwrap();
+    fs::set_permissions(&agents, fs::Permissions::from_mode(0o000)).unwrap();
+    let stopped = fs::read_dir(&agents).is_err();
+    let (success, codes) = validate_plugin_codes(&path);
+    fs::set_permissions(&agents, fs::Permissions::from_mode(0o755)).unwrap();
+    if !stopped {
+        return; // Run by a user whom permissions do not stop.
+    }
+    assert!(!success);
+    assert_eq!(codes, [("agents".to_string(), "P014".to_string())]);
 }
 
 #[test]
@@ -3918,4 +3999,202 @@ fn query_text_cannot_fake_output_lines() {
         "--export",
         dir.join("out.json").to_str().unwrap(),
     ]));
+}
+
+// ── Rewrites of SKILL.md keep what they do not mean to change ──────
+
+/// The parsed frontmatter and the body of a skill's `SKILL.md`.
+fn parsed_skill(dir: &Path) -> (String, String) {
+    let content = fs::read_to_string(dir.join("SKILL.md")).unwrap();
+    let (map, body) = aigent::parse_frontmatter(&content).unwrap();
+    let mut entries: Vec<String> = map.iter().map(|(k, v)| format!("{k}={v:?}")).collect();
+    entries.sort();
+    (entries.join("\n"), body)
+}
+
+#[test]
+fn fmt_keeps_every_line_of_the_frontmatter() {
+    for frontmatter in [
+        "metadata:\n  tools:\n    - Bash\n#    - Write\n    - Read\nname: keep\ndescription: Does things",
+        "metadata:\n  version: '1'\n# people\n  author: Jane\n  team: Core\nname: keep\ndescription: Does things",
+        "  license: MIT\n  name: keep\n  description: Does things",
+        "allowed-tools:\n- Bash\n- Read\nlicense: MIT\nname: keep\ndescription: Does things",
+        "license: MIT\ndescription: \"Zeta one\nalpha two\"\nname: keep",
+    ] {
+        let (_parent, dir) = make_skill_dir("keep", &format!("---\n{frontmatter}\n---\nBody.\n"));
+        let before = parsed_skill(&dir);
+        aigent()
+            .args(["format", dir.to_str().unwrap()])
+            .assert()
+            .success();
+        assert_eq!(parsed_skill(&dir), before, "{frontmatter}");
+        aigent()
+            .args(["format", "--check", dir.to_str().unwrap()])
+            .assert()
+            .success();
+    }
+}
+
+#[test]
+fn fmt_keeps_the_body_after_a_closing_line_with_trailing_whitespace() {
+    let (_parent, dir) = make_skill_dir(
+        "close-ws",
+        "---\nname: close-ws\ndescription: Does things\n--- \n# Title\nzeta first  \nalpha second\n\n```\ncode   \n\n\n\n\nmore\n```\n---\nmore\n",
+    );
+    aigent()
+        .args(["format", dir.to_str().unwrap()])
+        .assert()
+        .success();
+    assert_eq!(
+        fs::read_to_string(dir.join("SKILL.md")).unwrap(),
+        "---\nname: close-ws\ndescription: Does things\n---\n# Title\nzeta first  \nalpha second\n\n```\ncode   \n\n\n\n\nmore\n```\n---\nmore\n"
+    );
+}
+
+#[test]
+fn fmt_refuses_a_file_it_cannot_check_without_a_panic() {
+    for content in ["---é\n---\nBody\n", "---\nname: [a\n---\nBody\n"] {
+        let (_parent, dir) = make_skill_dir("refused", content);
+        aigent()
+            .args(["format", dir.to_str().unwrap()])
+            .assert()
+            .code(1)
+            .stderr(predicate::str::contains("aigent format:"))
+            .stderr(predicate::str::contains("panicked").not());
+        assert_eq!(fs::read_to_string(dir.join("SKILL.md")).unwrap(), content);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn fmt_goes_on_after_a_file_it_cannot_write() {
+    use std::os::unix::fs::PermissionsExt;
+    let unformatted = "---\ndescription: Does things\nname: a\n---\nBody.\n";
+    let parent = tempdir().unwrap();
+    let (locked, open) = (parent.path().join("a"), parent.path().join("b"));
+    for dir in [&locked, &open] {
+        fs::create_dir(dir).unwrap();
+        fs::write(dir.join("SKILL.md"), unformatted).unwrap();
+    }
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
+    let assert = aigent()
+        .args(["format", locked.to_str().unwrap(), open.to_str().unwrap()])
+        .assert();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    if fs::read_to_string(locked.join("SKILL.md")).unwrap() != unformatted {
+        // Root may write anywhere: nothing to check.
+        return;
+    }
+    assert
+        .code(1)
+        .stderr(predicate::str::contains("aigent format:"))
+        .stderr(predicate::str::contains("Formatted"));
+    assert!(fs::read_to_string(open.join("SKILL.md"))
+        .unwrap()
+        .starts_with("---\nname: a\n"));
+    // No temporary file is left behind.
+    assert_eq!(fs::read_dir(&locked).unwrap().count(), 1);
+    assert_eq!(fs::read_dir(&open).unwrap().count(), 1);
+}
+
+#[test]
+fn apply_fixes_changes_the_frontmatter_and_never_the_body() {
+    let body = "name: Jane DOE wrote this\ndescription: a <div class=x> stays\n";
+    let (_parent, dir) = make_skill_dir(
+        "my-skill",
+        &format!("---\nname : My--Skill  # Owner: Jane DOE\n\"description\": <command> [args] runs a command\n---\n{body}"),
+    );
+    aigent()
+        .args(["validate", dir.to_str().unwrap(), "--apply-fixes"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("Applied 3 fix(es)"));
+    let content = fs::read_to_string(dir.join("SKILL.md")).unwrap();
+    assert!(content.starts_with("---\nname : my-skill  # Owner: Jane DOE\n"));
+    assert!(content.ends_with(&format!("---\n{body}")));
+    let (map, _) = aigent::parse_frontmatter(&content).unwrap();
+    assert_eq!(map["description"].as_str(), Some("[args] runs a command"));
+}
+
+#[test]
+fn apply_fixes_reports_a_field_it_cannot_edit() {
+    let content = "---\n{name: My-Skill, description: Does things}\n---\nBody.\n";
+    let (_parent, dir) = make_skill_dir("my-skill", content);
+    aigent()
+        .args(["validate", dir.to_str().unwrap(), "--apply-fixes"])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("could not apply fixes"))
+        .stderr(predicate::str::contains("Applied").not());
+    assert_eq!(fs::read_to_string(dir.join("SKILL.md")).unwrap(), content);
+}
+
+#[test]
+fn upgrade_apply_refuses_a_header_it_cannot_extend() {
+    for content in [
+        "---\n{name: flow, description: Does things. Use when needed.}\n---\nBody.\n",
+        "---\n  name: flow\n  description: Does things. Use when needed.\n---\nBody.\n",
+    ] {
+        let (_parent, dir) = make_skill_dir("flow", content);
+        aigent()
+            .args([
+                "upgrade",
+                dir.to_str().unwrap(),
+                "--apply",
+                "--format",
+                "json",
+            ])
+            .assert()
+            .code(1)
+            .stdout(predicate::str::contains("applied").not())
+            .stderr(predicate::str::contains("compatibility"));
+        assert_eq!(fs::read_to_string(dir.join("SKILL.md")).unwrap(), content);
+    }
+}
+
+#[test]
+fn upgrade_apply_keeps_crlf_line_endings() {
+    let (_parent, dir) = make_skill_dir(
+        "crlf",
+        "---\r\nname: crlf\r\ndescription: Does things. Use when needed.\r\n---\r\nBody.  \r\n\r\n\r\n\r\nEnd.\r\n",
+    );
+    aigent()
+        .args(["upgrade", dir.to_str().unwrap(), "--apply"])
+        .assert()
+        .success();
+    assert_eq!(
+        fs::read_to_string(dir.join("SKILL.md")).unwrap(),
+        "---\r\nname: crlf\r\ndescription: Does things. Use when needed.\r\ncompatibility: claude-code\r\n---\r\nBody.  \r\n\r\n\r\n\r\nEnd.\r\n"
+    );
+}
+
+#[test]
+fn upgrade_json_says_applied_only_when_the_file_was_written() {
+    let applied = |content: &str| {
+        let (_parent, dir) = make_skill_dir("applied", content);
+        let output = aigent()
+            .args([
+                "upgrade",
+                dir.to_str().unwrap(),
+                "--apply",
+                "--format",
+                "json",
+            ])
+            .output()
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        (
+            json["applied"].clone(),
+            fs::read_to_string(dir.join("SKILL.md")).unwrap() != content,
+        )
+    };
+    // U001 has a fix; U002 (no trigger phrase) is informational only.
+    assert_eq!(
+        applied("---\nname: applied\ndescription: Does things\n---\nBody.\n"),
+        (serde_json::json!(true), true)
+    );
+    assert_eq!(
+        applied("---\nname: applied\ndescription: Does things\ncompatibility: claude-code\n---\nBody.\n"),
+        (serde_json::json!(false), false)
+    );
 }

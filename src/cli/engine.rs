@@ -5,7 +5,8 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use aigent::probe::{
-    catch_interrupt, check_skill, one_line, ClaudeOptions, ClaudeProbe, ProbeQuery, ProbeReport,
+    catch_interrupt, check_queries, check_skill, one_line, ClaudeOptions, ClaudeProbe, ProbeQuery,
+    ProbeReport,
 };
 use aigent::AigentError;
 use clap::{CommandFactory, ValueEnum};
@@ -41,6 +42,9 @@ pub(crate) struct EngineArgs {
     /// With --engine claude: time limit of one trial [default: 60]
     #[arg(long, value_name = "SECONDS", value_parser = clap::value_parser!(u32).range(1..))]
     timeout: Option<u32>,
+    /// With --engine claude: most trials that a run may have [default: 1000]
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
+    max_trials: Option<u32>,
     /// With --engine claude: run in this project, next to its other skills [default: a temporary directory]
     #[arg(long, value_name = "DIR")]
     in_project: Option<PathBuf>,
@@ -56,6 +60,7 @@ impl EngineArgs {
                 ("--workers", self.workers.is_some()),
                 ("--model", self.model.is_some()),
                 ("--timeout", self.timeout.is_some()),
+                ("--max-trials", self.max_trials.is_some()),
                 ("--in-project", self.in_project.is_some()),
             ];
             if let Some((flag, _)) = given.iter().find(|(_, given)| *given) {
@@ -75,6 +80,9 @@ impl EngineArgs {
         }
         if let Some(timeout) = self.timeout {
             options.timeout = Duration::from_secs(timeout.into());
+        }
+        if let Some(max_trials) = self.max_trials {
+            options.max_trials = max_trials as usize;
         }
         options.model = self.model.clone();
         options.project = self.in_project.clone();
@@ -118,7 +126,10 @@ pub(crate) fn run(
     // Before anything is paid for
     let (skills, unusable): (Vec<_>, Vec<_>) = skills
         .into_iter()
-        .map(|(dir, queries)| (check_skill(&dir), dir, queries))
+        .map(|(dir, queries)| {
+            let checked = check_skill(&dir).and_then(|()| check_queries(&queries));
+            (checked, dir, queries)
+        })
         .partition(|(checked, ..)| checked.is_ok());
     for (checked, dir, _) in unusable {
         if let Err(e) = checked {
@@ -130,6 +141,17 @@ pub(crate) fn run(
         if code == 0 {
             eprintln!("{command}: no queries to run");
         }
+        return FAILED;
+    }
+    // The files with the queries decide this number, and they may be somebody else's.
+    let (trials, limit) = (queries.saturating_mul(options.runs), options.max_trials);
+    if trials > limit {
+        eprintln!(
+            "{command}: {trials} trials (queries: {queries}, runs of each: {}) are more than the \
+             limit of {limit}. Each is at least one model call on your Claude plan or API credit. \
+             To run them, pass --max-trials {trials}.",
+            options.runs
+        );
         return FAILED;
     }
     let interrupted = catch_interrupt();

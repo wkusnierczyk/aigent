@@ -4,7 +4,7 @@
 //! structure: file references in the markdown body, script permissions,
 //! reference depth, and nesting depth.
 //!
-//! Structure diagnostics use codes S001–S005. Most are `Severity::Warning`
+//! Structure diagnostics use codes S001–S007. Most are `Severity::Warning`
 //! unless the issue would cause a broken skill at runtime. S005 (symlink
 //! detected) uses `Severity::Info`.
 
@@ -13,7 +13,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::diagnostics::{Diagnostic, Severity, S001, S003, S004, S005, S006};
+use crate::diagnostics::{Diagnostic, Severity, S001, S003, S004, S005, S006, S007};
 use crate::fs_util::{is_regular_dir, is_symlink};
 
 #[cfg(unix)]
@@ -55,6 +55,7 @@ static LINK_RE: LazyLock<Regex> = LazyLock::new(|| {
 /// - S004: Excessive directory nesting depth
 /// - S005: Symlink detected in skill directory (Info)
 /// - S006: Path traversal in reference link
+/// - S007: Folder not checked, because it cannot be read
 ///
 /// # Arguments
 ///
@@ -245,7 +246,9 @@ fn check_nesting_recursive(root: &Path, current: &Path, depth: usize, diags: &mu
             Diagnostic::new(
                 Severity::Warning,
                 S004,
-                format!("excessive nesting depth ({depth} levels): '{relative}'"),
+                format!(
+                    "excessive nesting depth ({depth} levels): '{relative}' (its content is not checked)"
+                ),
             )
             .with_field("structure")
             .with_suggestion(format!(
@@ -277,7 +280,8 @@ fn check_nesting_recursive(root: &Path, current: &Path, depth: usize, diags: &mu
     }
 }
 
-/// S005: Check for symlinks in the skill directory.
+/// S005: Check for symlinks in the skill directory, and S007 for the folders that
+/// cannot be read.
 ///
 /// Walks the directory entries and reports any symlinks found. Symlinks are
 /// an informational finding (not an error) because they can be used to escape
@@ -302,11 +306,29 @@ fn check_symlinks_recursive(
         .strip_prefix(root)
         .is_ok_and(|p| p.starts_with(EVALS_DIR));
     if depth > MAX_NESTING_DEPTH && !in_evals {
+        // S004 names this folder, and says that it is not checked.
         return;
     }
     let entries = match std::fs::read_dir(current) {
         Ok(e) => e,
-        Err(_) => return,
+        Err(e) => {
+            // This walk visits every folder that the other checks read.
+            let relative = current.strip_prefix(root).unwrap_or(current);
+            let name = match relative.display().to_string() {
+                name if name.is_empty() => ".".to_string(),
+                name => name,
+            };
+            diags.push(
+                Diagnostic::new(
+                    Severity::Warning,
+                    S007,
+                    format!("folder not checked, because it cannot be read: '{name}': {e}"),
+                )
+                .with_field("structure")
+                .with_suggestion("Make the folder readable, or remove it from the skill"),
+            );
+            return;
+        }
     };
 
     for entry in entries.flatten() {
@@ -655,6 +677,37 @@ mod tests {
     }
 
     // ── S005: Symlink detected ───────────────────────────────────────
+
+    #[cfg(unix)]
+    #[test]
+    fn s007_unreadable_folder() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_parent, dir) =
+            make_skill("my-skill", "---\nname: my-skill\ndescription: desc\n---\n");
+        let locked = dir.join("references");
+        fs::create_dir(&locked).unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        let stopped = fs::read_dir(&locked).is_err();
+        let diags = validate_structure(&dir);
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        if !stopped {
+            return; // Run by a user whom permissions do not stop.
+        }
+        let found: Vec<_> = diags.iter().filter(|d| d.code == S007).collect();
+        assert_eq!(found.len(), 1, "{diags:?}");
+        assert!(found[0].message.contains("'references'"), "{diags:?}");
+        assert!(found[0].is_warning());
+    }
+
+    #[test]
+    fn s004_says_that_the_folder_is_not_checked() {
+        let (_parent, dir) =
+            make_skill("my-skill", "---\nname: my-skill\ndescription: desc\n---\n");
+        fs::create_dir_all(dir.join("a/b/c")).unwrap();
+        let diags = validate_structure(&dir);
+        let s004 = diags.iter().find(|d| d.code == S004).unwrap();
+        assert!(s004.message.contains("not checked"), "{diags:?}");
+    }
 
     #[cfg(unix)]
     #[test]

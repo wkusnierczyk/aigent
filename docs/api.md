@@ -31,7 +31,7 @@ Full Rust API documentation with examples is published at
 | `LlmSuggestion` | `llm_upgrade` | Suggestion from a model, with the data of its rule (proposed description, example, split) |
 | `SplitFile` | `llm_upgrade` | Reference file proposed by `LlmRule::Structure` (path, what moves there) |
 | `ClaudeProbe` | `probe` | Model-backed trigger probe; each trial is a billed model call |
-| `ClaudeOptions` | `probe` | Its settings (runs, threshold, workers, model, timeout, project, program, cancel flag) |
+| `ClaudeOptions` | `probe` | Its settings (runs, threshold, workers, model, timeout, trial limit, project, program, cancel flag) |
 | `ProbeQuery` | `probe` | Query with its expectation, if any |
 | `ProbeReport` | `probe` | Results of a probe in the shape of `run_eval.py`, with model ID and CLI version |
 | `QueryReport` | `probe` | Trigger rate of one query, with timed-out and failed trials and the other tools called |
@@ -67,10 +67,12 @@ Full Rust API documentation with examples is published at
 | `score_content(&str, &Path) -> ScoreResult` | `scorer` | Score `SKILL.md` text as if it were the file in that directory |
 | `test_skill(&Path, &str) -> Result<TestResult>` | `tester` | Measure the lexical match between a skill and a query |
 | `format_skill(&Path) -> Result<FormatResult>` | `formatter` | Format `SKILL.md` with canonical key order |
-| `format_content(&str) -> Result<String>` | `formatter` | Format `SKILL.md` content string |
+| `format_content(&str) -> Result<String>` | `formatter` | Format `SKILL.md` content string; an error if the result would not parse to the same content |
 | `diff_text(&str, &str, &str, &str) -> String` | `formatter` | Unified diff between two versions of a file's text |
 | `replace_description(&str, &str) -> Result<String>` | `frontmatter` | Replace the `description` value in `SKILL.md` text; every other byte stays |
+| `replace_field(&str, &str, &str) -> Result<String>` | `frontmatter` | Replace the string value of a top-level field in `SKILL.md` text; every other byte stays |
 | `append_field(&str, &str, &str) -> Result<String>` | `frontmatter` | Add a field at the end of the frontmatter; every other byte stays |
+| `replace_file_text(&Path, &str, &str) -> Result<()>` | `fs_util` | Replace a file's text through a temporary file, if it still holds the old text |
 | `assemble_plugin(&[&Path], &AssembleOptions) -> Result<AssembleResult>` | `assembler` | Assemble skills into a plugin |
 | `run_test_suite(&Path) -> Result<TestSuiteResult>` | `test_runner` | Run fixture-based test suite |
 | `generate_fixture(&Path) -> Result<String>` | `test_runner` | Generate template `tests.yml` from skill metadata |
@@ -83,6 +85,7 @@ Full Rust API documentation with examples is published at
 | `trigger_queries(&Path) -> Result<Vec<ProbeQuery>>` | `probe` | Read the queries of a skill's `tests.yml` |
 | `eval_set_queries(&Path) -> Result<Vec<ProbeQuery>>` | `probe` | Read the queries of a trigger eval set |
 | `check_skill(&Path) -> Result<()>` | `probe` | Check that a skill can be probed (no model call) |
+| `check_queries(&[ProbeQuery]) -> Result<()>` | `probe` | Check that no query starts with `/`, which `claude` would take for a command (no model call) |
 | `format_report(&ProbeReport) -> String` | `probe` | Format a probe with expectations as text |
 | `format_rate(&ProbeReport) -> String` | `probe` | Format a probe of one query as text |
 | `one_line(&str) -> String` | `probe` | Escape line breaks and other control characters for text output |
@@ -97,7 +100,7 @@ Full Rust API documentation with examples is published at
 | `fix_cases(&Path) -> CaseFixes` | `evals` | Fix the eval case faults that have one right answer |
 | `detect_conflicts(&[SkillEntry]) -> Vec<Diagnostic>` | `conflict` | Detect cross-skill conflicts |
 | `apply_fixes(&Path, &[Diagnostic]) -> Result<usize>` | `fixer` | Apply automatic fixes |
-| `fix_content(&str, &[Diagnostic]) -> (String, usize)` | `fixer` | Apply automatic fixes to `SKILL.md` text |
+| `fix_content(&str, &[Diagnostic]) -> Result<(String, usize)>` | `fixer` | Apply automatic fixes to `SKILL.md` text; only the fixed values change |
 | `review_skill(&str, &Path, &[LlmRule], &dyn LlmProvider) -> Result<LlmReview>` | `llm_upgrade` | Ask a model for improvements of a skill; checks the answer, writes nothing |
 | `read_skill_text(&Path) -> Result<(PathBuf, String)>` | `llm_upgrade` | Read a skill's `SKILL.md`: its path and text |
 | `write_if_unchanged(&Path, &str, &str) -> Result<()>` | `llm_upgrade` | Write a file only if it still holds the text it was read with |

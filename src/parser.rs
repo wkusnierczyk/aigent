@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use serde_yaml_ng::Value;
@@ -17,21 +18,42 @@ pub(crate) fn exceeds_size_limit(len: u64) -> bool {
     len > MAX_FILE_SIZE
 }
 
-/// Reads a file with a size check, returning an error if the file exceeds 1 MiB.
+/// Reads a regular file of at most 1 MiB as UTF-8.
 ///
-/// This prevents memory exhaustion from maliciously large files.
+/// A symlink is followed, but what it leads to must be a regular file too. A
+/// device, a FIFO or a folder is refused before it is opened, and never more than
+/// the limit is read, whatever size the file system reports: this prevents memory
+/// exhaustion and hangs from files that are not what their name says.
 pub(crate) fn read_file_checked(path: &Path) -> Result<String> {
-    let metadata = std::fs::metadata(path).map_err(|e| AigentError::Parse {
-        message: format!("cannot read {}: {e}", path.display()),
-    })?;
-    if exceeds_size_limit(metadata.len()) {
-        return Err(AigentError::Parse {
-            message: format!("file exceeds 1 MiB size limit: {}", path.display()),
-        });
+    let fail = |why: &dyn std::fmt::Display| AigentError::Parse {
+        message: format!("cannot read {}: {why}", path.display()),
+    };
+    let too_large = || AigentError::Parse {
+        message: format!("file exceeds 1 MiB size limit: {}", path.display()),
+    };
+    let check = |metadata: std::fs::Metadata| {
+        if !metadata.is_file() {
+            return Err(fail(&"not a regular file"));
+        }
+        if exceeds_size_limit(metadata.len()) {
+            return Err(too_large());
+        }
+        Ok(())
+    };
+    // Before opening, because opening a FIFO waits for a writer.
+    check(std::fs::metadata(path).map_err(|e| fail(&e))?)?;
+    let file = std::fs::File::open(path).map_err(|e| fail(&e))?;
+    // Again on the open file, which may no longer be the one checked above.
+    check(file.metadata().map_err(|e| fail(&e))?)?;
+    let mut bytes = Vec::new();
+    // One byte over the limit is enough to know that the file is too large.
+    file.take(MAX_FILE_SIZE + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| fail(&e))?;
+    if exceeds_size_limit(bytes.len() as u64) {
+        return Err(too_large());
     }
-    std::fs::read_to_string(path).map_err(|e| AigentError::Parse {
-        message: format!("cannot read {}: {e}", path.display()),
-    })
+    String::from_utf8(bytes).map_err(|_| fail(&"the file is not valid UTF-8"))
 }
 
 /// Locate SKILL.md in a directory (prefer uppercase over lowercase).
@@ -684,6 +706,59 @@ custom-key: value
             err.to_string().contains("cannot read"),
             "unexpected error message: {err}"
         );
+    }
+
+    #[test]
+    fn read_file_checked_refuses_a_folder() {
+        let dir = tempdir().unwrap();
+        let err = read_file_checked(dir.path()).unwrap_err();
+        assert!(err.to_string().contains("not a regular file"), "{err}");
+    }
+
+    #[test]
+    fn read_file_checked_refuses_invalid_utf8() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("latin1.md");
+        fs::write(&path, [b'a', 0xff, b'b']).unwrap();
+        let err = read_file_checked(&path).unwrap_err();
+        assert!(err.to_string().contains("not valid UTF-8"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_file_checked_follows_a_link_to_a_regular_file() {
+        let dir = tempdir().unwrap();
+        fs::write(dir.path().join("real.md"), "hello").unwrap();
+        let link = dir.path().join("link.md");
+        std::os::unix::fs::symlink("real.md", &link).unwrap();
+        assert_eq!(read_file_checked(&link).unwrap(), "hello");
+    }
+
+    /// A device reports a size of 0 and never ends.
+    #[cfg(unix)]
+    #[test]
+    fn read_file_checked_refuses_a_device() {
+        let dir = tempdir().unwrap();
+        let link = dir.path().join("endless.md");
+        std::os::unix::fs::symlink("/dev/zero", &link).unwrap();
+        for path in [link.as_path(), Path::new("/dev/zero")] {
+            let err = read_file_checked(path).unwrap_err();
+            assert!(err.to_string().contains("not a regular file"), "{err}");
+        }
+    }
+
+    /// Opening a FIFO that nobody writes to would wait forever.
+    #[cfg(unix)]
+    #[test]
+    fn read_file_checked_refuses_a_fifo() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("pipe.md");
+        let made = std::process::Command::new("mkfifo").arg(&path).status();
+        if !made.is_ok_and(|status| status.success()) {
+            return; // No mkfifo here.
+        }
+        let err = read_file_checked(&path).unwrap_err();
+        assert!(err.to_string().contains("not a regular file"), "{err}");
     }
 
     // ── read_body tests ───────────────────────────────────────────────

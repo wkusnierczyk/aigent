@@ -163,6 +163,7 @@ For `probe` and `test`. All but `--engine` are errors without `--engine claude`.
 <tr><th width="280">Flag</th><th>Description</th></tr>
 <tr><td><code>--engine &lt;engine&gt;</code></td><td><code>lexical</code> (default): compare words. <code>claude</code>: ask the model</td></tr>
 <tr><td><code>--in-project &lt;dir&gt;</code></td><td>Run in this project, where the skill competes with the other skills (default: a temporary directory). See <a href="#in-a-project">In a project</a></td></tr>
+<tr><td><code>--max-trials &lt;n&gt;</code></td><td>Most trials (queries × runs, over all skills) that a run may have; with more, it is refused before the first (default 1000). See <a href="#the-skill-and-its-queries-are-untrusted-input">untrusted input</a></td></tr>
 <tr><td><code>--model &lt;model&gt;</code></td><td>Model ID or alias (default: the one set in Claude Code)</td></tr>
 <tr><td><code>--runs &lt;n&gt;</code></td><td>How often to ask each query (default 3)</td></tr>
 <tr><td><code>--threshold &lt;rate&gt;</code></td><td>Trigger rate from which a query counts as triggering the skill, above 0 and up to 1 (default 0.5)</td></tr>
@@ -437,6 +438,26 @@ $ aigent doc skills --recursive --output catalog.md
 Normalizes `SKILL.md` files with canonical YAML key ordering, consistent
 whitespace, and clean formatting. The operation is idempotent — running
 it twice produces no further changes.
+
+What changes:
+
+- The top-level keys of the frontmatter are put in canonical order; each key keeps
+  its value, its comments and its quoting.
+- Trailing whitespace is removed, line endings become LF, runs of three or more blank
+  lines in the body become two, and the file ends with one newline.
+- Two or more trailing spaces after text in the body (a Markdown hard line break)
+  become exactly two, and fenced code blocks are left as they are.
+
+The result is checked before it is written: it must parse to the same frontmatter,
+hold every frontmatter line of the original, and have the same body after the cleanup
+above. Where reordering the keys or removing trailing whitespace would break that (for
+example a value that continues at column 0, or a block scalar with trailing spaces),
+that step is left out. A file whose frontmatter does not parse is not formatted: the
+command reports it and exits 1.
+
+A file is replaced as a whole, through a temporary file beside it, and only if it
+still holds the text that was read. A file that cannot be written is reported, and
+the other files are still formatted.
 
 ```
 $ aigent format my-skill/
@@ -718,6 +739,9 @@ $ aigent test --generate my-skill/
 Generated my-skill/tests.yml
 ```
 
+A skill that has a `tests.yml` is skipped. The file is only ever created, never written
+over, and a symlink of that name is not followed, wherever it leads.
+
 ```yaml
 # Test fixture for my-skill
 # Run with: aigent test my-skill/
@@ -850,8 +874,10 @@ Exported 8 queries to trigger-evals.json
 
 An existing file is not overwritten unless `--force` is given.
 
-aigent reads files of at most 1 MiB. If the result of `--import` or `--export` would be
-larger, nothing is written and the command fails.
+aigent reads regular files of at most 1 MiB, here and in every other command. Anything
+else under the name of a file it reads (a device, a FIFO, a folder, or a symlink to one) is
+refused with `not a regular file`. If the result of `--import`, `--export` or
+`--generate --llm` would be larger than 1 MiB, nothing is written and the command fails.
 
 ### `upgrade` — Detect and apply best-practice improvements
 
@@ -958,8 +984,12 @@ With `--format json`, the output has the same shape as without `--llm`, plus:
 | U007 suggestion | `split` | List of `{"file", "content"}`: the proposed files and what moves there |
 | top level | `llm` | `provider` (with model), `text_cut` (boolean), `discarded_description` (the reason, or `null`) |
 
-With `--llm`, JSON is printed also when there are no suggestions, and `applied` says
-whether the file was written.
+In JSON, `applied` says whether the file was written. With `--llm`, JSON is printed
+also when there are no suggestions.
+
+`--apply` adds the `compatibility` field (U001) and changes nothing else: line endings
+and the body stay as they are. Where the field cannot be added safely (a frontmatter
+in flow style, or indented as a whole), nothing is written and the command fails.
 
 ### `validate` — Check skill directories for specification conformance
 
@@ -977,12 +1007,21 @@ $ aigent validate my-skill/
 (no output — skill is valid)
 ```
 
+`--apply-fixes` fixes a name that is too long, has uppercase letters or repeated
+hyphens (E002, E003, E006), and removes XML/HTML tags from the description (E012).
+Each fix is computed from the parsed value and changes that value only: comments,
+line endings and the body stay as they are. Where a field cannot be edited safely (an
+anchor, a tag, a frontmatter in flow style), nothing is written and a warning says why.
+
 With `--structure` for directory layout checks:
 
 ```
 $ aigent validate skills/aigent-validator --structure
 warning: unexpected metadata field: 'argument-hint'
 ```
+
+A folder of the skill that cannot be read gives a warning (S007), and a folder nested too
+deep (S004) is not looked into: neither passes as checked.
 
 Multiple directories trigger cross-skill conflict detection automatically:
 
@@ -1040,6 +1079,10 @@ files, and scripts that hooks run.
 - Paths in the manifest are relative to the plugin root. As in Claude Code, they must start
   with `./`, exist, and stay inside the plugin (P006, P007, P011, P013). What a symlink brings
   in from outside the plugin is not read, and gives a P011 warning.
+- What was not looked at does not pass: a folder that cannot be read gives an error (P014),
+  and so does a component file that is not a regular file (a FIFO or a device, for example).
+  Agents and commands are searched 10 levels of subfolders deep; a folder below that gives a
+  P014 warning.
 - A `plugin.json` in the plugin root, where `aigent build` wrote it up to 0.8.0, is still
   checked, with a warning (P012): Claude Code ignores it there. A `hooks.json` in the root gives
   a warning too (H012).
@@ -1079,9 +1122,10 @@ evals/totals-orders/prompt.md: unknown key `max_turn` in the settings block
 warning: evals/totals-orders/case.yaml: `max_turns` is ignored by the CLI
 ```
 
-A case is a folder under `evals/`, at any depth, that holds a `prompt.md` or a `case.yaml`.
-`evals/files/` and any `results/`, `mocks/`, `node_modules/`, `.claude/` and `.git/` are
-skipped, and symlinks are not followed.
+A case is a folder under `evals/`, up to 10 levels deep, that holds a `prompt.md` or a
+`case.yaml`. `evals/files/` and any `results/`, `mocks/`, `node_modules/`, `.claude/` and
+`.git/` are skipped, and symlinks are not followed. A folder that cannot be read, or lies
+deeper, gives a T021 warning.
 
 Other tools also keep prompts in an `evals/` folder. When no case has a settings block, a
 `graders/` folder or a `case.yaml`, `check` and `validate-plugin` give a single T022 and
@@ -1123,7 +1167,7 @@ The severity says what the CLI does with the case:
 | T018 | error | A path in the case does not exist or leads out of the case folder, an `add_dirs` entry is not a folder or is one that the CLI refuses (the case itself, `graders`, `mocks`), or a `plugins` entry does not exist or is outside the plugin. Absolute `plugins` paths are not checked |
 | T019 | error | A regex that JavaScript, which the CLI uses, cannot compile |
 | T020 | error | The `TODO:` line of the blank template is still there |
-| T021 | info | A file or folder was not checked because it is a symlink |
+| T021 | info, warning | A file or folder was not checked: it is a symlink (info), or a folder that cannot be read or lies deeper than 10 levels (warning) |
 | T022 | info | The suite was not checked, because nothing in it belongs to the `claude plugin eval` format (only from `check` and `validate-plugin`) |
 
 A settings block or `case.yaml` that is larger than 256 KiB, very deeply nested, or expands
@@ -1225,11 +1269,35 @@ the message of `claude`.
 
 `min_score` and `strength` in `tests.yml` are about word overlap and are ignored.
 
+### The skill and its queries are untrusted input
+
+A skill that you downloaded brings its own files, and its own queries in `tests.yml` or
+in an eval set. aigent treats all of that as input from anybody: it may decide what the
+model is asked, but not what runs on your machine or how much you pay.
+
+- **Files.** `.claude` and `.claude-plugin` directories of the skill are not copied, at
+  any level, because Claude Code reads them as settings, or loads the directory as a
+  plugin with hooks and MCP servers of its own. Symbolic links are not copied either.
+- **Queries.** A query that starts with `/`, also after white space, is refused before
+  the first trial: `claude -p` would take it for a command or for a call of a skill with
+  arguments, and carry it out in your own setup. The run names the query; the skill is
+  left out, as one that cannot be copied is.
+- **Number of trials.** A run of more than 1,000 trials is refused before the first, with
+  exit code 1, because the files decide that number. If you do want that many, pass
+  `--max-trials <n>` with a higher limit. A lower one works too, as a budget.
+- **Trials that cannot trigger.** A skill with `disable-model-invocation` set to `true`,
+  `yes`, `on` or `1` is refused, as the model can never call it and every trial would be
+  paid for nothing.
+
+This limits what the skill can do through aigent. It does not make the skill safe to
+install, and the text of the skill and of its queries still goes to the model.
+
 ### What runs on your machine
 
 - A copy of the skill is installed in a temporary directory, under the name
   `<name>-<8-hex>`, and `claude -p` runs there. `evals/`, `tests.yml`, the eval set,
-  `.git`, `.claude`, `.gitignore`, symbolic links and files over 1 MiB are not copied.
+  `.git`, `.claude`, `.claude-plugin`, `.gitignore`, symbolic links and files over 1 MiB
+  are not copied.
 - Your own Claude Code setup applies as in any session: personal skills, plugins,
   hooks, MCP servers and settings. If the skill is also installed as a personal skill,
   that one is hidden during the trials. One from a plugin cannot be hidden; aigent
@@ -1285,7 +1353,9 @@ $ aigent test my-skill/ --engine claude --in-project ~/dev/my-app
   holds your personal skills, and so is a `.claude` or `.claude/skills` that is a
   symbolic link.
 - `claude -p` does not ask whether you trust the project, and runs its hooks, also if the
-  project has `disableAllHooks`. Use it only with projects you trust.
+  project has `disableAllHooks`. Use it only with projects you trust. The skill under
+  test need not be one of them: see
+  [untrusted input](#the-skill-and-its-queries-are-untrusted-input).
 - **If aigent is killed** (`kill -9`, a crash, a power cut), the copy stays. The next run
   with `--in-project` there, on the same machine, removes it before its first trial and
   says so. It removes only directories that hold the marker file `.aigent-probe` with

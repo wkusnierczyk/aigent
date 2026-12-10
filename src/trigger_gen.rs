@@ -11,7 +11,7 @@ use std::path::Path;
 use crate::builder::llm::LlmProvider;
 use crate::errors::{AigentError, Result};
 use crate::llm::prompt::{delimit_skill, strip_fence};
-use crate::parser::{find_skill_md, read_file_checked};
+use crate::parser::{exceeds_size_limit, find_skill_md, read_file_checked};
 use crate::test_runner::{render_fixture_with_note, TriggerQuery};
 
 /// Fewest queries of each kind an answer must hold to be accepted.
@@ -54,8 +54,9 @@ struct Answer {
 ///
 /// # Errors
 ///
-/// Returns an error if the skill cannot be read, the provider call fails, or
-/// the answer is not strict JSON with enough distinct queries of each kind.
+/// Returns an error if the skill cannot be read, the provider call fails, the
+/// answer is not strict JSON with enough distinct queries of each kind, or the
+/// queries are so long that the file would exceed the 1 MiB that aigent reads.
 pub fn generate_fixture_llm(skill_dir: &Path, provider: &dyn LlmProvider) -> Result<String> {
     let props = crate::read_properties(skill_dir)?;
     let path = find_skill_md(skill_dir).ok_or_else(|| AigentError::Parse {
@@ -65,7 +66,14 @@ pub fn generate_fixture_llm(skill_dir: &Path, provider: &dyn LlmProvider) -> Res
     let user = delimit_skill(&content, MAX_SKILL_CHARS);
     let raw = provider.generate(SYSTEM_PROMPT, &user)?;
     let queries = parse_answer(&raw)?;
-    render_fixture_with_note(&props.name, &queries, Some(NOTE))
+    let yaml = render_fixture_with_note(&props.name, &queries, Some(NOTE))?;
+    // A file that `aigent test` would refuse to read back is of no use.
+    if exceeds_size_limit(yaml.len() as u64) {
+        return Err(AigentError::Build {
+            message: "the model's queries make a tests.yml above the 1 MiB size limit".to_string(),
+        });
+    }
+    Ok(yaml)
 }
 
 fn normalize(q: &str) -> String {
@@ -190,6 +198,19 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         std::fs::write(d.path().join("SKILL.md"), SKILL).unwrap();
         d
+    }
+
+    #[test]
+    fn refuses_queries_too_long_to_read_back() {
+        let d = skill_dir();
+        let long = "x".repeat(200_000);
+        let fake = Fake::ok(&format!(
+            "{{\"should_trigger\":[{}],\"near_miss\":[{}]}}",
+            list(&long, 8),
+            list("other thing", 8)
+        ));
+        let err = generate_fixture_llm(d.path(), &fake).unwrap_err();
+        assert!(err.to_string().contains("1 MiB"), "{err}");
     }
 
     #[test]
