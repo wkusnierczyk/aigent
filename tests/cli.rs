@@ -2507,7 +2507,7 @@ fn validate_plugin_discovers_agents() {
         .assert()
         .failure()
         .stderr(predicate::str::contains("agents/bad.md"))
-        .stderr(predicate::str::contains("`model` is not valid"));
+        .stderr(predicate::str::contains("`model` is not a known value"));
 }
 
 #[test]

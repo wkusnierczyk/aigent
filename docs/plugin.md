@@ -3,6 +3,7 @@
 > Back to [README](../README.md)
 
 - [Skills](#skills)
+- [Hook](#hook)
 - [Plugin installation](#plugin-installation)
 
 This repository is a
@@ -31,10 +32,36 @@ with `*` standing for any text, spaces included, so `Bash(aigent test *)` would 
 approve `aigent test --engine claude` and `aigent test --generate --llm`, which cost
 money or plan usage, and no pattern with a `*` can exclude them. The skill therefore
 approves nothing for `aigent test`: every run shows a permission prompt, and the skill
-tells Claude to ask you first, with the number of calls, before either option. For the
-same reason `aigent-builder` approves only `aigent new` (also with `--no-llm`), `init` and `validate`, not every
-`aigent` command. See
+tells Claude to ask you first, with the number of calls, before either option. See
 [Permissions](https://code.claude.com/docs/en/permissions.md#wildcard-patterns).
+
+### What `aigent-builder` pre-approves
+
+For the same reason `aigent-builder` approves only `aigent --no-llm new`, `aigent init`
+and `aigent validate`, not every `aigent` command:
+
+- `aigent new` without `--no-llm` asks a model provider to write the skill when an API
+  key is set, which costs money. The skill uses `--no-llm` by default; a run without it
+  shows a permission prompt, and the skill tells Claude to say first that it calls a
+  paid provider.
+- `Write` is not pre-approved either: the skill may create or change a file directly
+  (when `aigent` is not installed, or to fix a validation error), and each such change
+  shows a permission prompt, as it does outside the skill.
+
+## Hook
+
+The plugin's `PostToolUse` hook runs after Claude writes or edits a file. It needs `jq`
+and `aigent` on `PATH`, and does nothing without them.
+
+| Edited file | Command |
+|-------------|---------|
+| `SKILL.md` | `aigent validate <skill>` |
+| A file under a skill's `evals/` folder | `aigent validate --evals <skill>` |
+
+- Validation errors (exit status 1) are shown to Claude, which can fix them.
+- Any other failure of `aigent`, such as an installed version too old for `--evals`,
+  is not a finding. The hook then tells you in one line that the file was not checked,
+  with the status and the first line of the output, and lets Claude continue.
 
 ## Plugin installation
 
