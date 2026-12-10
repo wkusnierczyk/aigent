@@ -27,6 +27,17 @@ const MAX_REFERENCE_DEPTH: usize = 1;
 /// Maximum allowed subdirectory nesting depth within a skill directory.
 const MAX_NESTING_DEPTH: usize = 2;
 
+/// Name of the folder, directly under the skill root, that holds eval cases.
+///
+/// Its layout (`evals/<case>/graders/`) is fixed by `claude plugin eval`, so the
+/// nesting limit does not apply inside it; the T-codes cover it instead.
+const EVALS_DIR: &str = "evals";
+
+/// Returns `true` for the `evals` folder directly under the skill root.
+fn is_evals_dir(root: &Path, path: &Path) -> bool {
+    path.parent() == Some(root) && path.file_name().is_some_and(|n| n == EVALS_DIR)
+}
+
 /// Regex for markdown links and images: `[text](path)` and `![alt](path)`.
 ///
 /// Captures the path in group 1. Excludes URLs (http:// or https://) and
@@ -215,7 +226,8 @@ fn check_script_permissions_impl(_dir: &Path) -> Vec<Diagnostic> {
 /// S004: Check for excessive directory nesting depth.
 ///
 /// Walks the directory tree and reports if any subdirectory exceeds
-/// `MAX_NESTING_DEPTH` levels relative to the skill directory root.
+/// `MAX_NESTING_DEPTH` levels relative to the skill directory root. The
+/// `evals` folder directly under the root is exempt.
 fn check_nesting_depth(dir: &Path) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
     check_nesting_recursive(dir, dir, 0, &mut diags);
@@ -257,6 +269,9 @@ fn check_nesting_recursive(root: &Path, current: &Path, depth: usize, diags: &mu
                     continue;
                 }
             }
+            if is_evals_dir(root, &path) {
+                continue;
+            }
             check_nesting_recursive(root, &path, depth + 1, diags);
         }
     }
@@ -275,14 +290,18 @@ fn check_symlinks(dir: &Path) -> Vec<Diagnostic> {
 
 /// Recursive helper for symlink detection.
 ///
-/// Stops recursing when `depth` exceeds [`MAX_NESTING_DEPTH`].
+/// Stops recursing when `depth` exceeds [`MAX_NESTING_DEPTH`], except inside
+/// the `evals` folder directly under the root, which is walked to any depth.
 fn check_symlinks_recursive(
     root: &Path,
     current: &Path,
     depth: usize,
     diags: &mut Vec<Diagnostic>,
 ) {
-    if depth > MAX_NESTING_DEPTH {
+    let in_evals = current
+        .strip_prefix(root)
+        .is_ok_and(|p| p.starts_with(EVALS_DIR));
+    if depth > MAX_NESTING_DEPTH && !in_evals {
         return;
     }
     let entries = match std::fs::read_dir(current) {
@@ -588,6 +607,51 @@ mod tests {
             !diags.iter().any(|d| d.code == S004),
             "hidden directories should be skipped, got: {diags:?}",
         );
+    }
+
+    #[test]
+    fn s004_skips_evals_under_the_root() {
+        let (_parent, dir) =
+            make_skill("my-skill", "---\nname: my-skill\ndescription: desc\n---\n");
+        fs::create_dir_all(dir.join("evals/case/graders/deep")).unwrap();
+
+        let diags = validate_structure(&dir);
+        assert!(
+            !diags.iter().any(|d| d.code == S004),
+            "evals/ is exempt, got: {diags:?}",
+        );
+    }
+
+    #[test]
+    fn s004_still_reports_evals_elsewhere() {
+        let (_parent, dir) =
+            make_skill("my-skill", "---\nname: my-skill\ndescription: desc\n---\n");
+        fs::create_dir_all(dir.join("docs/evals/case/graders")).unwrap();
+        fs::create_dir_all(dir.join("other/b/evals/case")).unwrap();
+
+        let diags = validate_structure(&dir);
+        assert!(
+            diags.iter().any(|d| d.code == S004),
+            "only the top-level evals/ is exempt, got: {diags:?}",
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn s005_symlink_found_deep_inside_evals() {
+        let (_parent, dir) =
+            make_skill("my-skill", "---\nname: my-skill\ndescription: desc\n---\n");
+        let graders = dir.join("evals/case/graders");
+        fs::create_dir_all(&graders).unwrap();
+        fs::write(dir.join("real.txt"), "x").unwrap();
+        std::os::unix::fs::symlink(dir.join("real.txt"), graders.join("link.md")).unwrap();
+
+        let diags = validate_structure(&dir);
+        assert!(
+            diags.iter().any(|d| d.code == S005),
+            "expected S005 inside evals/, got: {diags:?}",
+        );
+        assert!(!diags.iter().any(|d| d.code == S004), "{diags:?}");
     }
 
     // ── S005: Symlink detected ───────────────────────────────────────
