@@ -161,6 +161,8 @@ struct Outcome {
     suggestions: Vec<Suggestion>,
     full_messages: Vec<String>,
     has_full_errors: bool,
+    /// Whether the run changed the file (without `--llm`).
+    written: bool,
     /// Set for runs with `--llm`.
     llm: Option<LlmOutcome>,
 }
@@ -239,6 +241,7 @@ fn report(outcome: &Outcome, apply: bool, some_rules: bool, format: super::Forma
         suggestions,
         full_messages,
         llm,
+        written,
         ..
     } = outcome;
 
@@ -291,7 +294,7 @@ fn report(outcome: &Outcome, apply: bool, some_rules: bool, format: super::Forma
             let json_suggestions: Vec<_> = suggestions.iter().map(Suggestion::to_json).collect();
             let mut json = serde_json::json!({
                 "suggestions": json_suggestions,
-                "applied": llm.as_ref().map_or(apply, |l| l.written),
+                "applied": llm.as_ref().map_or(*written, |l| l.written),
             });
             if !full_messages.is_empty() {
                 json["diagnostics"] = serde_json::json!(full_messages);
@@ -428,7 +431,7 @@ fn run_llm_upgrade(
         diags
     };
     if full {
-        let (fixed, count) = aigent::fix_content(&original, &fixable(&diagnose(&original)));
+        let (fixed, count) = aigent::fix_content(&original, &fixable(&diagnose(&original)))?;
         if count > 0 {
             updated = fixed;
             if apply {
@@ -483,18 +486,6 @@ fn run_llm_upgrade(
     Ok(outcome)
 }
 
-/// Extract frontmatter lines from SKILL.md content (between the `---` delimiters).
-///
-/// Returns the lines without the delimiters.
-fn extract_frontmatter_lines(content: &str) -> Vec<String> {
-    content
-        .lines()
-        .skip(1) // skip opening ---
-        .take_while(|l| l.trim_end() != "---")
-        .map(|l| l.to_string())
-        .collect()
-}
-
 /// Run upgrade analysis on a skill directory.
 ///
 /// Checks for missing best-practice fields and returns structured suggestions.
@@ -529,6 +520,7 @@ fn run_upgrade(
                 let fix_count = aigent::apply_fixes(dir, &fixable)?;
                 if fix_count > 0 {
                     outcome.full_messages.push(fixes_message(fix_count));
+                    outcome.written = true;
                 }
                 // Re-run diagnostics after fixes to get fresh state.
                 diags = aigent::validate(dir);
@@ -546,33 +538,20 @@ fn run_upgrade(
     let body = aigent::read_body(dir)?;
     outcome.suggestions = heuristic_suggestions(&props, &body, rules);
 
-    // Apply upgrades if requested (fix-kind suggestions only).
+    // Apply upgrades if requested. U001 is the only rule with a fix: it adds one
+    // field and leaves every other byte alone, line endings included. An edit
+    // that cannot be made safely is an error, and so is a file that cannot be read.
     if apply
         && outcome
             .suggestions
             .iter()
-            .any(|s| s.kind == SuggestionKind::Fix)
+            .any(|s| s.code == Rule::U001.code())
     {
-        if let Some(path) = aigent::find_skill_md(dir) {
-            if let Ok(content) = std::fs::read_to_string(&path) {
-                if let Ok((raw_map, body)) = aigent::parse_frontmatter(&content) {
-                    let front_lines = extract_frontmatter_lines(&content);
-                    let mut updated_lines = front_lines.clone();
-
-                    // U001: Append compatibility if missing.
-                    if props.compatibility.is_none() && !raw_map.contains_key("compatibility") {
-                        updated_lines.push("compatibility: claude-code".to_string());
-                    }
-
-                    let updated_yaml = updated_lines.join("\n");
-                    let new_content = format!("---\n{updated_yaml}\n---\n{body}");
-                    if new_content != content {
-                        std::fs::write(&path, &new_content)?;
-                        eprintln!("Applied upgrades to {}", super::shown(&path));
-                    }
-                }
-            }
-        }
+        let (path, content) = llm_upgrade::read_skill_text(dir)?;
+        let updated = aigent::frontmatter::append_field(&content, "compatibility", "claude-code")?;
+        aigent::replace_file_text(&path, &content, &updated)?;
+        eprintln!("Applied upgrades to {}", super::shown(&path));
+        outcome.written = true;
     }
 
     Ok(outcome)
