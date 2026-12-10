@@ -58,7 +58,9 @@ pub(crate) fn run(
     cancelled: impl Fn() -> bool,
     mut on_line: impl FnMut(&[u8]) -> bool,
 ) -> std::io::Result<End> {
-    let deadline = Instant::now() + timeout;
+    // No deadline if the time limit is beyond what the clock can hold.
+    let deadline = Instant::now().checked_add(timeout);
+    let in_time = |at: Instant| deadline.is_none_or(|deadline| at <= deadline);
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -72,10 +74,12 @@ pub(crate) fn run(
         if cancelled() {
             return Ok(End::Cancelled);
         }
-        let left = deadline.saturating_duration_since(Instant::now());
+        let left = deadline.map_or(Duration::MAX, |deadline| {
+            deadline.saturating_duration_since(Instant::now())
+        });
         match lines.recv_timeout(left.min(TICK)) {
             // A line counts from when it arrived, however long it waited here.
-            Ok((line, at)) if at <= deadline => {
+            Ok((line, at)) if in_time(at) => {
                 if on_line(&line) {
                     tree.kill();
                     pass_rest(&lines, on_line);
@@ -491,6 +495,24 @@ unsafe extern "system" fn on_console_event(event: u32) -> windows_sys::core::BOO
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_time_limit_that_the_clock_cannot_hold_is_no_limit() {
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command.arg("--list");
+        let mut lines = 0;
+        let end = run(
+            &mut command,
+            Duration::MAX,
+            || false,
+            |_| {
+                lines += 1;
+                false
+            },
+        );
+        assert!(matches!(end, Ok(End::Closed { .. })), "{end:?}");
+        assert!(lines > 0);
+    }
 
     #[test]
     fn long_lines_are_cut_and_the_next_one_is_whole() {

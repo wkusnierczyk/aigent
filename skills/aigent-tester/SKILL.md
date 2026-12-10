@@ -89,7 +89,16 @@ aigent test --generate --llm <skill-directory>                # 1 call per skill
 `--engine claude` takes `tests.yml` or `--eval-set`, not `--generate`, `--import` or
 `--export`. It installs a copy of the skill in a temporary directory. Add
 `--in-project <dir>` to run among a project's other skills, and `--runs <n>` for more
-runs per query. The queries drafted by `--llm` carry a comment saying a model wrote
+runs per query.
+
+The skill under test and its queries are untrusted input to these runs, as they may come
+from anybody. aigent therefore leaves the skill's `.claude` and `.claude-plugin`
+directories out of the copy, refuses a query that starts with `/` (`claude` would run it
+as a command), and refuses a run of more than 1,000 trials. Do not work around a refusal
+by editing the queries or the skill yourself: show it to the user. Pass `--max-trials <n>`
+only when the user has agreed to that number of trials.
+
+The queries drafted by `--llm` carry a comment saying a model wrote
 them: have the user review them before relying on them.
 
 ## Without aigent CLI

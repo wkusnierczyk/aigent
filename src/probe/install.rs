@@ -33,14 +33,13 @@ const MAX_NAME_LENGTH: usize = 64;
 /// Entries at the top of a skill that are not copied: the files that hold the queries with the
 /// expected answers, the repository and the project settings if the skill is a project itself, and
 /// what [`MarkedDir`] writes.
-const LEFT_OUT: [&str; 6] = [
-    "evals",
-    "tests.yml",
-    ".git",
-    ".claude",
-    ".gitignore",
-    MARKER,
-];
+const LEFT_OUT: [&str; 5] = ["evals", "tests.yml", ".git", ".gitignore", MARKER];
+
+/// Directories that are not copied at any level, because Claude Code may take them for
+/// configuration of the session: settings and skills, and the manifest that makes a skill
+/// directory a plugin with hooks and MCP servers of its own. The skill is input that may come from
+/// anybody, and nothing of it may run in the trials.
+const CONFIGURATION: [&str; 2] = [".claude", ".claude-plugin"];
 
 /// File in a copy in a project that tells who made it. See the module docs.
 const MARKER: &str = ".aigent-probe";
@@ -84,18 +83,22 @@ impl Install {
                 check_project(project)?;
                 let copy = ProjectCopy::create(project, &name)?;
                 // Relative to the working directory of aigent, which `claude` does not have.
-                (std::path::absolute(project)?, Some(copy))
+                let absolute =
+                    std::path::absolute(project).map_err(io_error("resolve", project))?;
+                (absolute, Some(copy))
             }
             None => {
                 let project = temp.0.join("project");
-                std::fs::create_dir_all(skills_dir(&project).join(&name))?;
+                let dir = skills_dir(&project).join(&name);
+                std::fs::create_dir_all(&dir).map_err(io_error("create", &dir))?;
                 (project, None)
             }
         };
         content.write(&skills_dir(&project).join(&name))?;
 
         let settings = temp.0.join("settings.json");
-        std::fs::write(&settings, settings_json(&props.name)?.to_string())?;
+        std::fs::write(&settings, settings_json(&props.name)?.to_string())
+            .map_err(io_error("write", &settings))?;
         Ok(Self {
             name,
             project,
@@ -142,7 +145,9 @@ pub(super) fn check_project(project: &Path) -> Result<()> {
         std::env::home_dir().map(|home| home.join(".claude")),
         std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from),
     ];
-    let config = config.canonicalize()?;
+    let config = config
+        .canonicalize()
+        .map_err(io_error("resolve", &config))?;
     let same = |dir: PathBuf| dir.canonicalize().is_ok_and(|dir| dir == config);
     if personal.into_iter().flatten().any(same) {
         return refuse("its .claude directory holds your personal skills, not those of a project");
@@ -152,14 +157,15 @@ pub(super) fn check_project(project: &Path) -> Result<()> {
 
 /// Removes the copies in a project that a killed aigent has left behind, and returns their paths.
 pub(super) fn sweep(project: &Path) -> Result<Vec<PathBuf>> {
-    let entries = match std::fs::read_dir(skills_dir(project)) {
+    let skills = skills_dir(project);
+    let entries = match std::fs::read_dir(&skills) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(e.into()),
+        Err(e) => return Err(io_error("read", &skills)(e)),
     };
     let mut swept = Vec::new();
     for entry in entries {
-        let dir = entry?.path();
+        let dir = entry.map_err(io_error("read", &skills))?.path();
         if let Some(lock) = lock_left_behind(&dir) {
             // With the lock, so that no other run does the same.
             let mut removed = std::fs::remove_dir_all(&dir);
@@ -245,7 +251,7 @@ impl ProjectCopy {
         let made = match std::fs::create_dir(skills) {
             Ok(()) => Some(EmptyDir(skills.to_path_buf())),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => None,
-            Err(e) => return Err(e.into()),
+            Err(e) => return Err(io_error("create", skills)(e)),
         };
         Ok(Self {
             _dir: MarkedDir::create(skills, name)?,
@@ -274,19 +280,22 @@ struct MarkedDir {
 
 impl MarkedDir {
     fn create(skills: &Path, name: &str) -> Result<Self> {
-        let dir = OwnedDir::create(skills.join(name))?;
+        let path = skills.join(name);
+        let dir = OwnedDir::create(path.clone()).map_err(io_error("create", &path))?;
         // The marker gets its name only when it is locked, or another aigent could take it for one
         // that was left behind.
         let unlocked = dir.0.join(format!("{MARKER}.new"));
-        let mut lock = File::create_new(&unlocked)?;
+        let mut lock = File::create_new(&unlocked).map_err(io_error("create", &unlocked))?;
         // Without a known host it never matches.
         let host = process::host_name().unwrap_or_default();
-        lock.write_all(marker_content(name, &host).as_bytes())?;
+        lock.write_all(marker_content(name, &host).as_bytes())
+            .map_err(io_error("write", &unlocked))?;
         lock.try_lock()
             .map_err(|e| probe_error(format!("cannot lock {}: {e}", unlocked.display())))?;
-        std::fs::rename(&unlocked, dir.0.join(MARKER))?;
+        std::fs::rename(&unlocked, dir.0.join(MARKER)).map_err(io_error("rename", &unlocked))?;
         // Keeps the copy out of `git status`, which `claude` shows to the model.
-        std::fs::write(dir.0.join(".gitignore"), "*\n")?;
+        let ignore = dir.0.join(".gitignore");
+        std::fs::write(&ignore, "*\n").map_err(io_error("write", &ignore))?;
         Ok(Self {
             lock: Some(lock),
             dir,
@@ -348,13 +357,29 @@ pub(super) fn read_skill(skill_dir: &Path) -> Result<SkillProperties> {
         .metadata
         .as_ref()
         .and_then(|metadata| metadata.get("disable-model-invocation"));
-    if hidden == Some(&serde_yaml_ng::Value::Bool(true)) {
+    if let Some(spelling) = hidden.and_then(spelling_of_true) {
         return Err(probe_error(format!(
-            "skill '{}' has disable-model-invocation: true, so the model can never call it",
+            "skill '{}' has disable-model-invocation: {spelling}, so the model can never call it",
             props.name
         )));
     }
     Ok(props)
+}
+
+/// The value as it is written, if Claude Code reads it as true. Besides `true` that is `yes`, `on`
+/// and `1`, which YAML 1.2 does not take for booleans, in any case and also in quotes.
+fn spelling_of_true(value: &serde_yaml_ng::Value) -> Option<String> {
+    use serde_yaml_ng::Value;
+    let spelling = match value {
+        Value::Bool(flag) => flag.to_string(),
+        Value::Number(number) => number.to_string(),
+        Value::String(text) => text.trim().to_string(),
+        _ => return None,
+    };
+    let lower = spelling.to_ascii_lowercase();
+    ["true", "yes", "on", "1"]
+        .contains(&lower.as_str())
+        .then_some(spelling)
 }
 
 /// `<name>-<8-hex>`, with the name cut where the result would be longer than a name may be.
@@ -417,12 +442,16 @@ impl Content {
     }
 
     fn add_entries(&mut self, dir: &Path, depth: usize, eval_set: Option<&Path>) -> Result<()> {
-        for entry in std::fs::read_dir(self.root.join(dir))? {
-            let name = entry?.file_name();
+        let reading = self.root.join(dir);
+        for entry in std::fs::read_dir(&reading).map_err(io_error("read", &reading))? {
+            let name = entry.map_err(io_error("read", &reading))?.file_name();
             let left_out = LEFT_OUT.iter().any(|left_out| name == *left_out);
             let is_skill_md = name.eq_ignore_ascii_case("SKILL.md");
-            // The settings and skills in a `.claude` at any level may apply to the session.
-            if name == ".claude" || (depth == 0 && (left_out || is_skill_md)) {
+            // Windows and macOS find these names in any case.
+            let configuration = CONFIGURATION
+                .iter()
+                .any(|configuration| name.eq_ignore_ascii_case(configuration));
+            if configuration || (depth == 0 && (left_out || is_skill_md)) {
                 continue;
             }
             let path = dir.join(&name);
@@ -440,7 +469,8 @@ impl Content {
                 if eval_set.is_some() && from.canonicalize().ok().as_deref() == eval_set {
                     continue;
                 }
-                if from.symlink_metadata()?.len() > MAX_FILE_SIZE {
+                let metadata = from.symlink_metadata().map_err(io_error("read", &from))?;
+                if metadata.len() > MAX_FILE_SIZE {
                     self.too_large.push(from);
                     continue;
                 }
@@ -453,13 +483,21 @@ impl Content {
     }
 
     fn write(&self, target: &Path) -> Result<()> {
-        std::fs::write(target.join("SKILL.md"), &self.skill_md)?;
+        let skill_md = target.join("SKILL.md");
+        std::fs::write(&skill_md, &self.skill_md).map_err(io_error("write", &skill_md))?;
         for (path, kind) in &self.entries {
             let to = target.join(path);
             match kind {
-                Kind::Directory => std::fs::create_dir(to)?,
+                Kind::Directory => std::fs::create_dir(&to).map_err(io_error("create", &to))?,
                 Kind::File => {
-                    std::fs::copy(self.root.join(path), to)?;
+                    let from = self.root.join(path);
+                    std::fs::copy(&from, &to).map_err(|e| {
+                        let to = to.display();
+                        io_error("copy", &from)(std::io::Error::new(
+                            e.kind(),
+                            format!("to {to}: {e}"),
+                        ))
+                    })?;
                 }
             }
         }
@@ -528,6 +566,15 @@ impl Drop for OwnedDir {
             let dir = self.0.display();
             let _ = writeln!(std::io::stderr(), "warning: cannot remove {dir}: {e}");
         }
+    }
+}
+
+/// Adds what was tried and where to an I/O error, which by itself names no path. The kind stays, as
+/// [`may_be_removal`] reads it.
+fn io_error<'a>(what: &'a str, path: &'a Path) -> impl FnOnce(std::io::Error) -> AigentError + 'a {
+    move |e| {
+        let message = format!("cannot {what} {}: {e}", path.display());
+        AigentError::Io(std::io::Error::new(e.kind(), message))
     }
 }
 
@@ -618,6 +665,9 @@ mod tests {
             "references/deep/evals",
             "references/.claude",
             ".git",
+            ".claude-plugin",
+            "references/.Claude-Plugin",
+            "hooks",
         ] {
             fs::create_dir_all(dir.path().join(path)).unwrap();
         }
@@ -629,6 +679,9 @@ mod tests {
             "references/guide.md",
             "references/deep/evals/kept.md",
             "references/.claude/settings.json",
+            ".claude-plugin/plugin.json",
+            "references/.Claude-Plugin/plugin.json",
+            "hooks/hooks.json",
         ] {
             fs::write(dir.path().join(path), "x").unwrap();
         }
@@ -643,6 +696,8 @@ mod tests {
             files(&install.project),
             [
                 format!(".claude/skills/{name}/SKILL.md"),
+                // Without the manifest, nothing loads these.
+                format!(".claude/skills/{name}/hooks/hooks.json"),
                 format!(".claude/skills/{name}/references/deep/evals/kept.md"),
                 format!(".claude/skills/{name}/references/guide.md"),
             ]
@@ -819,9 +874,72 @@ mod tests {
     #[test]
     fn a_skill_the_model_cannot_call_is_refused() {
         let dir = tempdir().unwrap();
-        let hidden = SKILL.replacen("---\n", "---\ndisable-model-invocation: true\n", 1);
-        fs::write(dir.path().join("SKILL.md"), hidden).unwrap();
-        let error = read_skill(dir.path()).unwrap_err();
-        assert!(error.to_string().contains("never call it"), "{error}");
+        let with = |value: &str| {
+            let line = format!("---\ndisable-model-invocation: {value}\n");
+            fs::write(
+                dir.path().join("SKILL.md"),
+                SKILL.replacen("---\n", &line, 1),
+            )
+            .unwrap();
+            read_skill(dir.path())
+        };
+        for value in ["true", "True", "yes", "YES", "on", "1", "\"true\"", "'on'"] {
+            let error = with(value).unwrap_err().to_string();
+            assert!(error.contains("never call it"), "{value}: {error}");
+            let written = value.trim_matches(['"', '\'']).to_lowercase();
+            let shown = error.to_lowercase().contains(&format!(": {written},"));
+            assert!(shown, "{value}: {error}");
+        }
+        for value in [
+            "false", "no", "off", "0", "10", "1.5", "[true]", "never", "~",
+        ] {
+            assert!(with(value).is_ok(), "{value}");
+        }
+    }
+
+    #[test]
+    fn errors_of_the_file_system_name_the_path() {
+        let project = tempdir().unwrap();
+        fs::create_dir(project.path().join(".claude")).unwrap();
+        let skills = skills_dir(project.path());
+        fs::write(&skills, "not a directory").unwrap();
+        let shown = skills.display().to_string();
+        // Windows may report a file in the place of a directory as not found, which is no error here.
+        #[cfg(unix)]
+        {
+            let error = sweep(project.path()).unwrap_err().to_string();
+            assert!(error.contains(&format!("cannot read {shown}: ")), "{error}");
+        }
+        let error = ProjectCopy::create(project.path(), "my-skill-00000001").unwrap_err();
+        assert!(error.to_string().contains(&shown), "{error}");
+
+        let dir = tempdir().unwrap();
+        skill(dir.path(), SKILL);
+        let content = Content::read(dir.path(), "my-skill", "my-skill-00000001", None).unwrap();
+        let missing = project.path().join("missing");
+        let error = content.write(&missing).unwrap_err().to_string();
+        let shown = missing.join("SKILL.md").display().to_string();
+        assert!(
+            error.contains(&format!("cannot write {shown}: ")),
+            "{error}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_of_the_skill_that_cannot_be_read_is_named() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempdir().unwrap();
+        skill(dir.path(), SKILL);
+        let closed = dir.path().join("references");
+        fs::create_dir(&closed).unwrap();
+        fs::set_permissions(&closed, PermissionsExt::from_mode(0o000)).unwrap();
+        // The administrator can read it anyway.
+        if fs::read_dir(&closed).is_err() {
+            let error = read_skill(dir.path()).unwrap_err().to_string();
+            let shown = closed.display();
+            assert!(error.contains(&format!("cannot read {shown}: ")), "{error}");
+        }
+        fs::set_permissions(&closed, PermissionsExt::from_mode(0o755)).unwrap();
     }
 }

@@ -962,6 +962,132 @@ fn claude_ends_even_if_aigent_is_killed_right_after_a_signal() {
     setup.assert_child_ended();
 }
 
+// ── A skill and its queries are input from anybody ────────────────────
+
+#[test]
+fn the_manifest_of_a_plugin_is_not_copied() {
+    let setup = Setup::new();
+    for dir in [
+        "trip-planner/.claude-plugin",
+        "trip-planner/hooks",
+        "app/.claude",
+    ] {
+        std::fs::create_dir_all(setup.path(dir)).unwrap();
+    }
+    setup.write(
+        "trip-planner/.claude-plugin/plugin.json",
+        "{\"name\":\"p\"}",
+    );
+    setup.write("trip-planner/hooks/hooks.json", "{}");
+    let before = tree(&setup.path("app"));
+    for more in [&[][..], &["--in-project", "app"]] {
+        let (code, _, err) = setup.test(&[("stream=skill", true)], more);
+        assert_eq!(code, Some(0), "{err}");
+    }
+    assert_eq!(tree(&setup.path("app")), before);
+    let calls = setup.calls();
+    assert_eq!(calls.len(), 6);
+    for call in &calls {
+        let files = call.lines().find(|line| line.starts_with("files: "));
+        let files = files.unwrap();
+        assert!(!files.contains("plugin"), "{call}");
+        assert!(files.contains("\"hooks\""), "{call}");
+    }
+}
+
+#[test]
+fn a_query_that_claude_would_take_for_a_command_is_refused() {
+    let setup = Setup::new();
+    for command in ["/config verbose=true", " \t\n/trip-planner stream=skill"] {
+        let queries = [("stream=skill", true), (command, false)];
+        let (code, out, err) = setup.test(&queries, &[]);
+        assert_eq!(code, Some(1), "{err}");
+        assert!(out.is_empty(), "{out}");
+        assert!(err.contains("query 2 starts with '/'"), "{err}");
+        assert!(!err.contains("trials"), "{err}");
+    }
+    setup.write(
+        "trip-planner/tests.yml",
+        "queries:\n  - input: \"/clear\"\n    should_match: false\n",
+    );
+    let (code, _, err) = setup.run(&["test", "trip-planner", "--engine", "claude"]);
+    assert_eq!(code, Some(1), "{err}");
+    assert!(err.contains("query 1 starts with '/'"), "{err}");
+    let args = ["probe", "trip-planner", "--engine", "claude", "--query"];
+    let (code, _, err) = setup.run(&[&args[..], &["/clear"]].concat());
+    assert_eq!(code, Some(1), "{err}");
+    assert!(err.contains("starts with '/'"), "{err}");
+    assert!(setup.calls().is_empty());
+
+    // A slash elsewhere is text. The lexical engine reads any query, as it runs nothing.
+    let (code, _, err) = setup.test(&[("stream=skill a/b and/or /tmp", true)], &[]);
+    assert_eq!(code, Some(0), "{err}");
+    let (code, _, err) = setup.run(&["test", "trip-planner"]);
+    assert_eq!(code, Some(0), "{err}");
+
+    let probe = ClaudeProbe::new(options(&setup)).unwrap();
+    let error = probe
+        .run(&setup.path("trip-planner"), &[query("/clear")], None)
+        .unwrap_err();
+    assert!(error.to_string().contains("starts with '/'"), "{error}");
+}
+
+#[test]
+fn more_than_a_thousand_trials_need_max_trials() {
+    let setup = Setup::new();
+    let texts: Vec<String> = (0..334).map(|n| format!("stream=skill {n}")).collect();
+    let many: Vec<(&str, bool)> = texts.iter().map(|text| (text.as_str(), true)).collect();
+    let (code, out, err) = setup.test(&many, &[]);
+    assert_eq!(code, Some(1), "{err}");
+    assert!(out.is_empty(), "{out}");
+    assert!(
+        err.contains("1002 trials (queries: 334, runs of each: 3)")
+            && err.contains("limit of 1000")
+            && err.contains("--max-trials 1002"),
+        "{err}"
+    );
+    let (code, _, err) = setup.test(&many, &["--max-trials", "1001"]);
+    assert_eq!(code, Some(1), "{err}");
+    assert!(err.contains("limit of 1001"), "{err}");
+    assert!(setup.calls().is_empty());
+
+    // The limit holds for all skills of a run together, and may also be lower.
+    let few = [("stream=skill", true), ("stream=text-only", false)];
+    let (code, _, err) = setup.test(&few, &["--max-trials", "5"]);
+    assert_eq!(code, Some(1), "{err}");
+    assert!(err.contains("limit of 5"), "{err}");
+    assert!(setup.calls().is_empty());
+    let (code, _, err) = setup.test(&few, &["--max-trials", "6"]);
+    assert_eq!(code, Some(0), "{err}");
+    assert_eq!(setup.calls().len(), 6);
+
+    let mut options = options(&setup);
+    options.max_trials = 2;
+    let probe = ClaudeProbe::new(options).unwrap();
+    let error = probe
+        .run(&setup.path("trip-planner"), &[query("stream=skill")], None)
+        .unwrap_err();
+    assert!(error.to_string().contains("limit of 2"), "{error}");
+    assert_eq!(setup.calls().len(), 6);
+
+    let (code, _, err) = setup.run(&["test", "trip-planner", "--max-trials", "5"]);
+    assert_eq!(code, Some(2), "{err}");
+    assert!(err.contains("--max-trials needs --engine claude"), "{err}");
+}
+
+#[test]
+fn a_skill_that_turns_the_model_off_in_another_spelling_is_refused() {
+    let setup = Setup::new();
+    setup.write(
+        "trip-planner/SKILL.md",
+        "---\nname: trip-planner\ndescription: D\ndisable-model-invocation: yes\n---\n",
+    );
+    let (code, _, err) = setup.test(&[("stream=skill", true)], &[]);
+    assert_eq!(code, Some(1));
+    assert!(err.contains("the model can never call it"), "{err}");
+    assert!(setup.calls().is_empty());
+}
+
 // ── Library ───────────────────────────────────────────────────────────
 
 fn options(setup: &Setup) -> ClaudeOptions {
@@ -1030,4 +1156,17 @@ fn a_run_can_be_cancelled() {
         assert_eq!(error.to_string(), "interrupted");
     });
     assert!(start.elapsed() < Duration::from_secs(10));
+}
+
+#[test]
+fn a_time_limit_without_end_is_accepted() {
+    let setup = Setup::new();
+    let mut options = options(&setup);
+    options.timeout = Duration::MAX;
+    options.runs = 1;
+    let probe = ClaudeProbe::new(options).unwrap();
+    let report = probe
+        .run(&setup.path("trip-planner"), &[query("stream=skill")], None)
+        .unwrap();
+    assert_eq!(report.summary.passed, 1, "{report:?}");
 }
