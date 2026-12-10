@@ -68,11 +68,21 @@ src/
 ├── test_runner.rs                  # Fixture-based testing (tests.yml)
 ├── trigger_set.rs                  # skill-creator trigger eval sets: run, import, export
 ├── fs_util.rs                      # Symlink-safe filesystem helpers
+├── yaml_guard.rs                   # Limits on untrusted YAML, checked before parsing
 ├── main.rs                         # CLI entry point (clap)
+├── evals/
+│   ├── mod.rs                      # Eval case discovery, EvalCase, public API
+│   ├── parse.rs                    # prompt.md, case.yaml and grader files
+│   ├── rules.rs                    # Rules about folders, settings and paths
+│   ├── graders.rs                  # Rules about graders
+│   ├── fix.rs                      # Fixes for --apply-fixes
+│   ├── js_regex.rs                 # Regexes that JavaScript cannot compile
+│   └── legacy.rs                   # The older evals.json format
 ├── plugin/
 │   ├── mod.rs                      # Plugin module declarations
 │   ├── manifest.rs                 # plugin.json manifest validation
 │   ├── hooks.rs                    # hooks.json validation
+│   ├── layout.rs                   # Where the manifest and the components are
 │   ├── agent.rs                    # Agent file (.md) validation
 │   ├── command.rs                  # Command file (.md) validation
 │   └── cross.rs                    # Cross-component consistency checks
@@ -174,6 +184,10 @@ The `PIN` file next to it names the upstream commit and describes how to update 
 `.github/workflows/drift.yml` runs weekly (Monday, 05:17 UTC) and on demand. It builds aigent,
 clones `anthropics/skills` HEAD, and compares `aigent check` with the snapshot through
 `scripts/drift.sh`. Skills under `excluded` in `expected.json` are ignored.
+
+`aigent check` also checks the eval cases of every skill that has an `evals/` folder (the T-codes
+appear in the same JSON output), so the job needs no separate `validate --evals` step: a skill
+whose cases start to fail shows up as a changed set of codes.
 
 ```bash
 scripts/drift.sh <aigent-binary> <clone-of-anthropics-skills>   # Markdown report on stdout

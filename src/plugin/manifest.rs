@@ -6,8 +6,9 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde::Deserialize;
 
+use super::layout::{self, Entry};
 use crate::diagnostics::{
-    Diagnostic, Severity, P001, P002, P003, P004, P005, P006, P007, P008, P009, P010, P011,
+    Diagnostic, Severity, P001, P002, P003, P004, P005, P008, P009, P010, P012, P013,
 };
 
 /// Regex for valid kebab-case names: lowercase letters, digits, hyphens.
@@ -65,57 +66,30 @@ pub struct PluginManifest {
     pub license: Option<String>,
     /// Search keywords.
     pub keywords: Option<Vec<String>>,
-    /// Custom commands directory path.
-    pub commands: Option<String>,
-    /// Custom agents directory path.
-    pub agents: Option<String>,
-    /// Custom skills directory path.
-    pub skills: Option<String>,
-    /// Custom hooks configuration path.
-    pub hooks: Option<String>,
-    /// MCP server configuration (path string or inline object).
+    /// Command files and folders: a path, a list of paths or a map of commands.
+    pub commands: Option<serde_json::Value>,
+    /// Agent files: a path or a list of paths.
+    pub agents: Option<serde_json::Value>,
+    /// Skill folders: a path or a list of paths.
+    pub skills: Option<serde_json::Value>,
+    /// Hooks: the path of a file, inline hooks, or a list of either.
+    pub hooks: Option<serde_json::Value>,
+    /// MCP servers: the path of a file, inline servers, or a list of either.
     #[serde(rename = "mcpServers")]
     pub mcp_servers: Option<serde_json::Value>,
-    /// Custom output styles path.
+    /// Output styles: a path or a list of paths.
     #[serde(rename = "outputStyles")]
-    pub output_styles: Option<String>,
-    /// LSP server configuration path.
+    pub output_styles: Option<serde_json::Value>,
+    /// LSP servers: the path of a file, inline servers, or a list of either.
     #[serde(rename = "lspServers")]
-    pub lsp_servers: Option<String>,
-}
-
-impl PluginManifest {
-    /// Return path overrides as (field_name, path_value) pairs.
-    fn path_overrides(&self) -> Vec<(&'static str, &str)> {
-        let string_fields: [(&str, &Option<String>); 6] = [
-            ("commands", &self.commands),
-            ("agents", &self.agents),
-            ("skills", &self.skills),
-            ("hooks", &self.hooks),
-            ("outputStyles", &self.output_styles),
-            ("lspServers", &self.lsp_servers),
-        ];
-        let mut result: Vec<(&'static str, &str)> = string_fields
-            .into_iter()
-            .filter_map(|(name, val)| val.as_deref().map(|v| (name, v)))
-            .collect();
-        // mcpServers can be a string (path) or object (inline config); only
-        // treat it as a path override when it's a string.
-        if let Some(serde_json::Value::String(s)) = &self.mcp_servers {
-            result.push(("mcpServers", s.as_str()));
-        }
-        result
-    }
-}
-
-/// Returns `true` if the path contains `..` (parent directory) components.
-fn contains_path_traversal(path_str: &str) -> bool {
-    Path::new(path_str)
-        .components()
-        .any(|c| c == std::path::Component::ParentDir)
+    pub lsp_servers: Option<serde_json::Value>,
 }
 
 /// Validate a `plugin.json` file at the given path.
+///
+/// Component paths are relative to the plugin root: the folder that holds the
+/// manifest, or its parent when that folder is `.claude-plugin/`, where the manifest
+/// belongs.
 ///
 /// Returns a list of diagnostics (errors, warnings, info). Never panics or
 /// fails — parse errors are reported as P001 diagnostics.
@@ -226,50 +200,42 @@ pub fn validate_manifest(path: &Path) -> Vec<Diagnostic> {
         Some(_) => {}
     }
 
-    // P006/P011/P007: path override checks
-    let plugin_dir = path.parent().unwrap_or(Path::new("."));
-    for (field, value) in manifest.path_overrides() {
-        // P006: absolute path
-        if value.starts_with('/') || Path::new(value).is_absolute() {
-            diags.push(
-                Diagnostic::new(
-                    Severity::Error,
-                    P006,
-                    format!("`{field}` uses absolute path: \"{value}\""),
-                )
-                .with_field(field)
-                .with_suggestion("Use a relative path (e.g., \"./my-commands\")"),
-            );
-            continue;
-        }
+    // P012: manifest where Claude Code does not read it
+    let folder = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let is_in_place = folder
+        .parent()
+        .and_then(Path::file_name)
+        .is_some_and(|name| name == layout::MANIFEST_DIR);
+    if !is_in_place {
+        diags.push(
+            Diagnostic::new(
+                Severity::Warning,
+                P012,
+                "Claude Code ignores a plugin.json outside `.claude-plugin/`",
+            )
+            .with_suggestion("Move it to .claude-plugin/plugin.json under the plugin root"),
+        );
+    }
 
-        // P011: path traversal
-        if contains_path_traversal(value) {
-            diags.push(
-                Diagnostic::new(
-                    Severity::Error,
-                    P011,
-                    format!("`{field}` contains path traversal: \"{value}\""),
-                )
-                .with_field(field)
-                .with_suggestion(
-                    "Remove `..` components — paths must stay within the plugin directory",
+    // P006/P007/P011/P013: component paths
+    let root = layout::root_of_manifest(path);
+    for field in layout::FIELDS {
+        for entry in layout::entries(&raw, field) {
+            match entry {
+                Entry::Path(value) => {
+                    diags.extend(layout::check_path(&root, field, value).err());
+                }
+                Entry::Inline(_) => {}
+                Entry::Invalid => diags.push(
+                    Diagnostic::new(
+                        Severity::Error,
+                        P013,
+                        format!("`{}` has a value that Claude Code rejects", field.name),
+                    )
+                    .with_field(field.name)
+                    .with_suggestion(layout::accepted_forms(field)),
                 ),
-            );
-            continue;
-        }
-
-        // P007: path does not exist
-        let resolved = plugin_dir.join(value);
-        if !resolved.exists() {
-            diags.push(
-                Diagnostic::new(
-                    Severity::Error,
-                    P007,
-                    format!("`{field}` path does not exist: \"{value}\""),
-                )
-                .with_field(field),
-            );
+            }
         }
     }
 
@@ -277,8 +243,11 @@ pub fn validate_manifest(path: &Path) -> Vec<Diagnostic> {
     scan_credentials(&raw, &mut diags, &mut Vec::new());
 
     // P009: insecure MCP server URLs
-    if let Some(obj) = raw.get("mcpServers").and_then(|v| v.as_object()) {
-        for (server_name, config) in obj {
+    for entry in layout::entries(&raw, &layout::MCP_SERVERS) {
+        let Entry::Inline(servers) = entry else {
+            continue;
+        };
+        for (server_name, config) in servers.as_object().into_iter().flatten() {
             if let Some(url) = config.get("url").and_then(|u| u.as_str()) {
                 let url_lower = url.to_ascii_lowercase();
                 if url_lower.starts_with("http://") || url_lower.starts_with("ws://") {
@@ -368,6 +337,7 @@ fn scan_credentials(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::diagnostics::{P006, P007, P011};
     use std::fs;
     use tempfile::tempdir;
 
@@ -491,6 +461,64 @@ mod tests {
         fs::write(&path, r#"{ "name": "test", "commands": "./my-commands" }"#).unwrap();
         let diags = validate_manifest(&path);
         assert!(!diags.iter().any(|d| d.code == P007));
+    }
+
+    #[test]
+    fn paths_are_relative_to_the_plugin_root() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir(root.join("commands")).unwrap();
+        fs::create_dir(root.join(".claude-plugin")).unwrap();
+        fs::create_dir(root.join(".claude-plugin/inner")).unwrap();
+        let path = root.join(".claude-plugin/plugin.json");
+        let codes = |commands: &str| -> Vec<_> {
+            let json = format!(r#"{{ "name": "test", "commands": "{commands}" }}"#);
+            fs::write(&path, json).unwrap();
+            let diags = validate_manifest(&path);
+            let errors = diags.into_iter().filter(Diagnostic::is_error);
+            errors.map(|d| d.code).collect()
+        };
+        assert!(codes("./commands").is_empty());
+        assert_eq!(codes("./inner"), [P007]);
+        // The root is no reason to allow `..`.
+        assert_eq!(codes("../commands"), [P011]);
+        assert_eq!(codes("./.claude-plugin/../commands"), [P011]);
+    }
+
+    #[test]
+    fn misplaced_manifest_p012() {
+        let (_dir, path) = write_manifest(r#"{ "name": "test" }"#);
+        let diags = validate_manifest(&path);
+        assert!(diags.iter().any(|d| d.code == P012 && d.is_warning()));
+
+        let dir = path.parent().unwrap().join(".claude-plugin");
+        fs::create_dir(&dir).unwrap();
+        fs::rename(&path, dir.join("plugin.json")).unwrap();
+        let diags = validate_manifest(&dir.join("plugin.json"));
+        assert!(!diags.iter().any(|d| d.code == P012));
+    }
+
+    #[test]
+    fn every_component_form_accepted() {
+        let dir = tempdir().unwrap();
+        fs::write(dir.path().join("a.md"), "").unwrap();
+        let path = dir.path().join("plugin.json");
+        let json = r#"{
+            "name": "test",
+            "commands": { "a": { "source": "./a.md" }, "b": { "content": "Hi" } },
+            "agents": ["./a.md"],
+            "skills": ["."],
+            "hooks": [{ "Stop": [] }],
+            "mcpServers": ["https://example.com/a.mcpb", { "s": { "url": "http://example.com" } }],
+            "lspServers": { "s": {} }
+        }"#;
+        fs::write(&path, json).unwrap();
+        let diags = validate_manifest(&path);
+        assert!(!diags.iter().any(Diagnostic::is_error), "{diags:?}");
+        assert!(diags.iter().any(|d| d.code == P009));
+
+        fs::write(&path, r#"{ "name": "test", "agents": 3 }"#).unwrap();
+        assert!(validate_manifest(&path).iter().any(|d| d.code == P013));
     }
 
     #[test]

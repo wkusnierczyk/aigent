@@ -12,6 +12,7 @@ pub(crate) fn run_watch_mode(
     _format: super::Format,
     target: super::Target,
     structure: bool,
+    evals: bool,
     recursive: bool,
     apply_fixes: bool,
 ) {
@@ -27,7 +28,7 @@ pub(crate) fn run_watch_mode(
     let target_val: ValidationTarget = target.into();
 
     // Run initial validation.
-    run_validation_pass(&dirs, target_val, structure, apply_fixes);
+    run_validation_pass(&dirs, target_val, structure, evals, apply_fixes);
 
     // Set up file watcher.
     let (tx, rx) = mpsc::channel();
@@ -77,7 +78,7 @@ pub(crate) fn run_watch_mode(
                 for w in &disc_warnings {
                     eprintln!("warning: {}: {}", w.path.display(), w.message);
                 }
-                run_validation_pass(&dirs, target_val, structure, apply_fixes);
+                run_validation_pass(&dirs, target_val, structure, evals, apply_fixes);
 
                 last_run = Instant::now();
 
@@ -97,6 +98,7 @@ fn run_validation_pass(
     dirs: &[PathBuf],
     target: ValidationTarget,
     structure: bool,
+    evals: bool,
     apply_fixes: bool,
 ) {
     let mut total_errors = 0;
@@ -114,8 +116,15 @@ fn run_validation_pass(
             }
         }
 
+        if evals && apply_fixes {
+            super::fix_eval_cases(dir);
+        }
+
         if structure {
             diags.extend(aigent::validate_structure(dir));
+        }
+        if evals {
+            diags.extend(aigent::validate_cases(dir));
         }
 
         let has_errors = diags.iter().any(|d| d.is_error());
