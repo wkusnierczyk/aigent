@@ -2,11 +2,13 @@ use std::path::PathBuf;
 
 use aigent::diagnostics::{Diagnostic, ValidationTarget};
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn run(
     skill_dirs: Vec<PathBuf>,
     format: super::Format,
     target: super::Target,
     structure: bool,
+    evals: bool,
     recursive: bool,
     apply_fixes: bool,
     watch: bool,
@@ -19,6 +21,7 @@ pub(crate) fn run(
             format,
             target,
             structure,
+            evals,
             recursive,
             apply_fixes,
         );
@@ -70,6 +73,11 @@ pub(crate) fn run(
         // Append structure checks if requested.
         if structure {
             diags.extend(aigent::validate_structure(dir));
+        }
+
+        // Append eval case checks if requested.
+        if evals {
+            diags.extend(aigent::validate_cases(dir));
         }
 
         all_diags.push((dir.clone(), diags));

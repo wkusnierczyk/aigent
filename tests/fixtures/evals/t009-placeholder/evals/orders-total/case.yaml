@@ -1,0 +1,3 @@
+schema_version: "1.1"
+name: orders-total
+expected_outcome: The reply gives 30.

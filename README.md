@@ -122,6 +122,9 @@ aigent validate --structure
 # Or specify a path explicitly
 aigent validate my-skill/ --structure
 
+# Check the skill's eval cases (the `claude plugin eval` layout)
+aigent validate my-skill/ --evals
+
 # Run validate + semantic quality checks
 aigent check my-skill/
 
@@ -359,14 +362,15 @@ Features in `aigent` that go beyond the specification and reference implementati
 | Skill-to-plugin assembly | Package skill directories into a Claude Code plugin with `plugin.json` manifest |
 | Skill upgrade | Detect and apply best-practice upgrades with `--full` mode (validate + lint + fix + upgrade) |
 | Unified check command | `check` = validate + semantic lint; `--no-validate` for lint-only |
-| Directory structure validation | Check for missing references, script permissions, nesting depth |
+| Directory structure validation | Check for missing references, script permissions, nesting depth (the top-level `evals/` folder is exempt) |
+| Eval case validation | Check the `evals/` folders that `claude plugin eval` runs, with [codes T001 to T022](docs/cli.md#eval-case-checks), before a run costs anything |
 | Cross-skill conflict detection | Name collisions, description similarity, token budget analysis |
 | Documentation generation | Markdown skill catalog with diff-aware output |
 | Watch mode | Continuous validation on filesystem changes (optional `notify` feature) |
 | Multi-format prompt output | XML, JSON, YAML, Markdown prompt generation |
 | Multi-format validation output | Text and JSON diagnostic output |
 | Token budget estimation | Per-skill and total token usage reporting |
-| Plugin ecosystem validation | Validate full plugin directories: manifest, hooks, agents, commands, skills, cross-component |
+| Plugin ecosystem validation | Validate full plugin directories: manifest, hooks, agents, commands, skills, eval cases, cross-component |
 | Claude Code plugin | Hybrid skills that work with or without the CLI installed |
 
 ## CLI reference
