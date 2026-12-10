@@ -43,10 +43,11 @@
 //! # A run that is stopped
 //!
 //! A run stops early when it is cancelled, when its first trials all fail the same way, and when
-//! [`GIVE_UP_IN_A_ROW`] trials in a row are refused by the API with the same status (401, 403 or
-//! 429: no key, no access, or a usage limit). If a trial was decided by then,
-//! [`ClaudeProbe::run`] still returns a report: it is marked [`ProbeReport::incomplete`] and holds
-//! the trials that had finished, because they were paid for.
+//! [`GIVE_UP_IN_A_ROW`](crate::probe::GIVE_UP_IN_A_ROW) trials in a row are refused by the API
+//! with the same status (401, 403 or 429: no key, no access, or a usage limit). If a trial was
+//! decided by then, [`ClaudeProbe::run`](crate::probe::ClaudeProbe::run) still returns a report: it
+//! is marked [`ProbeReport::incomplete`](crate::probe::ProbeReport::incomplete) and holds the
+//! trials that had finished, because they were paid for.
 //!
 //! # What is left behind
 //!
