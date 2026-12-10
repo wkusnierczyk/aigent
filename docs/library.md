@@ -8,6 +8,12 @@ use std::path::Path;
 // Validate a skill directory
 let errors = aigent::validate(Path::new("my-skill"));
 
+// Check the skill's eval cases (the `claude plugin eval` layout)
+let eval_diags = aigent::validate_cases(Path::new("my-skill"));
+
+// Fix the eval case faults that have one right answer
+let fixes = aigent::fix_cases(Path::new("my-skill"));
+
 // Read skill properties
 let props = aigent::read_properties(Path::new("my-skill")).unwrap();
 
@@ -16,6 +22,10 @@ let xml = aigent::to_prompt(&[Path::new("skill-a"), Path::new("skill-b")]);
 
 // Format a SKILL.md
 let result = aigent::format_skill(Path::new("my-skill")).unwrap();
+
+// Run a skill-creator trigger eval set, or merge it into tests.yml
+let suite = aigent::run_eval_set(Path::new("my-skill"), Path::new("trigger-evals.json")).unwrap();
+let import = aigent::import_eval_set(Path::new("my-skill"), Path::new("trigger-evals.json")).unwrap();
 
 // Assemble skills into a plugin
 let opts = aigent::AssembleOptions {
@@ -36,7 +46,8 @@ let spec = aigent::SkillSpec {
 let result = aigent::build_skill(&spec).unwrap();
 
 // Validate a plugin directory (manifest, hooks, agents, commands, skills)
-let manifest_diags = aigent::validate_manifest(Path::new("my-plugin/plugin.json"));
-let hooks_diags = aigent::validate_hooks(Path::new("my-plugin/hooks.json"));
+let layout = aigent::PluginLayout::read(Path::new("my-plugin"));
+let manifest_diags = layout.manifest.map(|file| aigent::validate_manifest(&file.path));
+let hooks_diags: Vec<_> = layout.hooks.iter().map(|file| aigent::validate_hooks(&file.path)).collect();
 let cross_diags = aigent::validate_cross_component(Path::new("my-plugin"));
 ```

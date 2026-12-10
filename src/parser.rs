@@ -8,7 +8,14 @@ use crate::fs_util::is_regular_file;
 use crate::models::SkillProperties;
 
 /// Maximum file size for SKILL.md and related files (1 MiB).
-const MAX_FILE_SIZE: u64 = 1_048_576;
+pub(crate) const MAX_FILE_SIZE: u64 = 1_048_576;
+
+/// Returns `true` if a file of `len` bytes is too large for [`read_file_checked`].
+///
+/// Code that writes a file for aigent to read later checks this first.
+pub(crate) fn exceeds_size_limit(len: u64) -> bool {
+    len > MAX_FILE_SIZE
+}
 
 /// Reads a file with a size check, returning an error if the file exceeds 1 MiB.
 ///
@@ -17,7 +24,7 @@ pub(crate) fn read_file_checked(path: &Path) -> Result<String> {
     let metadata = std::fs::metadata(path).map_err(|e| AigentError::Parse {
         message: format!("cannot read {}: {e}", path.display()),
     })?;
-    if metadata.len() > MAX_FILE_SIZE {
+    if exceeds_size_limit(metadata.len()) {
         return Err(AigentError::Parse {
             message: format!("file exceeds 1 MiB size limit: {}", path.display()),
         });
@@ -57,6 +64,9 @@ pub fn find_skill_md(dir: &Path) -> Option<PathBuf> {
 /// - `AigentError::Parse` if the content does not start with `---`, the closing
 ///   `---` delimiter is missing, the YAML parses to a non-mapping value, or a
 ///   mapping key is not a string.
+/// - `AigentError::Parse` if the YAML is larger than 256 KiB, too many brackets or
+///   expands to too much data through aliases. It is then not parsed, because that
+///   could take minutes or gigabytes.
 /// - `AigentError::Yaml` if the YAML between delimiters has syntax errors
 ///   (propagated naturally via `?` to preserve line/column info).
 pub fn parse_frontmatter(content: &str) -> Result<(HashMap<String, Value>, String)> {
@@ -92,6 +102,10 @@ pub fn parse_frontmatter(content: &str) -> Result<(HashMap<String, Value>, Strin
         .take(yaml_end_line - 1)
         .collect::<Vec<_>>()
         .join("\n");
+
+    crate::yaml_guard::check(&yaml_str).map_err(|why| AigentError::Parse {
+        message: format!("frontmatter {why}"),
+    })?;
 
     // The `?` operator converts serde_yaml_ng::Error → AigentError::Yaml via #[from].
     let parsed: Value = serde_yaml_ng::from_str(&yaml_str)?;
@@ -582,6 +596,33 @@ custom-key: value
         let dir = write_skill_md(content);
         let props = read_properties(dir.path()).unwrap();
         assert!(props.metadata.is_none());
+    }
+
+    #[test]
+    fn costly_frontmatter_is_not_parsed() {
+        let deep = format!("a: {}", "[".repeat(100_000));
+        let aliases = format!(
+            "a: &a [{}]\nb: [{}]",
+            "1,".repeat(10_000),
+            "*a,".repeat(10_000)
+        );
+        let large = format!("a: {}", "x ".repeat(200_000));
+        for (yaml, why) in [
+            (deep, "too many brackets"),
+            (aliases, "too much data"),
+            (large, "larger than 256 KiB"),
+        ] {
+            let content = format!("---\nname: x\n{yaml}\n---\nBody\n");
+            let err = parse_frontmatter(&content).unwrap_err();
+            assert!(matches!(err, AigentError::Parse { .. }), "{err}");
+            assert!(err.to_string().contains(why), "{err}");
+        }
+    }
+
+    #[test]
+    fn brackets_in_the_body_do_not_count() {
+        let content = format!("---\nname: x\n---\n{}", "[".repeat(1000));
+        assert!(parse_frontmatter(&content).is_ok());
     }
 
     // ── read_file_checked tests ───────────────────────────────────────

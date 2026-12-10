@@ -111,10 +111,13 @@ enum Commands {
         /// Run directory structure checks
         #[arg(long)]
         structure: bool,
+        /// Check the eval cases under evals/ (the `claude plugin eval` layout)
+        #[arg(long)]
+        evals: bool,
         /// Discover skills recursively
         #[arg(long)]
         recursive: bool,
-        /// Apply automatic fixes for fixable issues
+        /// Apply automatic fixes for fixable issues (with --evals, also in eval cases)
         #[arg(long)]
         apply_fixes: bool,
         /// Watch for changes and re-validate (requires 'watch' feature)
@@ -142,7 +145,7 @@ enum Commands {
         /// Discover skills recursively
         #[arg(long)]
         recursive: bool,
-        /// Apply automatic fixes for fixable issues
+        /// Apply automatic fixes for fixable issues, also in eval cases
         #[arg(long)]
         apply_fixes: bool,
     },
@@ -249,9 +252,11 @@ enum Commands {
         /// Discover skills recursively
         #[arg(long)]
         recursive: bool,
-        /// Generate a starter tests.yml for skills that lack one
-        #[arg(long)]
-        generate: bool,
+        #[command(flatten)]
+        mode: test::Mode,
+        /// Let --export overwrite an existing file
+        #[arg(long, requires = "export")]
+        force: bool,
     },
     /// Check a skill for upgrade opportunities
     Upgrade {
@@ -318,6 +323,7 @@ pub fn run(cli: Cli) {
             format,
             target,
             structure,
+            evals,
             recursive,
             apply_fixes,
             watch,
@@ -326,6 +332,7 @@ pub fn run(cli: Cli) {
             format,
             target,
             structure,
+            evals,
             recursive,
             apply_fixes,
             watch,
@@ -383,8 +390,9 @@ pub fn run(cli: Cli) {
             skill_dirs,
             format,
             recursive,
-            generate,
-        }) => test::run(skill_dirs, format, recursive, generate),
+            mode,
+            force,
+        }) => test::run(skill_dirs, format, recursive, mode, force),
         Some(Commands::Upgrade {
             skill_dir,
             apply,
@@ -465,4 +473,26 @@ fn resolve_dirs(
         }
     }
     (dirs, warnings)
+}
+
+/// Fix the eval cases of a skill (`--apply-fixes`), and report each change on stderr:
+/// some of them add files.
+fn fix_eval_cases(dir: &std::path::Path) {
+    let fixes = aigent::fix_cases(dir);
+    if !fixes.applied.is_empty() {
+        let count = fixes.applied.len();
+        eprintln!(
+            "Applied {count} fix(es) to eval cases in {}:",
+            dir.display()
+        );
+        for fix in &fixes.applied {
+            eprintln!("  {fix}");
+        }
+    }
+    if let Some(reason) = &fixes.skipped {
+        eprintln!("note: {reason}");
+    }
+    for failure in &fixes.failed {
+        eprintln!("warning: could not apply a fix: {failure}");
+    }
 }
