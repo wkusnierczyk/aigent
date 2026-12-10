@@ -31,6 +31,8 @@ pub mod conflict;
 pub mod diagnostics;
 /// Error types for skill operations.
 pub mod errors;
+/// Eval case folder validation: the test cases `claude plugin eval` runs.
+pub mod evals;
 /// Auto-fix application for fixable diagnostics.
 pub mod fixer;
 /// SKILL.md formatting: canonical key ordering and markdown cleanup.
@@ -55,8 +57,12 @@ pub mod structure;
 pub mod test_runner;
 /// Skill tester and previewer for evaluation-driven development.
 pub mod tester;
+/// Trigger eval sets: run, import and export skill-creator's query lists.
+pub mod trigger_set;
 /// Skill directory and metadata validator.
 pub mod validator;
+/// Limits on untrusted YAML, checked before it is parsed.
+pub(crate) mod yaml_guard;
 
 // Re-export key types at crate root for convenience.
 pub use assembler::{assemble_plugin, AssembleOptions, AssembleResult, AssembleWarning};
@@ -65,6 +71,10 @@ pub use conflict::{detect_conflicts, detect_conflicts_with_threshold};
 pub use diagnostics::{Diagnostic, Severity, ValidationTarget};
 #[doc(inline)]
 pub use errors::{AigentError, Result};
+pub use evals::{
+    check_cases, discover_cases, fix_cases, parse_case, validate_case, validate_cases,
+    validate_plugin_cases, CaseFixes, EvalCase,
+};
 pub use fixer::apply_fixes;
 pub use formatter::{diff_skill, format_content, format_skill, FormatResult};
 pub use fs_util::is_regular_file;
@@ -76,8 +86,8 @@ pub use parser::{
     CLAUDE_CODE_KEYS, KNOWN_KEYS,
 };
 pub use plugin::{
-    validate_agent, validate_command, validate_cross_component, validate_hooks, validate_manifest,
-    PluginManifest,
+    validate_agent, validate_command, validate_cross_component, validate_hook_events,
+    validate_hooks, validate_manifest, PluginFile, PluginLayout, PluginManifest,
 };
 pub use prompt::{
     collect_skills, collect_skills_verbose, estimate_tokens, format_budget, format_entries,
@@ -90,6 +100,10 @@ pub use test_runner::{
     TestSuiteResult,
 };
 pub use tester::{test_skill, TestResult};
+pub use trigger_set::{
+    export_eval_set, import_eval_set, run_eval_set, DroppedConstraint, ExportResult,
+    ImportConflict, ImportResult,
+};
 pub use validator::{
     discover_skills, discover_skills_verbose, known_keys_for, validate, validate_metadata,
     validate_metadata_with_target, validate_with_target, DiscoveryWarning,

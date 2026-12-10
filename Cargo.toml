@@ -1,6 +1,6 @@
 [package]
 name = "aigent"
-version = "0.7.1"
+version = "0.9.0"
 edition = "2021"
 license = "Apache-2.0"
 description = "A library, CLI, and Claude plugin for managing agent skill definitions"
@@ -8,6 +8,8 @@ repository = "https://github.com/wkusnierczyk/aigent"
 authors = ["Wacław Kuśnierczyk"]
 keywords = ["ai", "agent", "skills", "claude", "llm"]
 categories = ["command-line-utilities", "development-tools"]
+# Not needed to build the crate. The test targets read the fixtures, so they go too.
+exclude = ["/.claude", "/.github", "/graphics", "/tests"]
 
 [lib]
 name = "aigent"

@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use assert_cmd::cargo::cargo_bin_cmd;
 use assert_cmd::Command;
@@ -1186,7 +1186,7 @@ fn doc_recursive_discovers_nested_skills() {
 // ── M12: test subcommand ─────────────────────────────────────────
 
 #[test]
-fn probe_skill_shows_activation_status() {
+fn probe_skill_shows_lexical_match_status() {
     let (_parent, dir) = make_skill_dir(
         "test-skill-activate",
         "---\nname: test-skill-activate\ndescription: Processes PDF files and extracts text. Use when working with PDF documents.\n---\nBody.\n",
@@ -1200,7 +1200,7 @@ fn probe_skill_shows_activation_status() {
         ])
         .assert()
         .success()
-        .stdout(predicate::str::contains("Activation:"))
+        .stdout(predicate::str::contains("Lexical match:"))
         .stdout(predicate::str::contains("STRONG"));
 }
 
@@ -1243,6 +1243,8 @@ fn probe_skill_json_format() {
     let stdout = String::from_utf8(output.stdout).unwrap();
     let json: serde_json::Value = serde_json::from_str(&stdout).unwrap();
     assert_eq!(json["name"], "test-json");
+    assert_eq!(json["lexical_match"], "Strong");
+    assert!(json.get("activation").is_none());
     assert!(json["estimated_tokens"].as_u64().unwrap() > 0);
 }
 
@@ -1266,10 +1268,10 @@ fn probe_wraps_long_description_aligned() {
         desc_lines.len() > 1,
         "expected wrapped description, got: {desc_lines:?}",
     );
-    // Continuation lines must be indented to value column (14 spaces).
+    // Continuation lines must be indented to value column (16 spaces).
     for line in &desc_lines[1..] {
         assert!(
-            line.starts_with("              "),
+            line.starts_with("                "),
             "continuation line not aligned: {line:?}",
         );
     }
@@ -1591,7 +1593,7 @@ fn to_prompt_alias_works() {
 }
 
 #[test]
-fn probe_command_shows_activation() {
+fn probe_command_shows_lexical_match() {
     let (_parent, dir) = make_skill_dir(
         "processing-pdf-files",
         "---\nname: processing-pdf-files\ndescription: Processes PDF files and generates reports. Use when working with documents.\n---\nBody.\n",
@@ -1605,7 +1607,7 @@ fn probe_command_shows_activation() {
         ])
         .assert()
         .success()
-        .stdout(predicate::str::contains("Activation:"));
+        .stdout(predicate::str::contains("Lexical match:"));
 }
 
 #[test]
@@ -1619,7 +1621,7 @@ fn probe_defaults_to_current_dir() {
         .current_dir(&dir)
         .assert()
         .success()
-        .stdout(predicate::str::contains("Activation:"));
+        .stdout(predicate::str::contains("Lexical match:"));
 }
 
 #[test]
@@ -1702,7 +1704,7 @@ fn build_assembles_single_skill() {
         .assert()
         .success()
         .stdout(predicate::str::contains("Assembled 1 skill"));
-    assert!(out_dir.join("plugin.json").exists());
+    assert!(out_dir.join(".claude-plugin/plugin.json").exists());
     assert!(out_dir.join("skills/my-skill/SKILL.md").exists());
 }
 
@@ -1770,7 +1772,7 @@ fn build_plugin_json_valid() {
         ])
         .assert()
         .success();
-    let json_str = fs::read_to_string(out_dir.join("plugin.json")).unwrap();
+    let json_str = fs::read_to_string(out_dir.join(".claude-plugin/plugin.json")).unwrap();
     let json: serde_json::Value = serde_json::from_str(&json_str).unwrap();
     assert_eq!(json["name"], "my-plugin");
     assert_eq!(json["version"], "0.1.0");
@@ -2248,12 +2250,40 @@ fn probe_multiple_dirs_ranked_by_score() {
 
 // ── validate-plugin ──────────────────────────────────────────────
 
-/// Helper: write a plugin.json in a temp dir and return (dir, path).
+/// Helper: write a plugin manifest in a temp dir and return (dir, path).
 fn make_plugin_dir(content: &str) -> (tempfile::TempDir, PathBuf) {
     let dir = tempdir().unwrap();
     let path = dir.path().to_path_buf();
-    fs::write(path.join("plugin.json"), content).unwrap();
+    write_plugin_file(&path, ".claude-plugin/plugin.json", content);
     (dir, path)
+}
+
+/// Helper: write a file of a plugin, and the folders it is in.
+fn write_plugin_file(root: &Path, file: &str, content: &str) {
+    let path = root.join(file);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, content).unwrap();
+}
+
+const PLUGIN_MANIFEST: &str =
+    r#"{ "name": "test", "description": "t", "author": "x", "homepage": "x", "license": "MIT" }"#;
+
+/// Helper: run validate-plugin and return its success and (path, code) pairs.
+fn validate_plugin_codes(path: &Path) -> (bool, Vec<(String, String)>) {
+    let output = aigent()
+        .args(["validate-plugin", "--format", "json"])
+        .arg(path)
+        .output()
+        .unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let codes = json.as_array().unwrap().iter().flat_map(|entry| {
+        let diags = entry["diagnostics"].as_array().unwrap().iter();
+        diags.map(|d| {
+            let text = |value: &serde_json::Value| value.as_str().unwrap().to_string();
+            (text(&entry["path"]), text(&d["code"]))
+        })
+    });
+    (output.status.success(), codes.collect())
 }
 
 #[test]
@@ -2275,7 +2305,7 @@ fn validate_plugin_missing_plugin_json() {
         .args(["validate-plugin", dir.path().to_str().unwrap()])
         .assert()
         .failure()
-        .stderr(predicate::str::contains("cannot read plugin.json"));
+        .stderr(predicate::str::contains("no plugin in"));
 }
 
 #[test]
@@ -2342,11 +2372,7 @@ fn validate_plugin_json_format() {
 #[test]
 fn validate_plugin_defaults_to_current_dir() {
     let dir = tempdir().unwrap();
-    fs::write(
-        dir.path().join("plugin.json"),
-        r#"{ "name": "my-plugin", "description": "test", "author": "x", "homepage": "x", "license": "MIT" }"#,
-    )
-    .unwrap();
+    write_plugin_file(dir.path(), ".claude-plugin/plugin.json", PLUGIN_MANIFEST);
     aigent()
         .arg("validate-plugin")
         .current_dir(dir.path())
@@ -2370,16 +2396,12 @@ fn validate_plugin_credential_detection() {
 fn validate_plugin_discovers_hooks() {
     let dir = tempdir().unwrap();
     let path = dir.path();
-    fs::write(
-        path.join("plugin.json"),
-        r#"{ "name": "test", "description": "t", "author": "x", "homepage": "x", "license": "MIT" }"#,
-    )
-    .unwrap();
-    fs::write(
-        path.join("hooks.json"),
-        r#"{ "BadEvent": [{ "hooks": [{ "type": "command", "command": "echo" }] }] }"#,
-    )
-    .unwrap();
+    write_plugin_file(dir.path(), ".claude-plugin/plugin.json", PLUGIN_MANIFEST);
+    write_plugin_file(
+        path,
+        "hooks/hooks.json",
+        r#"{ "hooks": { "BadEvent": [{ "hooks": [{ "type": "command", "command": "echo" }] }] } }"#,
+    );
     aigent()
         .args(["validate-plugin", path.to_str().unwrap()])
         .assert()
@@ -2391,11 +2413,7 @@ fn validate_plugin_discovers_hooks() {
 fn validate_plugin_discovers_agents() {
     let dir = tempdir().unwrap();
     let path = dir.path();
-    fs::write(
-        path.join("plugin.json"),
-        r#"{ "name": "test", "description": "t", "author": "x", "homepage": "x", "license": "MIT" }"#,
-    )
-    .unwrap();
+    write_plugin_file(dir.path(), ".claude-plugin/plugin.json", PLUGIN_MANIFEST);
     let agents_dir = path.join("agents");
     fs::create_dir(&agents_dir).unwrap();
     fs::write(
@@ -2415,11 +2433,7 @@ fn validate_plugin_discovers_agents() {
 fn validate_plugin_discovers_commands() {
     let dir = tempdir().unwrap();
     let path = dir.path();
-    fs::write(
-        path.join("plugin.json"),
-        r#"{ "name": "test", "description": "t", "author": "x", "homepage": "x", "license": "MIT" }"#,
-    )
-    .unwrap();
+    write_plugin_file(dir.path(), ".claude-plugin/plugin.json", PLUGIN_MANIFEST);
     let cmds_dir = path.join("commands");
     fs::create_dir(&cmds_dir).unwrap();
     fs::write(cmds_dir.join("empty.md"), "---\nmodel: haiku\n---\n").unwrap();
@@ -2435,16 +2449,12 @@ fn validate_plugin_discovers_commands() {
 fn validate_plugin_json_includes_all_components() {
     let dir = tempdir().unwrap();
     let path = dir.path();
-    fs::write(
-        path.join("plugin.json"),
-        r#"{ "name": "test", "description": "t", "author": "x", "homepage": "x", "license": "MIT" }"#,
-    )
-    .unwrap();
-    fs::write(
-        path.join("hooks.json"),
-        r#"{ "PreToolUse": [{ "hooks": [{ "type": "command", "command": "echo" }] }] }"#,
-    )
-    .unwrap();
+    write_plugin_file(dir.path(), ".claude-plugin/plugin.json", PLUGIN_MANIFEST);
+    write_plugin_file(
+        path,
+        "hooks/hooks.json",
+        r#"{ "hooks": { "PreToolUse": [{ "hooks": [{ "type": "command", "command": "echo" }] }] } }"#,
+    );
     let agents_dir = path.join("agents");
     fs::create_dir(&agents_dir).unwrap();
     fs::write(
@@ -2465,16 +2475,129 @@ fn validate_plugin_json_includes_all_components() {
     let stdout = String::from_utf8(output.stdout).unwrap();
     let json: serde_json::Value = serde_json::from_str(&stdout).unwrap();
     let arr = json.as_array().unwrap();
-    // Should have plugin.json, hooks.json, and agents/reviewer.md
+    // Should have the manifest, the hooks, and agents/reviewer.md
     assert!(
         arr.len() >= 3,
         "expected at least 3 entries, got {}",
         arr.len()
     );
     let paths: Vec<&str> = arr.iter().map(|e| e["path"].as_str().unwrap()).collect();
-    assert!(paths.contains(&"plugin.json"));
-    assert!(paths.contains(&"hooks.json"));
+    assert!(paths.contains(&".claude-plugin/plugin.json"));
+    assert!(paths.contains(&"hooks/hooks.json"));
     assert!(paths.iter().any(|p| p.starts_with("agents/")));
+}
+
+#[test]
+fn validate_plugin_without_manifest() {
+    let dir = tempdir().unwrap();
+    write_plugin_file(
+        dir.path(),
+        "skills/adding-orders/SKILL.md",
+        "---\nname: adding-orders\ndescription: Adds orders. Use when adding orders.\nargument-hint: '[file]'\ncontext: fork\n---\nBody.\n",
+    );
+    aigent()
+        .arg("validate-plugin")
+        .arg(dir.path())
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("Plugin validation passed"));
+}
+
+#[test]
+fn validate_plugin_manifest_in_root_warns() {
+    let dir = tempdir().unwrap();
+    write_plugin_file(dir.path(), "plugin.json", PLUGIN_MANIFEST);
+    write_plugin_file(dir.path(), "hooks.json", r#"{ "hooks": {} }"#);
+    let (success, codes) = validate_plugin_codes(dir.path());
+    assert!(success);
+    let expected = [("plugin.json", "P012"), ("hooks.json", "H012")];
+    assert_eq!(codes, expected.map(|(p, c)| (p.to_string(), c.to_string())));
+    aigent()
+        .arg("validate-plugin")
+        .arg(dir.path())
+        .assert()
+        .stderr(predicate::str::contains(".claude-plugin/"));
+}
+
+#[test]
+fn validate_plugin_accepts_the_manifest_folder() {
+    let (_dir, path) = make_plugin_dir(PLUGIN_MANIFEST);
+    write_plugin_file(&path, "hooks/hooks.json", "{}");
+    let expected = validate_plugin_codes(&path);
+    assert_eq!(
+        expected.1,
+        [("hooks/hooks.json".to_string(), "H002".to_string())]
+    );
+    assert_eq!(
+        validate_plugin_codes(&path.join(".claude-plugin")),
+        expected
+    );
+    aigent()
+        .arg("validate-plugin")
+        .current_dir(path.join(".claude-plugin"))
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("hooks/hooks.json"));
+}
+
+#[test]
+fn validate_plugin_checks_files_that_the_manifest_names() {
+    let (_dir, path) = make_plugin_dir(
+        r#"{
+            "name": "test", "description": "t", "author": "x", "homepage": "x", "license": "MIT",
+            "commands": ["./extra/empty.md"],
+            "skills": "./extra/skills",
+            "hooks": ["./extra/hooks.json", { "OnSave": [] }]
+        }"#,
+    );
+    write_plugin_file(&path, "extra/empty.md", "");
+    write_plugin_file(&path, "extra/hooks.json", "{}");
+    write_plugin_file(&path, "extra/skills/adding-orders/SKILL.md", "no header");
+    let (success, codes) = validate_plugin_codes(&path);
+    assert!(!success);
+    let expected = [
+        (".claude-plugin/plugin.json", "H003"),
+        ("extra/hooks.json", "H002"),
+        ("extra/empty.md", "K005"),
+        ("extra/skills/adding-orders", "E000"),
+    ];
+    assert_eq!(codes, expected.map(|(p, c)| (p.to_string(), c.to_string())));
+}
+
+#[test]
+fn validate_plugin_with_one_skill_in_the_root() {
+    let dir = tempdir().unwrap();
+    write_plugin_file(
+        dir.path(),
+        "SKILL.md",
+        "---\nname: adding-orders\ndescription: Adds orders. Use when adding orders.\n---\nBody.\n",
+    );
+    let (success, codes) = validate_plugin_codes(dir.path());
+    assert!(success);
+    assert_eq!(codes, []);
+}
+
+#[test]
+fn build_output_passes_validate_plugin() {
+    let (_parent, skill) = make_skill_dir(
+        "adding-orders",
+        "---\nname: adding-orders\ndescription: Adds orders. Use when adding orders.\nargument-hint: '[file]'\n---\nBody.\n",
+    );
+    let output = tempdir().unwrap();
+    let plugin = output.path().join("plugin");
+    aigent()
+        .arg("build")
+        .arg(&skill)
+        .arg("--output")
+        .arg(&plugin)
+        .arg("--validate")
+        .assert()
+        .success();
+    assert!(!plugin.join("plugin.json").exists());
+    let (success, codes) = validate_plugin_codes(&plugin);
+    assert!(success);
+    // Only the recommended fields are missing.
+    assert!(codes.iter().all(|(_, code)| code == "P010"), "{codes:?}");
 }
 
 // ── Scaffolding (#111) ─────────────────────────────────────────────
@@ -2582,4 +2705,557 @@ fn test_strength_weak_passes_for_matching_query() {
         .args(["test", dir.to_str().unwrap()])
         .assert()
         .success();
+}
+
+// ── Eval case validation ────────────────────────────────────────────
+
+const EVAL_SKILL: &str =
+    "---\nname: adding-orders\ndescription: Adds up orders. Use when a user asks for a total.\n---\nBody.\n";
+
+/// Copy a fixture's `evals/` folder into `dir`.
+fn add_evals(dir: &std::path::Path, fixture: &str) {
+    fn copy(from: &std::path::Path, to: &std::path::Path) {
+        fs::create_dir_all(to).unwrap();
+        for entry in fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let target = to.join(entry.file_name());
+            if entry.path().is_dir() {
+                copy(&entry.path(), &target);
+            } else {
+                fs::copy(entry.path(), target).unwrap();
+            }
+        }
+    }
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/evals");
+    copy(&fixtures.join(fixture).join("evals"), &dir.join("evals"));
+}
+
+#[test]
+fn validate_checks_evals_only_when_asked() {
+    let (_parent, dir) = make_skill_dir("adding-orders", EVAL_SKILL);
+    add_evals(&dir, "t004-unknown-key");
+    aigent()
+        .args(["validate", dir.to_str().unwrap()])
+        .assert()
+        .success()
+        .stderr(predicate::str::is_match(OK_LINE).unwrap());
+    aigent()
+        .args(["validate", dir.to_str().unwrap(), "--evals"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "evals/orders-total/prompt.md: unknown key `max_turn`",
+        ));
+}
+
+#[test]
+fn validate_evals_clean_suite() {
+    let (_parent, dir) = make_skill_dir("adding-orders", EVAL_SKILL);
+    for _ in 0..2 {
+        // The first pass has no evals/ folder at all.
+        aigent()
+            .args(["validate", dir.to_str().unwrap(), "--evals"])
+            .assert()
+            .success()
+            .stderr(predicate::str::is_match(OK_LINE).unwrap());
+        add_evals(&dir, "clean");
+    }
+}
+
+#[test]
+fn validate_evals_json_has_the_codes() {
+    let (_parent, dir) = make_skill_dir("adding-orders", EVAL_SKILL);
+    add_evals(&dir, "t013-ignored-key");
+    let output = aigent()
+        .args(["validate", "--evals", "--format", "json"])
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "a warning must not fail the run");
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let diag = &json[0]["diagnostics"][0];
+    assert_eq!(diag["code"], "T013");
+    assert_eq!(diag["severity"], "warning");
+    assert_eq!(diag["field"], "case.yaml");
+    assert_eq!(diag["suggestion"], "Move `max_turns` under `execution:`");
+}
+
+#[test]
+fn check_always_checks_evals() {
+    let (_parent, dir) = make_skill_dir("adding-orders", EVAL_SKILL);
+    let check = |args: &[&str]| {
+        aigent()
+            .arg("check")
+            .arg(&dir)
+            .args(args)
+            .assert()
+            .try_success()
+            .is_ok()
+    };
+    assert!(check(&[]));
+    add_evals(&dir, "t007-no-grader");
+    assert!(!check(&[]));
+    assert!(!check(&["--no-validate"]));
+}
+
+/// The drift job reads `check --recursive --format json`: eval codes are in it.
+#[test]
+fn check_recursive_json_has_the_eval_codes() {
+    let (parent, dir) = make_skill_dir("adding-orders", EVAL_SKILL);
+    add_evals(&dir, "t007-no-grader");
+    let output = aigent()
+        .args(["check", "--recursive", "--format", "json"])
+        .arg(parent.path())
+        .output()
+        .unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let codes: Vec<&str> = json[0]["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|d| d["code"].as_str())
+        .collect();
+    assert!(codes.contains(&"T007"), "{codes:?}");
+}
+
+#[test]
+fn check_accepts_a_suite_of_another_tool() {
+    let (_parent, dir) = make_skill_dir("adding-orders", EVAL_SKILL);
+    let case = dir.join("evals").join("summarize");
+    fs::create_dir_all(&case).unwrap();
+    fs::write(case.join("prompt.md"), "Summarize {{text}}\n").unwrap();
+    aigent()
+        .arg("check")
+        .arg(&dir)
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("info: evals: not checked"))
+        .stderr(predicate::str::contains("summarize").not());
+    aigent()
+        .args(["validate", "--evals"])
+        .arg(&dir)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("evals/summarize: no grader"));
+}
+
+#[test]
+fn validate_plugin_checks_evals_of_skills_and_plugin() {
+    let (_dir, path) = make_plugin_dir(
+        r#"{ "name": "my-plugin", "description": "A test plugin", "version": "1.0.0" }"#,
+    );
+    let skill = path.join("skills").join("adding-orders");
+    fs::create_dir_all(&skill).unwrap();
+    fs::write(skill.join("SKILL.md"), EVAL_SKILL).unwrap();
+    add_evals(&skill, "t019-regex");
+    add_evals(&path, "t005-empty-prompt");
+    let output = aigent()
+        .args(["validate-plugin", "--format", "json"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let codes = |label: &str| -> Vec<&str> {
+        json.as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["path"] == label)
+            .flat_map(|e| e["diagnostics"].as_array().unwrap())
+            .filter_map(|d| d["code"].as_str())
+            .filter(|c| c.starts_with('T'))
+            .collect()
+    };
+    assert_eq!(codes("skills/adding-orders"), ["T019"]);
+    assert_eq!(codes("<evals>"), ["T005"]);
+}
+
+#[test]
+fn validate_fixes_evals_only_when_asked() {
+    let (_parent, dir) = make_skill_dir("adding-orders", EVAL_SKILL);
+    add_evals(&dir, "t010-files-not-staged");
+    let case = dir.join("evals/orders-total");
+    let validate = |args: &[&str]| {
+        aigent()
+            .arg("validate")
+            .arg(&dir)
+            .args(args)
+            .assert()
+            .success()
+    };
+    validate(&["--apply-fixes"]);
+    validate(&["--evals"]).stderr(predicate::str::contains("evals/orders-total/files: "));
+    assert!(!case.join("case.yaml").exists() && !case.join("place-files.sh").exists());
+
+    validate(&["--evals", "--apply-fixes"]).stderr(
+        predicate::str::contains("Applied 2 fix(es) to eval cases in ")
+            .and(predicate::str::contains(
+                "  evals/orders-total/place-files.sh: added",
+            ))
+            .and(predicate::str::contains("evals/orders-total/files: ").not()),
+    );
+    assert!(case.join("case.yaml").exists() && case.join("place-files.sh").exists());
+    validate(&["--evals", "--apply-fixes"]).stderr(predicate::str::is_match(OK_LINE).unwrap());
+}
+
+#[test]
+fn check_fixes_the_evals_that_it_checks() {
+    for extra in [&[][..], &["--no-validate"]] {
+        let (_parent, dir) = make_skill_dir("adding-orders", EVAL_SKILL);
+        add_evals(&dir, "t006-unquoted-version");
+        let check = |args: &[&str]| aigent().arg("check").arg(&dir).args(args).assert();
+        check(extra).failure();
+        check(&[&["--apply-fixes"], extra].concat())
+            .success()
+            .stderr(predicate::str::contains(
+                "evals/orders-total/case.yaml: quoted `schema_version`",
+            ));
+        check(extra).success();
+    }
+}
+
+#[test]
+fn apply_fixes_leaves_a_suite_of_another_tool_alone() {
+    let (_parent, dir) = make_skill_dir("adding-orders", EVAL_SKILL);
+    let case = dir.join("evals").join("summarize");
+    fs::create_dir_all(case.join("files")).unwrap();
+    fs::write(case.join("prompt.md"), "Summarize {{text}}\n").unwrap();
+    fs::write(case.join("files").join("a.txt"), "x\n").unwrap();
+    let run = |args: &[&str]| aigent().args(args).arg(&dir).assert();
+    let note = "note: evals: left alone, because it does not look like a suite for";
+    run(&["check", "--apply-fixes"])
+        .success()
+        .stderr(predicate::str::contains(note));
+    run(&["validate", "--evals", "--apply-fixes"])
+        .failure()
+        .stderr(predicate::str::contains(note).and(predicate::str::contains("Applied").not()));
+    assert_eq!(fs::read_dir(&case).unwrap().count(), 2);
+}
+
+// ── Trigger eval sets (#186) ───────────────────────────────────────
+
+/// Copy the trigger-evals fixture skill into a temp dir. Returns the skill
+/// directory and the eval set's path.
+fn trigger_eval_fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/trigger-evals/extracting-pdf-text");
+    let skill = fs::read_to_string(fixture.join("SKILL.md")).unwrap();
+    let (parent, dir) = make_skill_dir("extracting-pdf-text", &skill);
+    (parent, dir, fixture.join("eval-set.json"))
+}
+
+fn read_json(path: &std::path::Path) -> serde_json::Value {
+    serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
+}
+
+#[test]
+fn test_eval_set_runs_every_query() {
+    let (_parent, dir, set) = trigger_eval_fixture();
+    let output = aigent()
+        .arg("test")
+        .arg(&dir)
+        .arg("--eval-set")
+        .arg(&set)
+        .args(["--format", "json"])
+        .output()
+        .unwrap();
+    // The fixture has queries the lexical probe gets wrong.
+    assert_eq!(output.status.code(), Some(1));
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let results = json["results"].as_array().unwrap();
+    let entries = read_json(&set);
+    let entries = entries.as_array().unwrap();
+    assert_eq!(results.len(), entries.len());
+    for (result, entry) in results.iter().zip(entries) {
+        assert_eq!(result["input"], entry["query"]);
+        assert_eq!(result["should_match"], entry["should_trigger"]);
+    }
+    assert!(!dir.join("tests.yml").exists());
+}
+
+#[test]
+fn test_eval_set_reports_bad_shape() {
+    let (parent, dir, _) = trigger_eval_fixture();
+    let set = parent.path().join("bad.json");
+    fs::write(&set, r#"[{"input": "a", "should_match": true}]"#).unwrap();
+    aigent()
+        .arg("test")
+        .arg(&dir)
+        .arg("--eval-set")
+        .arg(&set)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("invalid eval set"));
+}
+
+#[test]
+fn test_import_then_export_round_trips_eval_set() {
+    let (parent, dir, set) = trigger_eval_fixture();
+    aigent()
+        .arg("test")
+        .arg(&dir)
+        .arg("--import")
+        .arg(&set)
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("Created"))
+        .stderr(predicate::str::contains("8 added"));
+    let exported = parent.path().join("exported.json");
+    aigent()
+        .arg("test")
+        .arg(&dir)
+        .arg("--export")
+        .arg(&exported)
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("Exported 8 queries"))
+        .stderr(predicate::str::contains("warning").not());
+    assert_eq!(read_json(&exported), read_json(&set));
+    // A second import finds nothing new.
+    aigent()
+        .arg("test")
+        .arg(&dir)
+        .arg("--import")
+        .arg(&exported)
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("0 added, 8 already present"));
+}
+
+#[test]
+fn test_import_keeps_existing_text_and_reports_conflict() {
+    let (_parent, dir, set) = trigger_eval_fixture();
+    let original = "# mine\nqueries:\n  - input: \"convert this Markdown text to a PDF\" # disputed\n    should_match: true\n    strength: weak\n";
+    fs::write(dir.join("tests.yml"), original).unwrap();
+    aigent()
+        .arg("test")
+        .arg(&dir)
+        .arg("--import")
+        .arg(&set)
+        .assert()
+        .success()
+        .stderr(predicate::str::contains(
+            "conflict on \"convert this Markdown text to a PDF\": kept should_match: true",
+        ))
+        .stderr(predicate::str::contains("rewritten").not())
+        .stderr(predicate::str::contains("7 added"));
+    let content = fs::read_to_string(dir.join("tests.yml")).unwrap();
+    assert!(content.starts_with(original), "{content}");
+}
+
+#[test]
+fn test_import_warns_when_comments_are_lost() {
+    let (_parent, dir, set) = trigger_eval_fixture();
+    fs::write(dir.join("tests.yml"), "# mine\nqueries: []\n").unwrap();
+    aigent()
+        .arg("test")
+        .arg(&dir)
+        .arg("--import")
+        .arg(&set)
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("was rewritten"));
+}
+
+#[test]
+fn test_export_names_dropped_constraints() {
+    let (parent, dir, _) = trigger_eval_fixture();
+    fs::write(
+        dir.join("tests.yml"),
+        "queries:\n- input: both\n  should_match: true\n  min_score: 0.5\n  strength: weak\n- input: plain\n  should_match: false\n",
+    )
+    .unwrap();
+    aigent()
+        .arg("test")
+        .arg(&dir)
+        .arg("--export")
+        .arg(parent.path().join("out.json"))
+        .assert()
+        .success()
+        .stderr(predicate::str::contains(
+            "dropped min_score and strength of \"both\"",
+        ))
+        .stderr(predicate::str::contains("plain").not());
+}
+
+#[test]
+fn test_export_overwrites_only_with_force() {
+    let (parent, dir, _) = trigger_eval_fixture();
+    fs::write(
+        dir.join("tests.yml"),
+        "queries:\n- input: a\n  should_match: true\n",
+    )
+    .unwrap();
+    let out = parent.path().join("out.json");
+    fs::write(&out, "keep").unwrap();
+    aigent()
+        .arg("test")
+        .arg(&dir)
+        .arg("--export")
+        .arg(&out)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("already exists"))
+        .stderr(predicate::str::contains("--force"));
+    assert_eq!(fs::read_to_string(&out).unwrap(), "keep");
+    aigent()
+        .arg("test")
+        .arg(&dir)
+        .arg("--export")
+        .arg(&out)
+        .arg("--force")
+        .assert()
+        .success();
+    assert_eq!(
+        read_json(&out),
+        serde_json::json!([{"query": "a", "should_trigger": true}])
+    );
+}
+
+#[test]
+fn test_modes_are_mutually_exclusive() {
+    let modes: [&[&str]; 4] = [
+        &["--generate"],
+        &["--eval-set", "x.json"],
+        &["--import", "x.json"],
+        &["--export", "x.json"],
+    ];
+    for (i, a) in modes.iter().enumerate() {
+        for b in &modes[i + 1..] {
+            aigent()
+                .arg("test")
+                .args(*a)
+                .args(*b)
+                .assert()
+                .code(2)
+                .stderr(predicate::str::contains("cannot be used with"));
+        }
+    }
+    aigent()
+        .args(["test", "--force"])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("--export"));
+}
+
+#[test]
+fn test_eval_set_modes_take_one_skill() {
+    let (parent, dir, set) = trigger_eval_fixture();
+    for flag in ["--eval-set", "--import", "--export"] {
+        aigent()
+            .arg("test")
+            .args([&dir, &dir])
+            .arg(flag)
+            .arg(&set)
+            .current_dir(parent.path())
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("exactly one skill"));
+    }
+    assert!(!dir.join("tests.yml").exists());
+}
+
+// ── Lexical-unreliable queries (#187) ──────────────────────────────
+
+#[test]
+fn test_flags_near_misses_and_paraphrases_as_lexical_unreliable() {
+    let (_parent, dir, set) = trigger_eval_fixture();
+    let output = aigent()
+        .arg("test")
+        .arg(&dir)
+        .arg("--eval-set")
+        .arg(&set)
+        .args(["--format", "json"])
+        .output()
+        .unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let flagged: Vec<&str> = json["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|result| result["lexical_unreliable"].as_bool().unwrap())
+        .map(|result| result["input"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        flagged,
+        [
+            // Paraphrases: the skill is wanted, but no words overlap.
+            "my landlord sent the lease as a scan, can you get me something i can edit?",
+            "here's what I need:\n- copy the wording of the brochure\n- keep the headings\n\nit's only two pages",
+            // Near-misses: the words overlap, but another tool is wanted.
+            "merge these three PDF files into one, don't touch the text",
+            "convert this Markdown text to a PDF",
+            "extract the text columns from users.csv into a table",
+        ]
+    );
+}
+
+#[test]
+fn test_text_output_marks_lexical_unreliable_and_hints() {
+    let (_parent, dir, set) = trigger_eval_fixture();
+    aigent()
+        .arg("test")
+        .arg(&dir)
+        .arg("--eval-set")
+        .arg(&set)
+        .assert()
+        .code(1)
+        .stderr(predicate::str::is_match(
+            r#"\[FAIL\] "convert this Markdown text to a PDF" \(score: [0-9.]+\) \[lexical-unreliable\]"#,
+        ).unwrap())
+        .stderr(predicate::str::is_match(
+            r#""extract the text from report.pdf" \(score: [0-9.]+\)\r?\n"#,
+        ).unwrap())
+        .stderr(predicate::str::contains(
+            "5 lexical-unreliable: word overlap cannot judge these queries; check these with a model-backed run",
+        ))
+        // The model-backed engine does not exist yet, so no flag is named.
+        .stderr(predicate::str::contains("--engine").not());
+}
+
+// ── Costly YAML (#222) ──────────────────────────────────────────────
+
+#[test]
+fn deeply_nested_yaml_is_reported_not_parsed() {
+    let deep = "[".repeat(300_000);
+    let (_parent, dir) = make_skill_dir(
+        "deep-skill",
+        &format!("---\nname: deep-skill\ndescription: {deep}\n---\nBody.\n"),
+    );
+    for command in ["validate", "check", "score"] {
+        aigent().arg(command).arg(&dir).assert().failure();
+    }
+    let output = aigent()
+        .args(["validate", "--format", "json"])
+        .arg(&dir)
+        .output()
+        .unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json[0]["diagnostics"][0]["code"], "E000");
+
+    let (_dir, plugin) = make_plugin_dir(r#"{ "name": "my-plugin" }"#);
+    for (folder, code) in [("agents", "A001"), ("commands", "K001")] {
+        fs::create_dir(plugin.join(folder)).unwrap();
+        let text = format!("---\ndescription: {deep}\n---\nBody.\n");
+        fs::write(plugin.join(folder).join("deep.md"), text).unwrap();
+        aigent()
+            .args(["validate-plugin", "--format", "json"])
+            .arg(&plugin)
+            .assert()
+            .failure()
+            .stdout(predicate::str::contains(code))
+            .stdout(
+                predicate::str::contains("too many brackets")
+                    .or(predicate::str::contains("larger than 256 KiB")),
+            );
+    }
+
+    let (_parent, dir) = make_skill_dir("good-skill", EVAL_SKILL);
+    fs::write(dir.join("tests.yml"), format!("queries: {deep}\n")).unwrap();
+    aigent()
+        .arg("test")
+        .arg(&dir)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("too many brackets"));
 }

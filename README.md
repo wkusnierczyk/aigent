@@ -27,7 +27,7 @@ skill files so you can focus on writing the instructions rather than fighting th
 Beyond individual skills, `aigent` assembles and validates entire
 [Claude Code plugin](https://docs.anthropic.com/en/docs/agents-and-tools/claude-code/extensions)
 directories — building plugins from skills with `aigent build`, and checking
-the `plugin.json` manifest, `hooks.json` configuration, agent and command files,
+the `.claude-plugin/plugin.json` manifest, `hooks/hooks.json` configuration, agent and command files,
 skill subdirectories, and cross-component consistency with `aigent validate-plugin`.
 
 <p align="center">
@@ -122,6 +122,12 @@ aigent validate --structure
 # Or specify a path explicitly
 aigent validate my-skill/ --structure
 
+# Check the skill's eval cases (the `claude plugin eval` layout)
+aigent validate my-skill/ --evals
+
+# Fix what has one right answer, also in eval cases
+aigent validate my-skill/ --evals --apply-fixes
+
 # Run validate + semantic quality checks
 aigent check my-skill/
 
@@ -131,11 +137,15 @@ aigent score my-skill/
 # Format a SKILL.md (canonical key order, clean whitespace)
 aigent format my-skill/
 
-# Probe skill activation against a query
+# Measure the lexical match between a skill and a query
 aigent probe my-skill/ --query "process PDF files"
 
 # Run fixture-based test suite
 aigent test my-skill/
+
+# Run a skill-creator trigger eval set, or merge it into tests.yml
+aigent test my-skill/ --eval-set trigger-evals.json
+aigent test my-skill/ --import trigger-evals.json
 
 # Check for upgrade opportunities
 aigent upgrade my-skill/
@@ -250,14 +260,17 @@ independently falls back to deterministic on LLM failure.
 
 ### Available models
 
-Default models as of 2026-02-20:
+The default model of each provider is a documented constant in the code
+(`DEFAULT_MODEL` in `src/builder/providers/`, one file per provider), kept
+current there rather than repeated here. Set the override variable to use
+another model.
 
 | Provider | Environment Variable | Default Model | Override Variable |
 |----------|---------------------|---------------|-------------------|
-| Anthropic | `ANTHROPIC_API_KEY` | `claude-sonnet-4-20250514` | `ANTHROPIC_MODEL` |
-| OpenAI | `OPENAI_API_KEY` | `gpt-4o` | `OPENAI_MODEL` |
-| Google | `GOOGLE_API_KEY` | `gemini-2.0-flash` | `GOOGLE_MODEL` |
-| Ollama | `OLLAMA_HOST` | `llama3.2` | `OLLAMA_MODEL` |
+| Anthropic | `ANTHROPIC_API_KEY` | `DEFAULT_MODEL` in [`anthropic.rs`](src/builder/providers/anthropic.rs) | `ANTHROPIC_MODEL` |
+| OpenAI | `OPENAI_API_KEY` | `DEFAULT_MODEL` in [`openai.rs`](src/builder/providers/openai.rs) | `OPENAI_MODEL` |
+| Google | `GOOGLE_API_KEY` | `DEFAULT_MODEL` in [`google.rs`](src/builder/providers/google.rs) | `GOOGLE_MODEL` |
+| Ollama | `OLLAMA_HOST` | `DEFAULT_MODEL` in [`ollama.rs`](src/builder/providers/ollama.rs) | `OLLAMA_MODEL` |
 
 OpenAI-compatible endpoints (vLLM, LM Studio, etc.) are supported via
 `OPENAI_API_BASE` or `OPENAI_BASE_URL`.
@@ -304,7 +317,7 @@ go beyond both the specification and the reference implementation.
 
 `aigent` is integration-tested against the
 [Anthropic skill collection](https://github.com/anthropics/skills)
-(12 Apache 2.0-licensed skills).
+(18 Apache 2.0-licensed skills).
 
 ### `aigent` vs. `plugin-dev`
 
@@ -341,23 +354,26 @@ Features in `aigent` that go beyond the specification and reference implementati
 |---------|-------------|
 | Semantic linting | Quality checks: third-person descriptions, trigger phrases, gerund names, generic names |
 | Quality scoring | Weighted 0–100 score with distinct pass/fail labels per check |
-| Auto-fix | Automatic correction of fixable issues (e.g., name casing) |
+| Auto-fix | Automatic correction of fixable issues (e.g., name casing, [eval cases](docs/cli.md#eval-case-fixes)) |
 | Skill builder | Generate skills from natural language (deterministic + multi-provider LLM) |
 | Interactive build | Step-by-step confirmation mode for skill generation |
-| Skill tester (probe) | Simulate skill activation with weighted scoring formula (0.5×description + 0.3×trigger + 0.2×name) |
+| Skill tester (probe) | Lexical match score between a query and a skill (0.5×description + 0.3×trigger + 0.2×name); a text-similarity measure, not a model trigger prediction |
 | Fixture-based testing | Run test suites from `tests.yml` with expected match/no-match and minimum score thresholds |
+| Trigger eval sets | Run skill-creator's trigger eval JSON directly, or import it into and export it from `tests.yml` |
+| Lexical-unreliable flag | `aigent test` marks near-misses and paraphrases, which word overlap cannot judge |
 | `SKILL.md` formatter | Canonical YAML key ordering, consistent whitespace, idempotent formatting |
-| Skill-to-plugin assembly | Package skill directories into a Claude Code plugin with `plugin.json` manifest |
+| Skill-to-plugin assembly | Package skill directories into a Claude Code plugin with a `.claude-plugin/plugin.json` manifest |
 | Skill upgrade | Detect and apply best-practice upgrades with `--full` mode (validate + lint + fix + upgrade) |
 | Unified check command | `check` = validate + semantic lint; `--no-validate` for lint-only |
-| Directory structure validation | Check for missing references, script permissions, nesting depth |
+| Directory structure validation | Check for missing references, script permissions, nesting depth (the top-level `evals/` folder is exempt) |
+| Eval case validation | Check the `evals/` folders that `claude plugin eval` runs, with [codes T001 to T022](docs/cli.md#eval-case-checks), before a run costs anything |
 | Cross-skill conflict detection | Name collisions, description similarity, token budget analysis |
 | Documentation generation | Markdown skill catalog with diff-aware output |
 | Watch mode | Continuous validation on filesystem changes (optional `notify` feature) |
 | Multi-format prompt output | XML, JSON, YAML, Markdown prompt generation |
 | Multi-format validation output | Text and JSON diagnostic output |
 | Token budget estimation | Per-skill and total token usage reporting |
-| Plugin ecosystem validation | Validate full plugin directories: manifest, hooks, agents, commands, skills, cross-component |
+| Plugin ecosystem validation | Validate full plugin directories: manifest, hooks, agents, commands, skills, eval cases, cross-component |
 | Claude Code plugin | Hybrid skills that work with or without the CLI installed |
 
 ## CLI reference
@@ -399,7 +415,7 @@ See [docs/development.md](docs/development.md).
 
 ```
 aigent: Rust AI Agent Skills Tool
-├─ version:    0.7.1
+├─ version:    0.9.0
 ├─ author:     Wacław Kuśnierczyk
 ├─ developer:  mailto:waclaw.kusnierczyk@gmail.com
 ├─ source:     https://github.com/wkusnierczyk/aigent

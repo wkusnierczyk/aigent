@@ -33,6 +33,19 @@ do not cause failure.
 If a SKILL.md file path is provided instead of a directory, `aigent`
 automatically resolves to the parent directory.
 
+If the skill has an `evals/` folder (the test cases that `claude plugin eval`
+runs), also check the cases:
+
+```bash
+aigent validate --evals <skill-directory>
+```
+
+This reports problems in `prompt.md`, `case.yaml` and `graders/` before an
+eval run does. When the plugin's hook is active, it runs this command after
+you edit a file under a skill's `evals/` folder, and shows you any errors it
+finds so you can fix them. `aigent check` and
+`aigent validate-plugin` check the cases too.
+
 ## Without aigent CLI
 
 If `aigent` is not available, validate manually by reading the SKILL.md

@@ -1,0 +1,10 @@
+[
+  {"query": "extract the text from report.pdf", "should_trigger": true},
+  {"query": "pull the tables out of this PDF: ~/Downloads/q4 \"FINAL v2\".pdf and save them as csv", "should_trigger": true},
+  {"query": "my landlord sent the lease as a scan, can you get me something i can edit?", "should_trigger": true},
+  {"query": "here's what I need:\n- copy the wording of the brochure\n- keep the headings\n\nit's only two pages", "should_trigger": true},
+  {"query": "merge these three PDF files into one, don't touch the text", "should_trigger": false},
+  {"query": "convert this Markdown text to a PDF", "should_trigger": false},
+  {"query": "extract the text columns from users.csv into a table", "should_trigger": false},
+  {"query": "deploy the kubernetes cluster to Łódź # staging", "should_trigger": false}
+]
