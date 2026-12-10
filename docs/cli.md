@@ -122,6 +122,24 @@ Combined with `--llm` (`test --generate --llm`, `upgrade --llm`) it is an error.
 provider, not `--engine claude`. Provider detection is shared: Anthropic, OpenAI, Google,
 Ollama, in that order.
 
+Calls to the provider are limited and checked the same way in every command that makes them
+(`new`, `test --generate --llm`, `upgrade --llm`):
+
+- One request may take 120 seconds (300 for Ollama), of which at most 10 to connect. A request
+  that reaches the limit fails and is not sent again: the provider may have run it.
+- An answer with status 429 or 5xx is tried again, at most twice, after 1 and 2 seconds or
+  after the time in `Retry-After`. A `Retry-After` of more than 10 seconds ends the call, and
+  the message gives the time.
+- A failed request shows the status and the provider's reason
+  (`OpenAI API request failed: HTTP 404: The model ... does not exist`).
+- A reply cut off at the output limit, or a refusal, is a failed call: the partial text is
+  not used.
+- `OPENAI_API_BASE` or `OPENAI_BASE_URL` (the first that is not empty) sends the requests to
+  an OpenAI-compatible server. The `Using ...` line then names its host, and says so when the
+  API key would travel over plain `http` to another machine.
+- `OLLAMA_HOST` takes a URL or Ollama's own form (`host:port`, `host`, `:port`; `http` and
+  port 11434 by default; `0.0.0.0` is called at `127.0.0.1`).
+
 ## Command flags
 
 ### `build` (assembly) flags
