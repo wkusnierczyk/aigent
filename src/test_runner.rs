@@ -4,11 +4,11 @@
 //! outcomes. The test runner evaluates each query using the probe infrastructure
 //! and compares against expectations.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::errors::{AigentError, Result};
 use crate::parser::read_file_checked;
-use crate::tester;
+use crate::tester::{self, QueryMatch};
 
 /// Result of running a full test suite.
 #[derive(Debug, serde::Serialize)]
@@ -34,9 +34,32 @@ pub struct TestCaseResult {
     pub score: f64,
     /// Whether the test case passed.
     pub passed: bool,
+    /// Whether the lexical probe is known not to judge this query well: a
+    /// near-miss (no match expected, but the words overlap) or a paraphrase
+    /// (match expected, but they do not). Such a result says little about
+    /// whether a model would use the skill. It does not change `passed`.
+    pub lexical_unreliable: bool,
     /// Optional failure reason.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+}
+
+/// Marker for lexical-unreliable queries in text output.
+const LEXICAL_UNRELIABLE: &str = "lexical-unreliable";
+
+/// What to do about lexical-unreliable queries, shown after the results.
+const LEXICAL_UNRELIABLE_HINT: &str = "word overlap cannot judge these queries; \
+     --engine claude asks the model (costs money or plan usage)";
+
+/// Whether the lexical result for a query is one that word overlap is known
+/// not to predict a model's choice for.
+///
+/// Uses the probe's own categories, not the [`MatchStrength`] thresholds.
+fn is_lexical_unreliable(should_match: bool, query_match: &QueryMatch) -> bool {
+    match query_match {
+        QueryMatch::Strong | QueryMatch::Weak => !should_match,
+        QueryMatch::None => should_match,
+    }
 }
 
 /// Expected match strength for a test query.
@@ -69,26 +92,81 @@ impl MatchStrength {
     }
 }
 
-/// A test fixture parsed from tests.yml.
-#[derive(Debug, serde::Deserialize)]
-struct TestFixture {
+/// The contents of `tests.yml`.
+#[derive(Debug, serde::Deserialize, serde::Serialize)]
+struct TestFixture<Q> {
     /// The list of test queries.
-    queries: Vec<TestQuery>,
+    queries: Q,
 }
 
-/// A single test query from the fixture.
-#[derive(Debug, serde::Deserialize)]
-struct TestQuery {
+/// A query with its expected outcome, whichever file it came from.
+///
+/// This is the one query type behind both `tests.yml` and skill-creator
+/// trigger eval sets (see [`crate::trigger_set`]).
+#[derive(Debug, Clone, PartialEq, serde::Deserialize, serde::Serialize)]
+pub(crate) struct TriggerQuery {
     /// The query string.
-    input: String,
+    pub(crate) input: String,
     /// Whether the query should activate the skill.
-    should_match: bool,
+    pub(crate) should_match: bool,
     /// Optional minimum score threshold (takes precedence over `strength`).
-    #[serde(default)]
-    min_score: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) min_score: Option<f64>,
     /// Optional expected match strength (human-friendly alternative to `min_score`).
-    #[serde(default)]
-    strength: Option<MatchStrength>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) strength: Option<MatchStrength>,
+}
+
+/// Path of a skill's `tests.yml`.
+pub(crate) fn fixture_path(skill_dir: &Path) -> PathBuf {
+    skill_dir.join("tests.yml")
+}
+
+/// Parse the content of a `tests.yml` file.
+pub(crate) fn parse_queries(content: &str) -> Result<Vec<TriggerQuery>> {
+    crate::yaml_guard::check_cost(content).map_err(|why| AigentError::Parse {
+        message: format!("invalid tests.yml: the file {why}"),
+    })?;
+    let fixture: TestFixture<Vec<TriggerQuery>> =
+        serde_yaml_ng::from_str(content).map_err(|e| AigentError::Parse {
+            message: format!("invalid tests.yml: {e}"),
+        })?;
+    Ok(fixture.queries)
+}
+
+/// Read the queries from a skill's `tests.yml`.
+pub(crate) fn read_queries(skill_dir: &Path) -> Result<Vec<TriggerQuery>> {
+    let path = fixture_path(skill_dir);
+    if !path.exists() {
+        return Err(AigentError::Parse {
+            message: format!(
+                "no tests.yml found in {}. Use --generate to create one.",
+                skill_dir.display()
+            ),
+        });
+    }
+    parse_queries(&read_file_checked(&path)?)
+}
+
+/// Render a new `tests.yml` with a header comment.
+pub(crate) fn render_fixture(name: &str, queries: &[TriggerQuery]) -> Result<String> {
+    render_fixture_with_note(name, queries, None)
+}
+
+/// Render a new `tests.yml`, with an extra header comment line when `note` is given.
+pub(crate) fn render_fixture_with_note(
+    name: &str,
+    queries: &[TriggerQuery],
+    note: Option<&str>,
+) -> Result<String> {
+    let yaml =
+        serde_yaml_ng::to_string(&TestFixture { queries }).map_err(|e| AigentError::Parse {
+            message: format!("failed to generate tests.yml: {e}"),
+        })?;
+    let note = note.map(|n| format!("# {n}\n")).unwrap_or_default();
+    Ok(format!(
+        "# Test fixture for {name}\n# Run with: aigent test {name}/\n{note}{yaml}"
+    ))
 }
 
 /// Run a test suite for a skill directory.
@@ -101,30 +179,19 @@ struct TestQuery {
 /// Returns an error if `tests.yml` cannot be found or parsed, or if the
 /// skill directory is invalid.
 pub fn run_test_suite(skill_dir: &Path) -> Result<TestSuiteResult> {
-    let fixture_path = skill_dir.join("tests.yml");
-    if !fixture_path.exists() {
-        return Err(AigentError::Parse {
-            message: format!(
-                "no tests.yml found in {}. Use --generate to create one.",
-                skill_dir.display()
-            ),
-        });
-    }
+    run_queries(skill_dir, &read_queries(skill_dir)?)
+}
 
-    let content = read_file_checked(&fixture_path)?;
-    let fixture: TestFixture =
-        serde_yaml_ng::from_str(&content).map_err(|e| AigentError::Parse {
-            message: format!("invalid tests.yml: {e}"),
-        })?;
-
+/// Run queries through the probe and compare the results with expectations.
+pub(crate) fn run_queries(skill_dir: &Path, queries: &[TriggerQuery]) -> Result<TestSuiteResult> {
     let mut results = Vec::new();
     let mut passed = 0;
     let mut failed = 0;
 
-    for query in &fixture.queries {
+    for query in queries {
         let probe_result = tester::test_skill(skill_dir, &query.input)?;
 
-        let actual_match = !matches!(probe_result.query_match, tester::QueryMatch::None);
+        let actual_match = !matches!(probe_result.query_match, QueryMatch::None);
         let score = probe_result.score;
 
         let mut case_passed = actual_match == query.should_match;
@@ -163,6 +230,10 @@ pub fn run_test_suite(skill_dir: &Path) -> Result<TestSuiteResult> {
             actual_match,
             score,
             passed: case_passed,
+            lexical_unreliable: is_lexical_unreliable(
+                query.should_match,
+                &probe_result.query_match,
+            ),
             reason,
         });
     }
@@ -172,25 +243,6 @@ pub fn run_test_suite(skill_dir: &Path) -> Result<TestSuiteResult> {
         failed,
         results,
     })
-}
-
-/// Serializable test fixture for generating `tests.yml` via serde.
-#[derive(Debug, serde::Serialize)]
-struct GeneratedFixture {
-    /// The list of test queries.
-    queries: Vec<GeneratedQuery>,
-}
-
-/// A single test query in a generated fixture.
-#[derive(Debug, serde::Serialize)]
-struct GeneratedQuery {
-    /// The query string.
-    input: String,
-    /// Whether the query should activate the skill.
-    should_match: bool,
-    /// Expected match strength.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    strength: Option<MatchStrength>,
 }
 
 /// Generate a starter tests.yml from skill metadata.
@@ -210,29 +262,21 @@ pub fn generate_fixture(skill_dir: &Path) -> Result<String> {
         .trim()
         .to_lowercase();
 
-    let fixture = GeneratedFixture {
-        queries: vec![
-            GeneratedQuery {
-                input: positive,
-                should_match: true,
-                strength: Some(MatchStrength::Strong),
-            },
-            GeneratedQuery {
-                input: "something completely unrelated to this skill".to_string(),
-                should_match: false,
-                strength: None,
-            },
-        ],
-    };
-
-    let yaml = serde_yaml_ng::to_string(&fixture).map_err(|e| AigentError::Parse {
-        message: format!("failed to generate tests.yml: {e}"),
-    })?;
-
-    Ok(format!(
-        "# Test fixture for {name}\n# Run with: aigent test {name}/\n{yaml}",
-        name = props.name,
-    ))
+    let queries = [
+        TriggerQuery {
+            input: positive,
+            should_match: true,
+            min_score: None,
+            strength: Some(MatchStrength::Strong),
+        },
+        TriggerQuery {
+            input: "something completely unrelated to this skill".to_string(),
+            should_match: false,
+            min_score: None,
+            strength: None,
+        },
+    ];
+    render_fixture(&props.name, &queries)
 }
 
 /// Format test suite results as human-readable text.
@@ -243,10 +287,14 @@ pub fn format_text(result: &TestSuiteResult) -> String {
     for case in &result.results {
         let status = if case.passed { "PASS" } else { "FAIL" };
         out.push_str(&format!(
-            "[{status}] \"{input}\" (score: {score:.2})\n",
+            "[{status}] \"{input}\" (score: {score:.2})",
             input = case.input,
             score = case.score,
         ));
+        if case.lexical_unreliable {
+            out.push_str(&format!(" [{LEXICAL_UNRELIABLE}]"));
+        }
+        out.push('\n');
         if let Some(reason) = &case.reason {
             out.push_str(&format!("      → {reason}\n"));
         }
@@ -258,6 +306,17 @@ pub fn format_text(result: &TestSuiteResult) -> String {
         failed = result.failed,
         total = result.passed + result.failed,
     ));
+
+    let unreliable = result
+        .results
+        .iter()
+        .filter(|case| case.lexical_unreliable)
+        .count();
+    if unreliable > 0 {
+        out.push_str(&format!(
+            "{unreliable} {LEXICAL_UNRELIABLE}: {LEXICAL_UNRELIABLE_HINT}\n"
+        ));
+    }
 
     out
 }
@@ -351,8 +410,7 @@ mod tests {
         assert!(yaml.contains("should_match: true"));
         assert!(yaml.contains("should_match: false"));
         // Verify it parses as valid YAML.
-        let fixture: TestFixture = serde_yaml_ng::from_str(&yaml).unwrap();
-        assert_eq!(fixture.queries.len(), 2);
+        assert_eq!(parse_queries(&yaml).unwrap().len(), 2);
     }
 
     // ── MatchStrength tests ─────────────────────────────────────────
@@ -443,8 +501,8 @@ mod tests {
     #[test]
     fn strength_deserializes_from_yaml() {
         let yaml = "queries:\n  - input: test\n    should_match: true\n    strength: weak\n";
-        let fixture: TestFixture = serde_yaml_ng::from_str(yaml).unwrap();
-        assert_eq!(fixture.queries[0].strength, Some(MatchStrength::Weak));
+        let queries = parse_queries(yaml).unwrap();
+        assert_eq!(queries[0].strength, Some(MatchStrength::Weak));
     }
 
     // ── format_text ───────────────────────────────────────────────────
@@ -461,6 +519,7 @@ mod tests {
                     actual_match: true,
                     score: 0.75,
                     passed: true,
+                    lexical_unreliable: false,
                     reason: None,
                 },
                 TestCaseResult {
@@ -469,6 +528,7 @@ mod tests {
                     actual_match: false,
                     score: 0.1,
                     passed: false,
+                    lexical_unreliable: true,
                     reason: Some("expected a match, got no match".into()),
                 },
             ],
@@ -477,5 +537,52 @@ mod tests {
         assert!(text.contains("[PASS]"));
         assert!(text.contains("[FAIL]"));
         assert!(text.contains("1 passed, 1 failed"));
+        assert!(text.contains("\"query one\" (score: 0.75)\n"));
+        assert!(text.contains("\"query two\" (score: 0.10) [lexical-unreliable]\n"));
+        assert!(text.contains("1 lexical-unreliable: "));
+    }
+
+    // ── lexical-unreliable ────────────────────────────────────────────
+
+    #[test]
+    fn lexical_unreliable_follows_probe_categories() {
+        for (should_match, query_match, expected) in [
+            (false, QueryMatch::Strong, true),
+            (false, QueryMatch::Weak, true),
+            (false, QueryMatch::None, false),
+            (true, QueryMatch::Strong, false),
+            (true, QueryMatch::Weak, false),
+            (true, QueryMatch::None, true),
+        ] {
+            assert_eq!(
+                is_lexical_unreliable(should_match, &query_match),
+                expected,
+                "should_match: {should_match}, {query_match:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn score_below_minimum_is_not_lexical_unreliable() {
+        let (_parent, dir) = make_skill_with_tests(
+            "my-skill",
+            "---\nname: my-skill\ndescription: Processes PDF files and generates reports. Use when working with documents.\n---\nBody.\n",
+            "queries:\n  - input: \"process PDF files\"\n    should_match: true\n    min_score: 0.99\n",
+        );
+        let result = run_test_suite(&dir).unwrap();
+        assert!(!result.results[0].passed);
+        assert!(!result.results[0].lexical_unreliable);
+        assert!(!format_text(&result).contains("lexical-unreliable"));
+    }
+
+    #[test]
+    fn costly_fixture_is_not_parsed() {
+        let deep = format!("queries: {}", "[".repeat(100_000));
+        let err = parse_queries(&deep).unwrap_err();
+        assert!(err.to_string().contains("too many brackets"), "{err}");
+        // A long file is fine, whatever its text.
+        let query = "  - input: \"Explain the [ character\"\n    should_match: true\n";
+        let long = format!("queries:\n{}", query.repeat(1000));
+        assert_eq!(parse_queries(&long).unwrap().len(), 1000);
     }
 }

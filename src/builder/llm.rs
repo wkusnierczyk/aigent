@@ -10,6 +10,11 @@ use super::providers::{anthropic, google, ollama, openai};
 pub trait LlmProvider: Send + Sync {
     /// Generate a text response given a system prompt and user message.
     fn generate(&self, system: &str, user: &str) -> Result<String>;
+
+    /// A short description of the provider and model, for messages to the user.
+    fn label(&self) -> String {
+        "an LLM provider".to_string()
+    }
 }
 
 /// Detect an available LLM provider from environment variables.

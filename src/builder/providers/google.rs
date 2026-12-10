@@ -5,8 +5,11 @@ use serde::{Deserialize, Serialize};
 use crate::builder::llm::LlmProvider;
 use crate::errors::{AigentError, Result};
 
-/// Default model for Google Gemini.
-const DEFAULT_MODEL: &str = "gemini-2.0-flash";
+/// Default model for Google Gemini (the fast, everyday Flash-successor tier).
+///
+/// Override at run time with `GOOGLE_MODEL`. Docs and README point here
+/// rather than repeating the ID.
+pub const DEFAULT_MODEL: &str = "gemini-4-hydrogen";
 
 /// Google Generative Language API provider.
 pub struct GoogleProvider {
@@ -18,16 +21,13 @@ impl GoogleProvider {
     /// Create a new Google provider from environment variables.
     ///
     /// Reads `GOOGLE_API_KEY` (required) and `GOOGLE_MODEL` (optional,
-    /// defaults to `gemini-2.0-flash`).
+    /// defaults to [`DEFAULT_MODEL`]).
     pub fn from_env() -> Option<Self> {
         let api_key = env::var("GOOGLE_API_KEY").ok()?;
         if api_key.is_empty() {
             return None;
         }
-        let model = env::var("GOOGLE_MODEL")
-            .ok()
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| DEFAULT_MODEL.to_string());
+        let model = super::model_or_default(env::var("GOOGLE_MODEL").ok(), DEFAULT_MODEL);
         Some(Self { api_key, model })
     }
 }
@@ -55,7 +55,8 @@ struct RequestBody {
 
 #[derive(Deserialize)]
 struct ResponsePart {
-    text: String,
+    #[serde(default)]
+    text: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -74,6 +75,10 @@ struct ResponseBody {
 }
 
 impl LlmProvider for GoogleProvider {
+    fn label(&self) -> String {
+        format!("Google, model {}", self.model)
+    }
+
     fn generate(&self, system: &str, user: &str) -> Result<String> {
         let url = format!(
             "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent",
@@ -112,8 +117,7 @@ impl LlmProvider for GoogleProvider {
         resp.candidates
             .into_iter()
             .next()
-            .and_then(|c| c.content.parts.into_iter().next())
-            .map(|p| p.text)
+            .and_then(|c| c.content.parts.into_iter().find_map(|p| p.text))
             .ok_or_else(|| AigentError::Build {
                 message: "Google API returned empty candidates".to_string(),
             })

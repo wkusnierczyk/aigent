@@ -5,8 +5,11 @@ use serde::{Deserialize, Serialize};
 use crate::builder::llm::LlmProvider;
 use crate::errors::{AigentError, Result};
 
-/// Default model for Ollama.
-const DEFAULT_MODEL: &str = "llama3.2";
+/// Default model for Ollama (a small model that runs on one local GPU).
+///
+/// Override at run time with `OLLAMA_MODEL`. Docs and README point here
+/// rather than repeating the ID.
+pub const DEFAULT_MODEL: &str = "gemma4";
 
 /// Ollama local LLM provider.
 ///
@@ -21,16 +24,13 @@ impl OllamaProvider {
     ///
     /// Reads `OLLAMA_HOST` (required — opt-in to avoid latency from
     /// probing localhost) and `OLLAMA_MODEL` (optional, defaults to
-    /// `llama3.2`).
+    /// [`DEFAULT_MODEL`]).
     pub fn from_env() -> Option<Self> {
         let base_url = env::var("OLLAMA_HOST").ok()?;
         if base_url.is_empty() {
             return None;
         }
-        let model = env::var("OLLAMA_MODEL")
-            .ok()
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| DEFAULT_MODEL.to_string());
+        let model = super::model_or_default(env::var("OLLAMA_MODEL").ok(), DEFAULT_MODEL);
         Some(Self { base_url, model })
     }
 }
@@ -49,6 +49,10 @@ struct ResponseBody {
 }
 
 impl LlmProvider for OllamaProvider {
+    fn label(&self) -> String {
+        format!("Ollama, model {}", self.model)
+    }
+
     fn generate(&self, system: &str, user: &str) -> Result<String> {
         let url = format!("{}/api/generate", self.base_url.trim_end_matches('/'));
 
