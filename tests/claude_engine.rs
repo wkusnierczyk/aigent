@@ -636,6 +636,25 @@ fn the_threshold_decides_both_ways() {
 }
 
 #[test]
+fn the_program_may_be_a_relative_path() {
+    let setup = Setup::new();
+    let mut options = options(&setup);
+    // Cargo runs the tests in the directory of the package, and the setup is below it, unless the
+    // target directory is elsewhere.
+    let program = options.program.take().unwrap();
+    let Ok(relative) = program.strip_prefix(std::env::current_dir().unwrap()) else {
+        return;
+    };
+    options.program = Some(Path::new(".").join(relative));
+    options.runs = 1;
+    let probe = ClaudeProbe::new(options).unwrap();
+    let report = probe
+        .run(&setup.path("trip-planner"), &[query("stream=skill")], None)
+        .unwrap();
+    assert_eq!(report.summary.passed, 1, "{report:?}");
+}
+
+#[test]
 fn a_run_can_be_cancelled() {
     static CANCEL: AtomicBool = AtomicBool::new(false);
     let setup = Setup::new();
