@@ -32,6 +32,7 @@ let import = aigent::import_eval_set(Path::new("my-skill"), Path::new("trigger-e
 let queries = aigent::probe::trigger_queries(Path::new("my-skill")).unwrap();
 let mut options = aigent::probe::ClaudeOptions::default();
 options.runs = 5;
+// options.project = Some("my-app".into()); // next to the skills of a project
 let probe = aigent::probe::ClaudeProbe::new(options).unwrap();
 println!("{} trials", probe.trials(queries.len()));
 let report = probe.run(Path::new("my-skill"), &queries, None).unwrap();

@@ -147,6 +147,7 @@ For `probe` and `test`. All but `--engine` are errors without `--engine claude`.
 <table>
 <tr><th width="280">Flag</th><th>Description</th></tr>
 <tr><td><code>--engine &lt;engine&gt;</code></td><td><code>lexical</code> (default): compare words. <code>claude</code>: ask the model</td></tr>
+<tr><td><code>--in-project &lt;dir&gt;</code></td><td>Run in this project, where the skill competes with the other skills (default: a temporary directory). See <a href="#in-a-project">In a project</a></td></tr>
 <tr><td><code>--model &lt;model&gt;</code></td><td>Model ID or alias (default: the one set in Claude Code)</td></tr>
 <tr><td><code>--runs &lt;n&gt;</code></td><td>How often to ask each query (default 3)</td></tr>
 <tr><td><code>--threshold &lt;rate&gt;</code></td><td>Trigger rate from which a query counts as triggering the skill, above 0 and up to 1 (default 0.5)</td></tr>
@@ -1090,7 +1091,7 @@ the message of `claude`.
 
 - A copy of the skill is installed in a temporary directory, under the name
   `<name>-<8-hex>`, and `claude -p` runs there. `evals/`, `tests.yml`, the eval set,
-  `.git`, `.claude`, symbolic links and files over 1 MiB are not copied.
+  `.git`, `.claude`, `.gitignore`, symbolic links and files over 1 MiB are not copied.
 - Your own Claude Code setup applies as in any session: personal skills, plugins,
   hooks, MCP servers and settings. If the skill is also installed as a personal skill,
   that one is hidden during the trials. One from a plugin cannot be hidden; aigent
@@ -1122,6 +1123,36 @@ Every skill is checked before the first trial. One that cannot be read or copied
 reported and left out; the others are run. Each result is printed as soon as it is there,
 in the order of the arguments. If a run stops early, the skills that were not run are
 named, and the results of those before stay.
+
+### In a project
+
+In the temporary directory, the skill competes only with the skills you have everywhere.
+With `--in-project <dir>` the trials run in a project of yours, next to its skills and
+with its `CLAUDE.md`, settings, hooks and MCP servers:
+
+```
+$ aigent test my-skill/ --engine claude --in-project ~/dev/my-app
+```
+
+- The copy is installed in `<dir>/.claude/skills/<name>-<8-hex>/`, and removed when a
+  copy in the temporary directory would be (see above). aigent changes nothing else in
+  the project. If `.claude/skills` is missing it is created, and removed at the end, but
+  it can stay behind empty if several runs overlap. The project's own hooks and MCP
+  servers, and `claude` itself, may write where they always do.
+- Git ignores the copy. If you work in the project at the same time, Claude may see it
+  there too. If several runs work on the same skill in the same project, their models see
+  all the copies, and the rates may be too low; aigent warns about that.
+- If the skill is one of the project's own, the original is hidden during the trials.
+- `<dir>` must have a `.claude` directory. Your home directory is refused, as its `.claude`
+  holds your personal skills, and so is a `.claude` or `.claude/skills` that is a
+  symbolic link.
+- `claude -p` does not ask whether you trust the project, and runs its hooks, also if the
+  project has `disableAllHooks`. Use it only with projects you trust.
+- **If aigent is killed** (`kill -9`, a crash, a power cut), the copy stays. The next run
+  with `--in-project` there, on the same machine, removes it before its first trial and
+  says so. It removes only directories that hold the marker file `.aigent-probe` with
+  their own name and the name of the machine, and whose run is not alive any more. In
+  doubt, the directory stays, and you can remove it yourself.
 
 ### JSON output
 
@@ -1167,7 +1198,7 @@ skill-creator's `improve_description.py` can read it:
 | | `aigent` | `run_eval.py` |
 |---|---|---|
 | Installed | The whole skill | A command file with the description |
-| Where | A temporary directory | The project you run it in |
+| Where | A temporary directory, or a project with `--in-project` | The project you run it in |
 | At the same time | One copy for all trials | One for each running trial, all visible to each other |
 | Timeout or failure | Not counted | Counted as not triggered |
 | Time limit | 60 seconds | 30 seconds |

@@ -41,6 +41,9 @@ pub(crate) struct EngineArgs {
     /// With --engine claude: time limit of one trial [default: 60]
     #[arg(long, value_name = "SECONDS", value_parser = clap::value_parser!(u32).range(1..))]
     timeout: Option<u32>,
+    /// With --engine claude: run in this project, next to its other skills [default: a temporary directory]
+    #[arg(long, value_name = "DIR")]
+    in_project: Option<PathBuf>,
 }
 
 impl EngineArgs {
@@ -53,6 +56,7 @@ impl EngineArgs {
                 ("--workers", self.workers.is_some()),
                 ("--model", self.model.is_some()),
                 ("--timeout", self.timeout.is_some()),
+                ("--in-project", self.in_project.is_some()),
             ];
             if let Some((flag, _)) = given.iter().find(|(_, given)| *given) {
                 usage_error(&format!("{flag} needs --engine claude"));
@@ -73,6 +77,7 @@ impl EngineArgs {
             options.timeout = Duration::from_secs(timeout.into());
         }
         options.model = self.model.clone();
+        options.project = self.in_project.clone();
         Some(options)
     }
 }

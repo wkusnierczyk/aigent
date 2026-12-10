@@ -374,6 +374,25 @@ impl Group {
     }
 }
 
+/// The name of this machine.
+#[cfg(unix)]
+pub(crate) fn host_name() -> Option<String> {
+    let mut name = [0_u8; 256];
+    // SAFETY: the pointer and the size describe `name`.
+    let result = unsafe { libc::gethostname(name.as_mut_ptr().cast(), name.len()) };
+    let name = std::ffi::CStr::from_bytes_until_nul(&name).ok()?;
+    let name = name.to_str().ok().filter(|name| !name.is_empty())?;
+    (result == 0).then(|| name.to_string())
+}
+
+/// The name of this machine.
+#[cfg(not(unix))]
+pub(crate) fn host_name() -> Option<String> {
+    std::env::var("COMPUTERNAME")
+        .ok()
+        .filter(|name| !name.is_empty())
+}
+
 static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 
 /// How long after the first signal another Ctrl-C ends the process without cleaning up. Signals

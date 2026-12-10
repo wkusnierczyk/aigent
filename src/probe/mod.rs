@@ -34,7 +34,9 @@
 //!
 //! The copy is removed and `claude` ended when a run finishes, fails, panics or is cancelled
 //! (the `cancel` option). If aigent itself is killed (`kill -9`, a crash, a power cut), the
-//! directory `aigent-probe-<16-hex>` stays in the system's temporary directory. On Unix the
+//! directory `aigent-probe-<16-hex>` stays in the system's temporary directory, and with the
+//! `project` option the copy `.claude/skills/<name>-<8-hex>` stays in the project until the next
+//! run there, which removes it. On Unix the
 //! `claude` processes then also go on until they have answered, at most one per worker; their tool
 //! calls stay denied.
 
@@ -43,7 +45,7 @@ mod install;
 mod policy;
 mod process;
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -77,6 +79,9 @@ pub struct ClaudeOptions {
     pub model: Option<String>,
     /// Time limit of one trial. Default: 60 seconds.
     pub timeout: Duration,
+    /// Project to install the copy in, so that the skill competes with the other skills there.
+    /// Default: a temporary directory.
+    pub project: Option<PathBuf>,
     /// The `claude` program: a path, or a name to look up on `PATH`. Default: the first `claude`
     /// on `PATH`.
     pub program: Option<PathBuf>,
@@ -92,6 +97,7 @@ impl Default for ClaudeOptions {
             workers: 4,
             model: None,
             timeout: Duration::from_secs(60),
+            project: None,
             program: None,
             cancel: None,
         }
@@ -228,7 +234,7 @@ pub struct ClaudeProbe {
 
 impl ClaudeProbe {
     /// Checks the options and the settings on this machine, finds the `claude` CLI and asks for its
-    /// version, which calls no model.
+    /// version, which calls no model. In a project, removes the copies that killed runs have left.
     ///
     /// # Errors
     ///
@@ -248,6 +254,9 @@ impl ClaudeProbe {
         if options.timeout.is_zero() {
             return Err(probe_error("timeout must be above 0".to_string()));
         }
+        if let Some(project) = &options.project {
+            install::check_project(project)?;
+        }
         policy::check_managed_settings()?;
         let program = match &options.program {
             // A path, unlike a bare name, would be taken from the directory of the trial.
@@ -258,14 +267,23 @@ impl ClaudeProbe {
             })?,
         };
         let output = version_output(&program, options.cancel)?;
-        let user_settings = policy::config_dir().map(|dir| dir.join("settings.json"));
-        let hooks_off = policy::hooks_warning(user_settings.as_slice());
+        let (mut settings, mut swept) = (Vec::new(), Vec::new());
+        if let Some(project) = &options.project {
+            let config = project.join(".claude");
+            settings.push(config.join("settings.local.json"));
+            settings.push(config.join("settings.json"));
+            swept = install::sweep(project)?;
+        }
+        settings.extend(policy::config_dir().map(|dir| dir.join("settings.json")));
+        let removed =
+            |dir: PathBuf| format!("removed what a killed run had left: {}", dir.display());
         Ok(Self {
             version: claude::ClaudeVersion::parse(&output)
                 .map_or_else(|| output.trim().to_string(), |version| version.to_string()),
             warnings: claude::version_warning(&output)
                 .into_iter()
-                .chain(hooks_off)
+                .chain(policy::hooks_warning(&settings))
+                .chain(swept.into_iter().map(removed))
                 .collect(),
             options,
             program,
@@ -279,7 +297,8 @@ impl ClaudeProbe {
     }
 
     /// What the user should know before a run: that the `claude` CLI is newer than the newest
-    /// version aigent was tested with, or that hooks the user has turned off will run.
+    /// version aigent was tested with, that hooks the user has turned off will run, or that copies
+    /// of killed runs were removed from the project.
     #[must_use]
     pub fn warnings(&self) -> &[String] {
         &self.warnings
@@ -313,7 +332,8 @@ impl ClaudeProbe {
         eval_set: Option<&Path>,
     ) -> Result<ProbeReport> {
         let props = install::read_skill(skill_dir)?;
-        let install = Install::temporary(skill_dir, &props, eval_set)?;
+        let project = self.options.project.as_deref();
+        let install = Install::new(skill_dir, &props, eval_set, project)?;
         let trials = self.run_trials(&install, queries)?;
         Ok(self.report(&props, &install, queries, &trials))
     }
@@ -579,13 +599,23 @@ fn warnings(props: &SkillProperties, install: &Install, trials: &[(usize, Trial)
         .map(|path| format!("not copied for the trials, over 1 MiB: {}", path.display()))
         .collect();
 
-    // A skill of a plugin is called `<plugin>:<name>`, and only its plugin can be turned off.
-    let skills = trials.iter().find_map(|(_, t)| t.session.skills.as_ref());
-    let rival = |skill: &&String| skill.rsplit(':').next() == Some(&props.name);
-    for rival in skills.into_iter().flatten().filter(rival) {
+    let skills: BTreeSet<&String> = trials
+        .iter()
+        .filter_map(|(_, trial)| trial.session.skills.as_ref())
+        .flatten()
+        .collect();
+    for skill in skills {
+        // A skill of a plugin is called `<plugin>:<name>`, and only its plugin can be turned off.
+        let what = if skill.rsplit(':').next() == Some(&props.name) {
+            "the skill is also installed as"
+        } else if *skill != install.name && install::same_start(skill, &install.name) {
+            "another run has its copy of the skill in the same project,"
+        } else {
+            continue;
+        };
         warnings.push(format!(
-            "the skill is also installed as '{rival}'; a call to that one counts as another \
-             skill, so the rates may be too low"
+            "{what} '{skill}'; a call to that one counts as another skill, so the rates may be too \
+             low"
         ));
     }
 

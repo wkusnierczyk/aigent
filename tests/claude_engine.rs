@@ -371,6 +371,7 @@ fn the_options_need_the_claude_engine() {
         ("--workers", "1"),
         ("--model", "opus"),
         ("--timeout", "9"),
+        ("--in-project", "."),
     ] {
         for command in [
             &["test", "trip-planner"][..],
@@ -537,6 +538,197 @@ fn another_installed_copy_of_the_skill_gives_a_warning() {
         "{err}"
     );
     assert!(err.contains("first tool instead: Skill (3)"), "{err}");
+}
+
+// ── In a project ──────────────────────────────────────────────────────
+
+/// Everything below a directory, with the content of the files.
+fn tree(dir: &Path) -> Vec<(PathBuf, String)> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            found.push((path.clone(), String::new()));
+            found.extend(tree(&path));
+        } else {
+            found.push((path.clone(), std::fs::read_to_string(&path).unwrap()));
+        }
+    }
+    found.sort();
+    found
+}
+
+#[test]
+fn the_copy_goes_into_the_project_and_is_removed_again() {
+    let setup = Setup::new();
+    // The skill itself and another one. The last has a name like a copy, but is not marked.
+    for name in ["trip-planner", "pdf", "pdf-deadbeef"] {
+        std::fs::create_dir_all(setup.path(&format!("app/.claude/skills/{name}"))).unwrap();
+        let content = format!("---\nname: {name}\ndescription: D\n---\n");
+        setup.write(&format!("app/.claude/skills/{name}/SKILL.md"), &content);
+    }
+    // These must not replace the files that aigent puts into the copy.
+    setup.write("trip-planner/.gitignore", "node_modules/\n");
+    setup.write("trip-planner/.aigent-probe", "x");
+    let before = tree(&setup.path("app"));
+    let (code, _, err) = setup.test(
+        &[("stream=skill", true), ("stream=other-skill", false)],
+        &["--in-project", "app"],
+    );
+    assert_eq!(code, Some(0), "{err}");
+    assert_eq!(tree(&setup.path("app")), before);
+    let calls = setup.calls();
+    assert_eq!(calls.len(), 6);
+    let name = |call: &String| {
+        let name = call.lines().find_map(|l| l.strip_prefix("name: "));
+        name.unwrap().to_string()
+    };
+    for call in &calls {
+        let cwd = call.lines().find_map(|l| l.strip_prefix("cwd: ")).unwrap();
+        assert!(Path::new(cwd).ends_with("app"), "{cwd}");
+        assert!(
+            call.contains(
+                "files: [\".aigent-probe\", \".gitignore\", \"SKILL.md\", \"references\"]"
+            ),
+            "{call}"
+        );
+        assert!(call.contains("gitignore: *\n"), "{call}");
+        assert_eq!(name(call), name(&calls[0]));
+    }
+}
+
+#[test]
+fn a_project_without_skills_is_left_without() {
+    let setup = Setup::new();
+    std::fs::create_dir_all(setup.path("app/.claude")).unwrap();
+    let args = ["--in-project", "app"];
+    let (code, _, err) = setup.test(&[("stream=skill", true)], &args);
+    assert_eq!(code, Some(0), "{err}");
+    assert_eq!(tree(&setup.path("app")).len(), 1);
+
+    // Also when the skill is the project.
+    std::fs::create_dir_all(setup.path("trip-planner/.claude")).unwrap();
+    let args = ["--in-project", "trip-planner"];
+    let (code, _, err) = setup.test(&[("stream=skill", true)], &args);
+    assert_eq!(code, Some(0), "{err}");
+    assert!(!setup.path("trip-planner/.claude/skills").exists());
+}
+
+#[test]
+fn a_directory_that_is_not_a_project_is_refused() {
+    let setup = Setup::new();
+    std::fs::create_dir_all(setup.path("plain")).unwrap();
+    // The home directory of the test
+    std::fs::create_dir_all(setup.path("tmp/.claude")).unwrap();
+    setup.eval_set(&[("stream=skill", true)]);
+    let refused = |dir: &str, reason: &str| {
+        let args = "test trip-planner --engine claude --eval-set evals.json --in-project";
+        let args: Vec<&str> = args.split(' ').chain([dir]).collect();
+        let mut command = setup.aigent(&args);
+        command.env("USERPROFILE", setup.path("tmp"));
+        let output = command.output().unwrap();
+        let err = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(1), "{dir}: {err}");
+        assert!(err.contains(reason), "{dir}: {err}");
+    };
+    refused("nowhere", "not a directory");
+    refused("plain", "no .claude directory");
+    refused("tmp", "personal skills");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        for dir in ["elsewhere", "linked", "half/.claude"] {
+            std::fs::create_dir_all(setup.path(dir)).unwrap();
+        }
+        symlink(setup.path("elsewhere"), setup.path("linked/.claude")).unwrap();
+        symlink(setup.path("elsewhere"), setup.path("half/.claude/skills")).unwrap();
+        refused("linked", "symbolic link");
+        refused("half", "symbolic link");
+        assert!(tree(&setup.path("elsewhere")).is_empty());
+    }
+    assert!(setup.calls().is_empty());
+}
+
+#[test]
+fn a_copy_of_another_run_and_hooks_of_the_project_give_a_warning() {
+    let setup = Setup::new();
+    std::fs::create_dir_all(setup.path("app/.claude")).unwrap();
+    setup.write("app/.claude/settings.json", r#"{"disableAllHooks": true}"#);
+    let queries = [("stream=skill rival", true)];
+    let (code, _, err) = setup.test(&queries, &["--in-project", "app"]);
+    assert_eq!(code, Some(0), "{err}");
+    assert!(err.starts_with("warning: disableAllHooks in "), "{err}");
+    let warning = "warning: another run has its copy of the skill in the same project, \
+                   'trip-planner-0000000a'";
+    assert!(err.contains(warning), "{err}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_shell_that_closes_leaves_nothing_in_the_project() {
+    let setup = Setup::new();
+    std::fs::create_dir_all(setup.path("app/.claude")).unwrap();
+    let child = start_hanging(&setup, &["--in-project", "app"]);
+    assert!(setup.path("app/.claude/skills").exists());
+    signal(&child, libc::SIGHUP);
+    std::thread::sleep(Duration::from_millis(1));
+    signal(&child, libc::SIGHUP);
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(130));
+    assert!(tree(&setup.path("app/.claude")).is_empty());
+    setup.assert_clean();
+    setup.assert_child_ended();
+}
+
+#[cfg(unix)]
+#[test]
+fn the_next_run_removes_what_a_killed_one_has_left() {
+    let setup = Setup::new();
+    std::fs::create_dir_all(setup.path("app/.claude/skills")).unwrap();
+    setup.eval_set(&[("stream=hang child", true)]);
+    let args = "test trip-planner --engine claude --eval-set evals.json --runs 1 --in-project app";
+    let mut killed = setup
+        .aigent(&args.split(' ').collect::<Vec<_>>())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    while !setup.path("bin/heartbeat").exists() && start.elapsed() < Duration::from_secs(20) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let copies = || {
+        std::fs::read_dir(setup.path("app/.claude/skills"))
+            .unwrap()
+            .count()
+    };
+    let run = || {
+        let args = "probe trip-planner --engine claude --runs 1 --in-project app -q stream=skill";
+        let output = setup.aigent(&args.split(' ').collect::<Vec<_>>()).output();
+        let output = output.unwrap();
+        assert!(output.status.success());
+        String::from_utf8(output.stderr).unwrap()
+    };
+
+    // As long as the first run is alive, another one leaves its copy alone.
+    assert!(!run().contains("left"));
+    assert_eq!(copies(), 1);
+
+    killed.kill().unwrap();
+    killed.wait().unwrap();
+    assert_eq!(copies(), 1);
+    // Also said if the run then fails
+    let args = "probe trip-planner --engine claude --in-project app --runs 20 -q stream=login";
+    let output = setup
+        .aigent(&args.split(' ').collect::<Vec<_>>())
+        .output()
+        .unwrap();
+    let err = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        err.starts_with("warning: removed what a killed run had left: "),
+        "{err}"
+    );
+    assert!(err.contains("of 20 trials, which all failed"), "{err}");
+    assert_eq!(copies(), 0);
 }
 
 // ── The whole run ─────────────────────────────────────────────────────

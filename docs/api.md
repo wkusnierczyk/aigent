@@ -27,7 +27,7 @@ Full Rust API documentation with examples is published at
 | `ExportResult` | `trigger_set` | Outcome of writing `tests.yml` out as an eval set (count, dropped constraints) |
 | `DroppedConstraint` | `trigger_set` | `min_score` / `strength` of a query that an eval set cannot hold |
 | `ClaudeProbe` | `probe` | Model-backed trigger probe; each trial is a billed model call |
-| `ClaudeOptions` | `probe` | Its settings (runs, threshold, workers, model, timeout, program, cancel flag) |
+| `ClaudeOptions` | `probe` | Its settings (runs, threshold, workers, model, timeout, project, program, cancel flag) |
 | `ProbeQuery` | `probe` | Query with its expectation, if any |
 | `ProbeReport` | `probe` | Results of a probe in the shape of `run_eval.py`, with model ID and CLI version |
 | `QueryReport` | `probe` | Trigger rate of one query, with timed-out and failed trials and the other tools called |

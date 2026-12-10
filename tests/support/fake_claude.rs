@@ -13,7 +13,8 @@
 //!   the file `heartbeat` all the time.
 //! - `allowed`: let the tools run. The recordings were made without the settings that deny them, so
 //!   otherwise their results are replaced by a denial.
-//! - `plugin`, `unloaded`: the skill is also loaded from a plugin, or not at all.
+//! - `plugin`, `rival`, `unloaded`: the skill is also loaded from a plugin, the copy of another run
+//!   is loaded too, or the skill is not loaded at all.
 //!
 //! Its directory holds its files: `streams` (the path of the recordings) and `version` for input,
 //! and a `call-<pid>` for every query it was asked.
@@ -55,8 +56,13 @@ fn answer(exe: &Path, dir: &Path, args: &[String]) {
     let value = |key: &str| words.iter().find_map(|w| w.strip_prefix(key));
 
     let skills = PathBuf::from(".claude/skills");
-    let skill = fs::read_dir(&skills).unwrap().next().unwrap().unwrap();
-    let skill = skill.file_name().into_string().unwrap();
+    // In a project there may be others, and copies that an earlier run has left.
+    let newest = fs::read_dir(&skills)
+        .unwrap()
+        .map(|entry| entry.unwrap())
+        .filter(|entry| entry.file_name().to_str().unwrap().starts_with("trip-planner-"))
+        .max_by_key(|entry| entry.metadata().unwrap().modified().unwrap());
+    let skill = newest.unwrap().file_name().into_string().unwrap();
     log_call(dir, args, &skills.join(&skill));
 
     if has("noise") {
@@ -89,7 +95,13 @@ fn answer(exe: &Path, dir: &Path, args: &[String]) {
     if let Some(init) = lines.first_mut() {
         let own = if has("unloaded") { "pdf" } else { &skill };
         let original = skill.rsplit_once('-').unwrap().0;
-        let rival = if has("plugin") { format!(",\"tools:{original}\"") } else { String::new() };
+        let mut rival = String::new();
+        if has("plugin") {
+            rival = format!(",\"tools:{original}\"");
+        }
+        if has("rival") {
+            rival = format!(",\"{original}-0000000a\"");
+        }
         *init = init.replacen('{', &format!("{{\"skills\":[\"{own}\"{rival}],"), 1);
     }
     if !has("allowed") {
@@ -136,11 +148,13 @@ fn log_call(dir: &Path, args: &[String], skill: &Path) {
         .collect();
     files.sort();
     let log = format!(
-        "args: {args:?}\ncwd: {}\nCLAUDECODE: {:?}\ninput: {}\nsettings: {}\nfiles: {files:?}\n{}",
+        "args: {args:?}\ncwd: {}\nCLAUDECODE: {:?}\ninput: {}\nsettings: {}\nfiles: {files:?}\n\
+         gitignore: {}\n{}",
         std::env::current_dir().unwrap().display(),
         std::env::var_os("CLAUDECODE"),
         input.len(),
         fs::read_to_string(&args[settings]).unwrap(),
+        fs::read_to_string(skill.join(".gitignore")).unwrap_or_default().trim(),
         fs::read_to_string(skill.join("SKILL.md")).unwrap(),
     );
     fs::write(dir.join(format!("call-{}", std::process::id())), log).unwrap();
