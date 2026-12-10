@@ -9,6 +9,11 @@ pub(crate) fn run(
     budget: bool,
     output: Option<PathBuf>,
 ) {
+    // A path to a SKILL.md file names its folder, as in the other commands.
+    let skill_dirs: Vec<PathBuf> = skill_dirs
+        .iter()
+        .map(|p| super::resolve_skill_dir(p))
+        .collect();
     let dirs: Vec<&std::path::Path> = skill_dirs.iter().map(|p| p.as_path()).collect();
     let prompt_format: aigent::prompt::PromptFormat = format.into();
     let (entries, warnings) = aigent::prompt::collect_skills_verbose(&dirs);

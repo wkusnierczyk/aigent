@@ -102,7 +102,7 @@ read (`aigent prompt ... | head -1`) ends quietly with 141.
 | `probe --engine claude` | A rate for every skill | A skill has no decided trial, the run stopped early, or an error |
 | `prompt` | Prompt generated (with `--output`: the file is unchanged) | No valid skills found (nothing is written); with `--output`: the file was updated |
 | `properties` | Properties printed | Parse error |
-| `score` | Perfect score (100/100) | Score below 100 |
+| `score` | Perfect score (100/100) | Score below 100, or the folder does not exist (an error on stderr, and no score) |
 | `test` | All test cases pass | Any test case fails |
 | `test --engine claude` | All queries pass | A query fails, or has no decided trial, the run stopped early, or an error |
 | `upgrade` | No suggestions, only informational ones, or all fixes applied | Unapplied fix suggestions remain, or error (with `--llm`: also no provider, a failed call or an unusable answer) |
@@ -170,7 +170,9 @@ Assemble skills into a Claude Code plugin.
 
 Run validate + semantic lint checks (superset of `validate`). Eval cases are checked
 whenever the skill has an `evals/` folder for `claude plugin eval`, also with
-`--no-validate`; see [Eval case checks](#eval-case-checks).
+`--no-validate`; see [Eval case checks](#eval-case-checks). With several skills, `check`
+also runs the [cross-skill conflict checks](#cross-skill-conflicts) of `validate`, unless
+`--no-validate` is given.
 
 <table>
 <tr><th width="280">Flag</th><th>Description</th></tr>
@@ -324,6 +326,13 @@ Validate skill directories against the specification.
 | `standard` (default) | Only [Agent Skills specification](https://agentskills.io/specification) fields (`name`, `description`, `license`, `compatibility`, `metadata`, `allowed-tools`); warns on extras like `argument-hint` |
 | `claude-code` | Standard fields plus the Claude Code extension fields of the [skills frontmatter reference](https://code.claude.com/docs/en/skills#frontmatter-reference): `when_to_use`, `argument-hint`, `arguments`, `disable-model-invocation`, `user-invocable`, `disallowed-tools`, `model`, `effort`, `context`, `agent`, `background`, `hooks`, `paths`, `shell` |
 | `permissive` | No unknown-field warnings; all fields accepted |
+
+`allowed-tools` is a string of tools separated by spaces or commas. Claude Code also reads
+a YAML list; the Agent Skills specification allows only the string. Every command reads
+both forms (`properties` prints a list joined with `, `). Under `standard`, the list form
+gives the warning W003; under `claude-code` and `permissive` it is accepted without a word.
+A value that is neither (a number, a mapping, a list with other things than strings) is an
+error (E020), as is a `license` that is not a string (E019).
 
 ### `validate-plugin` flags
 
@@ -590,8 +599,9 @@ text. It does not predict whether a model would use the skill. Accepts multiple
 directories — results are ranked by score (best first).
 
 Uses a **weighted formula** to compute a lexical match score (0.0–1.0):
-- **0.5 × description overlap** — fraction of query tokens in description
-  (with synonym expansion on the query side)
+- **0.5 × description overlap** — fraction of the distinct query words found in the
+  description, as themselves or as a synonym. A query word counts once, however
+  many of its synonyms the description has, so the score never exceeds 1.0
 - **0.3 × trigger score** — fraction of query tokens found in trigger phrase
 - **0.2 × name score** — fraction of query tokens matching the skill name
 
@@ -728,6 +738,9 @@ The score has two weighted categories:
   parses correctly, name matches the directory, description is valid, required
   fields are present, no unknown fields exist, and body is within size limits.
   Each passing check independently earns 10 points.
+  When the skill cannot be read (for example a field of the wrong type), the
+  quality checks fail and each says why: `Skill could not be parsed: <reason>`.
+  A folder that does not exist has no score: `score` prints an error and exits 1.
 
 - **Quality (40 points)** — Five semantic lint checks worth 8 points each:
   third-person description, trigger phrase (`"Use when..."`), gerund name form
@@ -1069,8 +1082,33 @@ of a plugin.
 
 ```
 $ aigent validate my-skill/
-(no output — skill is valid)
+ok
 ```
+
+In text output, each finding ends with its code in brackets, and a finding that has a
+suggestion shows it on the next line. JSON has the same in `code` and `suggestion`.
+
+```
+$ aigent validate My--Skill/
+name contains uppercase characters [E003]
+  suggestion: Use lowercase: 'my--skill'
+name contains consecutive hyphens [E006]
+  suggestion: Remove consecutive hyphens: 'My-Skill'
+```
+
+The path can be written in any way: `aigent validate`, `aigent validate .` and
+`aigent validate SKILL.md` inside the skill folder check the same things as
+`aigent validate path/to/my-skill`, including that the name matches the folder name
+(E009). A folder given twice, or found under two `--recursive` paths, is checked once.
+
+A name or description with control characters (such as ESC), or with characters that
+turn the direction of the text, gives the warning W004. Line breaks and tabs in a
+description of several lines are not reported.
+
+A file that starts with a byte order mark (BOM) is refused with a message that says so.
+
+With `--recursive --format json`, a path without any skill prints `[]` on stdout (and the
+reason on stderr, exit 1), so that a program reading the output always gets JSON.
 
 `--apply-fixes` fixes a name that is too long, has uppercase letters or repeated
 hyphens (E002, E003, E006), and removes XML/HTML tags from the description (E012).
@@ -1082,26 +1120,42 @@ With `--structure` for directory layout checks:
 
 ```
 $ aigent validate skills/aigent-validator --structure
-warning: unexpected metadata field: 'argument-hint'
+warning: unexpected metadata field: 'argument-hint' [W001]
 ```
+
+Links in the body are checked as files of the skill. A title (`[a](guide.md "Title")`)
+is not part of the path, and a link with a scheme (`https:`, `mailto:`, `tel:`) is not
+a file. A link that leaves the skill folder, with `..` or as an absolute path, gives S006;
+an absolute path is never looked up. Scripts (`.sh`) need execute permission (S002) in
+the skill folder and in its subfolders, such as `scripts/` (Unix only).
 
 A folder of the skill that cannot be read gives a warning (S007), and a folder nested too
 deep (S004) is not looked into: neither passes as checked.
 
-Multiple directories trigger cross-skill conflict detection automatically:
+<a id="cross-skill-conflicts"></a>
+Multiple directories trigger cross-skill conflict detection automatically (also in
+`check`):
 
 ```
 $ aigent validate skills/aigent-validator skills/aigent-builder skills/aigent-scorer
 skills/aigent-validator:
-  warning: unexpected metadata field: 'argument-hint'
+  warning: unexpected metadata field: 'argument-hint' [W001]
 skills/aigent-builder:
-  warning: unexpected metadata field: 'argument-hint'
-  warning: unexpected metadata field: 'context'
+  warning: unexpected metadata field: 'argument-hint' [W001]
+  warning: unexpected metadata field: 'context' [W001]
 skills/aigent-scorer:
-  warning: unexpected metadata field: 'argument-hint'
+  warning: unexpected metadata field: 'argument-hint' [W001]
 
 3 skills: 0 ok, 0 errors, 3 warnings only
 ```
+
+| Code | Finding |
+|------|---------|
+| C001 | Several skills have the same name. One finding for each name, with the `SKILL.md` files that have it: `name collision: 'x' appears in 2 locations: /a/x/SKILL.md, /b/x/SKILL.md` |
+| C002 | Two descriptions share 70% or more of their words. At most 50 pairs are listed; one more finding counts the rest: `description overlap: 55 more pair(s) not shown (the first 50 are listed)` |
+| C003 | The names and descriptions together exceed 4,000 estimated tokens |
+
+In JSON, these findings are in a last entry with the path `<cross-skill>`.
 
 JSON output for CI integration:
 

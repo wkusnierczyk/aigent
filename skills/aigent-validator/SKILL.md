@@ -69,7 +69,9 @@ and checking these rules:
 
 4. `compatibility`: if present, string, ≤ 500 chars
 5. `license`: if present, string
-6. `allowed-tools`: if present, string
+6. `allowed-tools`: if present, a string (tools separated by spaces or commas);
+   Claude Code also reads a YAML list of strings, which the specification does
+   not allow (a warning under the `standard` target)
 
 ### Body checks
 

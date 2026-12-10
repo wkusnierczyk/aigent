@@ -524,11 +524,15 @@ pub(crate) fn error(e: &aigent::AigentError) -> String {
 }
 
 /// If path points to a SKILL.md file, resolve to its parent directory.
-fn resolve_skill_dir(path: &std::path::Path) -> PathBuf {
+///
+/// The parent of a bare `SKILL.md` is the empty path, which names no folder: it
+/// is the current folder, `.`.
+pub(crate) fn resolve_skill_dir(path: &std::path::Path) -> PathBuf {
     if path.is_file() {
-        path.parent()
-            .map(|p| p.to_path_buf())
-            .unwrap_or_else(|| PathBuf::from("."))
+        match path.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
+            _ => PathBuf::from("."),
+        }
     } else {
         path.to_path_buf()
     }
@@ -541,6 +545,9 @@ fn resolve_skill_dir(path: &std::path::Path) -> PathBuf {
 /// directory before recursive discovery.
 /// When false, treats each path as a direct skill directory (resolving
 /// SKILL.md file paths to their parent).
+///
+/// A folder that is named twice, or found under two of the paths, is listed once,
+/// as it was first given. Folders are compared by their resolved paths.
 fn resolve_dirs(
     paths: &[PathBuf],
     recursive: bool,
@@ -559,7 +566,47 @@ fn resolve_dirs(
             dirs.push(resolve_skill_dir(path));
         }
     }
+    let mut seen = std::collections::HashSet::new();
+    dirs.retain(|dir| seen.insert(identity(dir)));
+    let mut seen = std::collections::HashSet::new();
+    warnings.retain(|w| seen.insert((identity(&w.path), w.message.clone())));
     (dirs, warnings)
+}
+
+/// What tells two spellings of one folder apart from two folders: the resolved
+/// path, or the absolute one for a path that does not exist.
+fn identity(path: &std::path::Path) -> PathBuf {
+    std::fs::canonicalize(path)
+        .or_else(|_| std::path::absolute(path))
+        .unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// The cross-skill conflict checks (C001 to C003) for the skills of one run; nothing
+/// for a single skill. Skills that cannot be read are reported on stderr.
+fn conflict_diagnostics(dirs: &[PathBuf]) -> Vec<aigent::Diagnostic> {
+    if dirs.len() < 2 {
+        return Vec::new();
+    }
+    let dirs: Vec<&std::path::Path> = dirs.iter().map(|p| p.as_path()).collect();
+    let (entries, warnings) = aigent::collect_skills_verbose(&dirs);
+    for w in &warnings {
+        eprintln!("warning: {}: {}", shown(&w.path), line(&w.message));
+    }
+    aigent::detect_conflicts(&entries)
+}
+
+/// Prints the result of `validate` or `check` when there is no skill to look at:
+/// the reason on stderr and, for `--format json`, an empty list on stdout, so that
+/// a program reading the output always gets JSON.
+fn no_skills(command: &str, recursive: bool, format: Format) {
+    if recursive {
+        eprintln!("No SKILL.md files found under the specified path(s).");
+    } else {
+        eprintln!("Usage: aigent {command} <skill-dir> [<skill-dir>...]");
+    }
+    if matches!(format, Format::Json) {
+        println!("[]");
+    }
 }
 
 /// Fix the eval cases of a skill (`--apply-fixes`), and report each change on stderr:

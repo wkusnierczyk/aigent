@@ -66,7 +66,7 @@ pub(crate) fn run(plugin_dir: PathBuf, format: super::Format) {
                 if !diags.is_empty() {
                     eprintln!("{label}:", label = super::line(label));
                     for d in diags {
-                        eprintln!("  {d}");
+                        eprintln!("{}", d.to_text("  "));
                     }
                 }
             }

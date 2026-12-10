@@ -3232,10 +3232,18 @@ fn test_modes_are_mutually_exclusive() {
 #[test]
 fn test_eval_set_modes_take_one_skill() {
     let (parent, dir, set) = trigger_eval_fixture();
+    // A second skill: the same folder given twice counts once.
+    let other = parent.path().join("other-skill");
+    fs::create_dir(&other).unwrap();
+    fs::write(
+        other.join("SKILL.md"),
+        "---\nname: other-skill\ndescription: Does other things\n---\n",
+    )
+    .unwrap();
     for flag in ["--eval-set", "--import", "--export"] {
         aigent()
             .arg("test")
-            .args([&dir, &dir])
+            .args([&dir, &other])
             .arg(flag)
             .arg(&set)
             .current_dir(parent.path())
