@@ -328,6 +328,7 @@ fn builder_skill_valid_with_claude_code_target() {
 // ── Hook command: runs the real command string of hooks.json ────────
 
 /// The shell command of the PostToolUse hook.
+#[cfg(unix)]
 fn hook_command() -> String {
     let content = fs::read_to_string("hooks/hooks.json").unwrap();
     let json: serde_json::Value = serde_json::from_str(&content).unwrap();

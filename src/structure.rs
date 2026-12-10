@@ -523,7 +523,7 @@ mod tests {
             make_skill("my-skill", "---\nname: my-skill\ndescription: desc\n---\n");
         let target = dir.join("real.txt");
         fs::write(&target, "content").unwrap();
-        if std::os::windows::fs::symlink_file(&target, &dir.join("link.txt")).is_err() {
+        if std::os::windows::fs::symlink_file(&target, dir.join("link.txt")).is_err() {
             // Symlink creation needs developer mode or elevation.
             eprintln!("skipping: cannot create symlinks on this machine");
             return;
