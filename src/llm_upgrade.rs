@@ -267,8 +267,7 @@ pub fn write_if_unchanged(path: &Path, original: &str, updated: &str) -> Result<
     if read_file_checked(path)? != original {
         return Err(refuse("the file changed while the model was answering"));
     }
-    std::fs::write(path, updated)?;
-    Ok(())
+    crate::fs_util::replace_file_text(path, original, updated)
 }
 
 fn system_prompt(rules: &[LlmRule]) -> String {

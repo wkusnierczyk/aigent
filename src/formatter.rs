@@ -1,12 +1,17 @@
 //! SKILL.md formatting: canonical key ordering, consistent quoting, and markdown cleanup.
 //!
-//! The formatter normalizes SKILL.md files without changing their semantic content.
+//! The formatter normalizes SKILL.md files without changing their semantic content,
+//! and checks that by parsing its own result: see [`format_content`].
 //! It is idempotent — running it twice produces no further changes.
 
+use std::collections::HashMap;
 use std::path::Path;
 
+use serde_yaml_ng::Value;
+
 use crate::errors::{AigentError, Result};
-use crate::parser::{find_skill_md, read_file_checked};
+use crate::frontmatter::frontmatter_range;
+use crate::parser::{find_skill_md, parse_frontmatter, read_file_checked};
 
 /// Result of formatting a single skill.
 #[derive(Debug)]
@@ -70,7 +75,8 @@ const KEY_ORDER: &[&str] = &[
 /// # Errors
 ///
 /// Returns an error if the SKILL.md file cannot be found or read,
-/// or if the frontmatter is malformed (no `---` delimiters).
+/// if the frontmatter is malformed (no `---` delimiters, YAML that does not
+/// parse), or if the file cannot be formatted without changing its content.
 pub fn format_skill(dir: &Path) -> Result<FormatResult> {
     let path = find_skill_md(dir).ok_or_else(|| AigentError::Parse {
         message: "no SKILL.md found".into(),
@@ -89,59 +95,102 @@ pub fn format_skill(dir: &Path) -> Result<FormatResult> {
 
 /// Format SKILL.md content (for testing without filesystem access).
 ///
+/// The result is checked before it is returned: it must parse to the same
+/// frontmatter as the original, hold every frontmatter line of the original, and
+/// have the same body after the body cleanup. Where reordering the keys or
+/// removing trailing whitespace would break that (a value that continues at
+/// column 0, a block scalar with trailing spaces), that step is left out.
+///
 /// # Errors
 ///
-/// Returns an error if the content lacks valid `---` frontmatter delimiters.
+/// Returns an error if the content lacks valid `---` frontmatter delimiters, if
+/// the frontmatter does not parse (it cannot be checked then), or if no form of
+/// the result passes the check.
 pub fn format_content(original: &str) -> Result<String> {
-    // Normalize CRLF to LF so byte-offset arithmetic works correctly.
+    // Line endings become LF: part of the cleanup, for the whole file.
     let content = original.replace("\r\n", "\n");
 
-    // Split into frontmatter and body.
-    if !content.starts_with("---") {
-        return Err(AigentError::Parse {
-            message: "SKILL.md must start with --- delimiter".into(),
-        });
-    }
+    // The same delimiters as the parser, so that both see the same body.
+    let front = frontmatter_range(&content)?;
+    let (map, body) = parse_frontmatter(&content)?;
+    let yaml = &content[front.clone()];
+    let body_start = content[front.end..]
+        .find('\n')
+        .map_or(content.len(), |n| front.end + n + 1);
+    let formatted_body = format_body(&content[body_start..]);
+    let expected_body = format_body(&body);
 
-    let after_first = &content[3..];
-    let close_pos = after_first.find("\n---\n").or_else(|| {
-        // Handle case where closing --- is at end of file.
-        if after_first.ends_with("\n---") {
-            Some(after_first.len() - 4)
-        } else {
-            None
+    for (reorder, trim) in [(true, true), (true, false), (false, true), (false, false)] {
+        let Some(header) = format_frontmatter(yaml, reorder, trim, &map) else {
+            continue;
+        };
+        let candidate = format!("---\n{header}\n---\n{formatted_body}");
+        let same_skill = matches!(
+            parse_frontmatter(&candidate),
+            Ok((m, b)) if m == map && format_body(&b) == expected_body
+        );
+        if same_skill && same_lines(yaml, &header) {
+            return Ok(candidate);
         }
-    });
-
-    let close_pos = close_pos.ok_or_else(|| AigentError::Parse {
-        message: "missing closing --- delimiter".into(),
-    })?;
-
-    // Skip the \n after opening ---; handle empty frontmatter (close_pos == 0).
-    let yaml_str = if close_pos > 0 {
-        &after_first[1..close_pos]
-    } else {
-        ""
-    };
-    let body_start = close_pos + 5; // skip \n---\n
-    let body = if body_start <= after_first.len() {
-        &after_first[body_start..]
-    } else {
-        ""
-    };
-
-    let formatted_yaml = format_frontmatter(yaml_str);
-    let formatted_body = format_body(body);
-
-    Ok(format!("---\n{formatted_yaml}\n---\n{formatted_body}"))
+    }
+    Err(AigentError::Parse {
+        message: "cannot format the file safely: the result would not have the same content".into(),
+    })
 }
 
-/// Format YAML frontmatter with canonical key ordering.
+/// Whether two texts have the same lines, whatever their order, blank lines and
+/// trailing whitespace.
+fn same_lines(a: &str, b: &str) -> bool {
+    let sorted = |text: &str| {
+        let mut lines: Vec<String> = text
+            .lines()
+            .map(|l| l.trim_end().to_string())
+            .filter(|l| !l.is_empty())
+            .collect();
+        lines.sort_unstable();
+        lines
+    };
+    sorted(a) == sorted(b)
+}
+
+/// Format YAML frontmatter, with canonical key ordering if `reorder` is set and
+/// without trailing whitespace if `trim` is set.
 ///
 /// Preserves values exactly as-is (including multiline blocks, quoting,
-/// and comments). Only reorders top-level keys.
-fn format_frontmatter(yaml: &str) -> String {
-    let blocks = parse_yaml_blocks(yaml);
+/// and comments). Only reorders top-level keys. Returns `None` if the keys are
+/// to be reordered and the text cannot be split into exactly the keys of `map`.
+fn format_frontmatter(
+    yaml: &str,
+    reorder: bool,
+    trim: bool,
+    map: &HashMap<String, Value>,
+) -> Option<String> {
+    let clean = |lines: Vec<&str>| {
+        let lines: Vec<&str> = if trim {
+            lines.into_iter().map(str::trim_end).collect()
+        } else {
+            lines
+        };
+        lines.join("\n")
+    };
+    if !reorder {
+        return Some(clean(yaml.lines().collect()));
+    }
+
+    let blocks = parse_yaml_blocks(yaml)?;
+    let mut found: Vec<&str> = blocks
+        .iter()
+        .filter_map(|block| match block {
+            YamlBlock::Key { name, .. } => Some(name.as_str()),
+            YamlBlock::Comment(_) => None,
+        })
+        .collect();
+    let mut expected: Vec<&str> = map.keys().map(String::as_str).collect();
+    found.sort_unstable();
+    expected.sort_unstable();
+    if found != expected {
+        return None;
+    }
 
     // Separate into known-order keys, unknown keys, and comments.
     let mut ordered: Vec<(usize, &YamlBlock)> = Vec::new();
@@ -188,45 +237,24 @@ fn format_frontmatter(yaml: &str) -> String {
         name_a.cmp(name_b)
     });
 
-    let mut lines = Vec::new();
-
-    // Emit header comments first.
-    for block in &header_comments {
-        if let YamlBlock::Comment(text) = block {
-            lines.push(text.clone());
-        }
-    }
-
-    // Emit known-order keys.
-    for (_, block) in &ordered {
-        if let YamlBlock::Key { raw, .. } = block {
-            lines.push(raw.clone());
-        }
-    }
-
-    // Emit interleaved comments in their original order, anchored between
-    // known and unknown keys.
-    for block in &interleaved_comments {
-        if let YamlBlock::Comment(text) = block {
-            lines.push(text.clone());
-        }
-    }
-
-    // Emit unknown keys after known keys.
-    for block in &unknown {
+    // Header comments first, then the known keys, then the interleaved comments
+    // in their original order, then the unknown keys.
+    fn text(block: &YamlBlock) -> &str {
         match block {
-            YamlBlock::Key { raw, .. } => lines.push(raw.clone()),
-            YamlBlock::Comment(text) => lines.push(text.clone()),
+            YamlBlock::Key { raw, .. } => raw,
+            YamlBlock::Comment(text) => text,
         }
     }
-
-    // Clean up trailing whitespace on each line.
-    let cleaned: Vec<String> = lines
+    let ordered: Vec<&YamlBlock> = ordered.into_iter().map(|(_, block)| block).collect();
+    let lines = header_comments
         .iter()
-        .flat_map(|block| block.lines().map(|l| l.trim_end().to_string()))
+        .chain(&ordered)
+        .chain(&interleaved_comments)
+        .chain(&unknown)
+        .flat_map(|block| text(block).lines())
         .collect();
 
-    cleaned.join("\n")
+    Some(clean(lines))
 }
 
 /// A parsed YAML block — either a top-level key (with its continuation lines)
@@ -244,72 +272,109 @@ enum YamlBlock {
     Comment(String),
 }
 
+/// The name of the top-level key that `line` starts, without its quotes.
+fn key_name(line: &str) -> Option<String> {
+    let (key, _) = line.split_once(':')?;
+    let key = key.trim();
+    let unquoted = ['"', '\'']
+        .iter()
+        .find_map(|q| key.strip_prefix(*q)?.strip_suffix(*q))
+        .unwrap_or(key);
+    Some(unquoted.to_string())
+}
+
 /// Parse YAML text into blocks of top-level keys and comments.
 ///
 /// A top-level key starts at column 0 with `key:` syntax. Continuation
-/// lines start with whitespace (indented values, multiline scalars).
-fn parse_yaml_blocks(yaml: &str) -> Vec<YamlBlock> {
+/// lines start with whitespace (indented values, multiline scalars) or are
+/// list items at column 0. A comment at column 0 belongs to the key above it
+/// when such a line follows, and stands alone otherwise.
+///
+/// Returns `None` for text that is not a list of keys at column 0 (a
+/// frontmatter indented as a whole, a line without a colon).
+fn parse_yaml_blocks(yaml: &str) -> Option<Vec<YamlBlock>> {
+    fn flush_comments(blocks: &mut Vec<YamlBlock>, pending: &mut Vec<String>) {
+        blocks.extend(
+            pending
+                .drain(..)
+                .filter(|line| !line.is_empty())
+                .map(YamlBlock::Comment),
+        );
+    }
+    fn flush_key(blocks: &mut Vec<YamlBlock>, key: Option<(String, Vec<String>)>) {
+        if let Some((name, lines)) = key {
+            blocks.push(YamlBlock::Key {
+                name,
+                raw: lines.join("\n"),
+            });
+        }
+    }
+
     let mut blocks = Vec::new();
     let mut current_key: Option<(String, Vec<String>)> = None;
+    // Comments at column 0, and blank lines among them, that may still turn
+    // out to sit inside the value of the current key.
+    let mut pending: Vec<String> = Vec::new();
 
     for line in yaml.lines() {
         if line.is_empty() {
-            // Blank lines are continuation of current block.
-            if let Some((_, ref mut lines)) = current_key {
+            if !pending.is_empty() {
+                pending.push(String::new());
+            } else if let Some((_, ref mut lines)) = current_key {
+                // Blank lines are continuation of current block.
                 lines.push(String::new());
             }
             continue;
         }
 
         if line.starts_with('#') {
-            if let Some((name, lines)) = current_key.take() {
-                // Flush preceding key block before the standalone comment.
-                blocks.push(YamlBlock::Key {
-                    name,
-                    raw: lines.join("\n"),
-                });
-            }
-            blocks.push(YamlBlock::Comment(line.to_string()));
+            pending.push(line.to_string());
             continue;
         }
 
-        if line.starts_with(' ') {
-            // Indented line — continuation of current key.
-            if let Some((_, ref mut lines)) = current_key {
-                lines.push(line.to_string());
-            }
+        let list_item = line == "-" || line.starts_with("- ");
+        if line.starts_with([' ', '\t']) || list_item {
+            // Continuation of the current key, with the comments before it.
+            let (_, lines) = current_key.as_mut()?;
+            lines.append(&mut pending);
+            lines.push(line.to_string());
             continue;
         }
 
         // New top-level key.
-        if let Some((name, lines)) = current_key.take() {
-            blocks.push(YamlBlock::Key {
-                name,
-                raw: lines.join("\n"),
-            });
-        }
-
-        // Extract key name from `key:` or `key: value`.
-        let key_name = line.split(':').next().unwrap_or("").trim().to_string();
-
-        current_key = Some((key_name, vec![line.to_string()]));
+        flush_key(&mut blocks, current_key.take());
+        flush_comments(&mut blocks, &mut pending);
+        current_key = Some((key_name(line)?, vec![line.to_string()]));
     }
 
-    // Flush remaining block.
-    if let Some((name, lines)) = current_key {
-        blocks.push(YamlBlock::Key {
-            name,
-            raw: lines.join("\n"),
-        });
-    }
+    flush_key(&mut blocks, current_key);
+    flush_comments(&mut blocks, &mut pending);
+    Some(blocks)
+}
 
-    blocks
+/// The character and length of the code fence that `line` opens, if any.
+fn fence_start(line: &str) -> Option<(char, usize)> {
+    let indent = line.len() - line.trim_start_matches(' ').len();
+    let rest = &line[indent..];
+    let mark = rest.chars().next().filter(|c| matches!(c, '`' | '~'))?;
+    let len = rest.chars().take_while(|c| *c == mark).count();
+    // A backtick fence cannot have a backtick in its info string.
+    let info_ok = mark != '`' || !rest[len..].contains('`');
+    (indent <= 3 && len >= 3 && info_ok).then_some((mark, len))
+}
+
+/// Whether `line` closes a code fence opened with `len` times `mark`.
+fn fence_end(line: &str, mark: char, len: usize) -> bool {
+    let rest = line.trim_start_matches(' ');
+    let run = rest.chars().take_while(|c| *c == mark).count();
+    line.len() - rest.len() <= 3 && run >= len && rest[run..].trim().is_empty()
 }
 
 /// Format the markdown body.
 ///
-/// Normalizations:
-/// - Remove trailing whitespace from each line.
+/// Normalizations, none of them inside a fenced code block:
+/// - Remove trailing whitespace from each line, except that two or more
+///   trailing spaces after text (a hard line break) become exactly two.
 /// - Ensure file ends with exactly one newline.
 /// - Collapse 3+ consecutive blank lines into 2.
 fn format_body(body: &str) -> String {
@@ -317,31 +382,55 @@ fn format_body(body: &str) -> String {
         return String::from("\n");
     }
 
-    let lines: Vec<String> = body.lines().map(|l| l.trim_end().to_string()).collect();
-
-    // Collapse consecutive blank lines (max 2).
-    let mut result = Vec::new();
+    // Each line with whether it is kept as it is (a fenced code block).
+    let mut result: Vec<(&str, bool)> = Vec::new();
+    let mut fence: Option<(char, usize)> = None;
     let mut blank_count = 0;
 
-    for line in &lines {
-        if line.is_empty() {
+    for line in body.lines() {
+        if let Some((mark, len)) = fence {
+            if fence_end(line, mark, len) {
+                fence = None;
+            }
+            result.push((line, true));
+            continue;
+        }
+        fence = fence_start(line);
+        if fence.is_some() {
+            blank_count = 0;
+            result.push((line, true));
+            continue;
+        }
+
+        let text = line.trim_end();
+        if text.is_empty() {
+            // Collapse consecutive blank lines (max 2).
             blank_count += 1;
             if blank_count <= 2 {
-                result.push(String::new());
+                result.push(("", false));
             }
         } else {
             blank_count = 0;
-            result.push(line.clone());
+            let hard_break = line.ends_with("  ");
+            result.push((
+                if hard_break {
+                    &line[..text.len() + 2]
+                } else {
+                    text
+                },
+                false,
+            ));
         }
     }
 
     // Remove trailing blank lines.
-    while result.last().is_some_and(|l| l.is_empty()) {
+    while result.last().is_some_and(|(l, kept)| l.is_empty() && !kept) {
         result.pop();
     }
 
     // End with exactly one newline.
-    let mut out = result.join("\n");
+    let lines: Vec<&str> = result.into_iter().map(|(line, _)| line).collect();
+    let mut out = lines.join("\n");
     out.push('\n');
     out
 }
@@ -386,15 +475,13 @@ mod tests {
 
     #[test]
     fn format_removes_trailing_whitespace() {
-        let input = "---\nname: my-skill   \ndescription: Does things  \n---\nBody text.   \n";
+        let input =
+            "---\nname: my-skill   \ndescription: Does things  \n---  \nBody text. \nMore.\t\n \n";
         let result = format_content(input).unwrap();
-        for line in result.lines() {
-            assert_eq!(
-                line,
-                line.trim_end(),
-                "line should have no trailing whitespace: {line:?}"
-            );
-        }
+        assert_eq!(
+            result,
+            "---\nname: my-skill\ndescription: Does things\n---\nBody text.\nMore.\n"
+        );
     }
 
     #[test]
@@ -463,9 +550,8 @@ mod tests {
 
     #[test]
     fn format_empty_frontmatter_does_not_panic() {
-        let input = "---\n---\nBody.\n";
-        let result = format_content(input).unwrap();
-        assert!(result.contains("---\n\n---\n"));
+        // Nothing to check the result against: refused.
+        assert!(format_content("---\n---\nBody.\n").is_err());
     }
 
     #[test]
@@ -620,6 +706,161 @@ mod tests {
         assert_eq!(
             first, second,
             "formatting with comments should be idempotent"
+        );
+    }
+
+    // ── Content is never lost or moved ───────────────────────────────
+
+    /// Format, and check what every result must hold: the same frontmatter, no
+    /// further change on a second run.
+    fn format_checked(input: &str) -> String {
+        let result = format_content(input).unwrap();
+        let before = parse_frontmatter(&input.replace("\r\n", "\n")).unwrap();
+        let after = parse_frontmatter(&result).unwrap();
+        assert_eq!(before.0, after.0, "the frontmatter changed: {result}");
+        assert_eq!(format_content(&result).unwrap(), result, "not idempotent");
+        result
+    }
+
+    #[test]
+    fn comment_at_column_0_inside_a_value_keeps_the_lines_after_it() {
+        let input = "---\nmetadata:\n  tools:\n    - Bash\n#    - Write\n    - Read\nname: a\ndescription: b\n---\nBody.\n";
+        let result = format_checked(input);
+        assert_eq!(
+            result,
+            "---\nname: a\ndescription: b\nmetadata:\n  tools:\n    - Bash\n#    - Write\n    - Read\n---\nBody.\n"
+        );
+    }
+
+    #[test]
+    fn comment_at_column_0_inside_a_mapping_keeps_the_keys_after_it() {
+        let input = "---\nmetadata:\n  version: '1'\n# people\n\n  author: Jane\n  team: Core\nname: a\ndescription: b\n---\n";
+        let result = format_checked(input);
+        assert!(result.contains("  version: '1'\n# people\n\n  author: Jane\n  team: Core\n"));
+    }
+
+    #[test]
+    fn frontmatter_indented_as_a_whole_is_kept() {
+        let input = "---\n  license: MIT  \n  name: a\n  description: b\n---\nBody.\n";
+        let result = format_checked(input);
+        assert_eq!(
+            result,
+            "---\n  license: MIT\n  name: a\n  description: b\n---\nBody.\n"
+        );
+    }
+
+    #[test]
+    fn closing_delimiter_with_trailing_whitespace_ends_the_frontmatter() {
+        let input = "---\nname: a\ndescription: b\n--- \n# Title\nzeta first\nalpha second\n    code line\n---\nmore\n";
+        let result = format_checked(input);
+        assert_eq!(
+            result,
+            "---\nname: a\ndescription: b\n---\n# Title\nzeta first\nalpha second\n    code line\n---\nmore\n"
+        );
+    }
+
+    #[test]
+    fn list_items_at_column_0_stay_with_their_key() {
+        let input =
+            "---\nallowed-tools:\n- Bash\n- Read\nlicense: MIT\nname: a\ndescription: b\n---\n";
+        let result = format_checked(input);
+        assert!(result.contains("allowed-tools:\n- Bash\n- Read\nlicense: MIT\n"));
+        assert!(result.starts_with("---\nname: a\ndescription: b\n"));
+    }
+
+    #[test]
+    fn value_that_continues_at_column_0_is_not_reordered() {
+        // The second line of the description looks like a key; the header is
+        // left in its order instead.
+        for description in [
+            "\"Zeta one\nalpha two\"",
+            "\"Zeta\nname: x\"",
+            "Zeta\nalpha",
+        ] {
+            let input =
+                format!("---\nlicense: MIT   \ndescription: {description}\nname: a\n---\nBody.\n");
+            let Ok(result) = format_content(&input) else {
+                // Plain text at column 0 is not valid YAML: refused, not guessed.
+                assert!(parse_frontmatter(&input).is_err());
+                continue;
+            };
+            format_checked(&input);
+            assert_eq!(
+                result,
+                format!("---\nlicense: MIT\ndescription: {description}\nname: a\n---\nBody.\n")
+            );
+        }
+    }
+
+    #[test]
+    fn flow_style_and_aliases_are_left_in_place() {
+        let flow = "---\n{name: a, description: b}\n---\nBody.\n";
+        assert_eq!(format_checked(flow), flow);
+        let alias = "---\nmetadata:\n  a: &x one\nlicense: *x\nname: a\ndescription: b\n---\n";
+        // `license` may not move above the anchor it uses.
+        assert!(format_checked(alias).starts_with("---\nmetadata:\n"));
+    }
+
+    #[test]
+    fn quoted_keys_are_ordered_like_plain_ones() {
+        let input = "---\n\"description\": b\n'name' : a\n---\n";
+        assert_eq!(
+            format_checked(input),
+            "---\n'name' : a\n\"description\": b\n---\n\n"
+        );
+    }
+
+    #[test]
+    fn trailing_spaces_that_are_part_of_a_value_are_kept() {
+        let input = "---\nname: a   \ndescription: |\n  one  \n  two\n---\nBody.\n";
+        assert_eq!(format_checked(input), input);
+    }
+
+    #[test]
+    fn frontmatter_that_does_not_parse_is_refused() {
+        for input in [
+            "---\nname: a\nname: b\ndescription: c\n---\n",
+            "---\nname: [a\n---\n",
+            "---\n- a\n- b\n---\n",
+        ] {
+            assert!(format_content(input).is_err(), "{input}");
+        }
+    }
+
+    #[test]
+    fn first_line_must_be_the_delimiter() {
+        // Used to panic on a character boundary.
+        assert!(format_content("---é\n---\nBody\n").is_err());
+        assert!(format_content("---x\nname: a\n---\n").is_err());
+    }
+
+    #[test]
+    fn hard_line_breaks_are_kept() {
+        let input =
+            "---\nname: a\ndescription: b\n---\nline one  \nline two    \nline three \n  \nend\n";
+        assert_eq!(
+            format_checked(input),
+            "---\nname: a\ndescription: b\n---\nline one  \nline two  \nline three\n\nend\n"
+        );
+    }
+
+    #[test]
+    fn fenced_code_is_left_alone() {
+        let code = "```text\na  \n\n\n\n\nb \n ```  \n\n\n\n\n~~~~\n```\n\n\n\n~~~\nx   \n~~~~\n";
+        let input = format!("---\nname: a\ndescription: b\n---\nText.\n{code}End.   \n\n\n");
+        let cleaned = "```text\na  \n\n\n\n\nb \n ```  \n\n\n~~~~\n```\n\n\n\n~~~\nx   \n~~~~\n";
+        assert_eq!(
+            format_checked(&input),
+            format!("---\nname: a\ndescription: b\n---\nText.\n{cleaned}End.  \n")
+        );
+    }
+
+    #[test]
+    fn unclosed_fence_keeps_the_rest_of_the_body() {
+        let input = "---\nname: a\ndescription: b\n---\n```\ncode   \n\n\n\n";
+        assert_eq!(
+            format_checked(input),
+            "---\nname: a\ndescription: b\n---\n```\ncode   \n\n\n\n"
         );
     }
 

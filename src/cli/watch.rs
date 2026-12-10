@@ -108,10 +108,14 @@ fn run_validation_pass(
         let mut diags = aigent::validate_with_target(dir, target);
 
         if apply_fixes {
-            if let Ok(count) = aigent::apply_fixes(dir, &diags) {
-                if count > 0 {
+            match aigent::apply_fixes(dir, &diags) {
+                Ok(count) if count > 0 => {
                     eprintln!("Applied {count} fix(es) to {}", dir.display());
                     diags = aigent::validate_with_target(dir, target);
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    eprintln!("warning: could not apply fixes to {}: {e}", dir.display());
                 }
             }
         }

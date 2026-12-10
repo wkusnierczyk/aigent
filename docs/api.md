@@ -67,10 +67,12 @@ Full Rust API documentation with examples is published at
 | `score_content(&str, &Path) -> ScoreResult` | `scorer` | Score `SKILL.md` text as if it were the file in that directory |
 | `test_skill(&Path, &str) -> Result<TestResult>` | `tester` | Measure the lexical match between a skill and a query |
 | `format_skill(&Path) -> Result<FormatResult>` | `formatter` | Format `SKILL.md` with canonical key order |
-| `format_content(&str) -> Result<String>` | `formatter` | Format `SKILL.md` content string |
+| `format_content(&str) -> Result<String>` | `formatter` | Format `SKILL.md` content string; an error if the result would not parse to the same content |
 | `diff_text(&str, &str, &str, &str) -> String` | `formatter` | Unified diff between two versions of a file's text |
 | `replace_description(&str, &str) -> Result<String>` | `frontmatter` | Replace the `description` value in `SKILL.md` text; every other byte stays |
+| `replace_field(&str, &str, &str) -> Result<String>` | `frontmatter` | Replace the string value of a top-level field in `SKILL.md` text; every other byte stays |
 | `append_field(&str, &str, &str) -> Result<String>` | `frontmatter` | Add a field at the end of the frontmatter; every other byte stays |
+| `replace_file_text(&Path, &str, &str) -> Result<()>` | `fs_util` | Replace a file's text through a temporary file, if it still holds the old text |
 | `assemble_plugin(&[&Path], &AssembleOptions) -> Result<AssembleResult>` | `assembler` | Assemble skills into a plugin |
 | `run_test_suite(&Path) -> Result<TestSuiteResult>` | `test_runner` | Run fixture-based test suite |
 | `generate_fixture(&Path) -> Result<String>` | `test_runner` | Generate template `tests.yml` from skill metadata |
@@ -97,7 +99,7 @@ Full Rust API documentation with examples is published at
 | `fix_cases(&Path) -> CaseFixes` | `evals` | Fix the eval case faults that have one right answer |
 | `detect_conflicts(&[SkillEntry]) -> Vec<Diagnostic>` | `conflict` | Detect cross-skill conflicts |
 | `apply_fixes(&Path, &[Diagnostic]) -> Result<usize>` | `fixer` | Apply automatic fixes |
-| `fix_content(&str, &[Diagnostic]) -> (String, usize)` | `fixer` | Apply automatic fixes to `SKILL.md` text |
+| `fix_content(&str, &[Diagnostic]) -> Result<(String, usize)>` | `fixer` | Apply automatic fixes to `SKILL.md` text; only the fixed values change |
 | `review_skill(&str, &Path, &[LlmRule], &dyn LlmProvider) -> Result<LlmReview>` | `llm_upgrade` | Ask a model for improvements of a skill; checks the answer, writes nothing |
 | `read_skill_text(&Path) -> Result<(PathBuf, String)>` | `llm_upgrade` | Read a skill's `SKILL.md`: its path and text |
 | `write_if_unchanged(&Path, &str, &str) -> Result<()>` | `llm_upgrade` | Write a file only if it still holds the text it was read with |

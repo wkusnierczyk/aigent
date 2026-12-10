@@ -1,4 +1,14 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+/// Put the formatted text in place of the text it was made from.
+fn write_formatted(dir: &Path, result: &aigent::FormatResult) -> aigent::Result<()> {
+    let path = aigent::find_skill_md(dir).ok_or_else(|| {
+        aigent::AigentError::Io(std::io::Error::other(
+            "SKILL.md is no longer a regular file",
+        ))
+    })?;
+    aigent::replace_file_text(&path, &result.original, &result.content)
+}
 
 pub(crate) fn run(skill_dirs: Vec<PathBuf>, check: bool, recursive: bool) {
     let (dirs, disc_warnings) = super::resolve_dirs(&skill_dirs, recursive);
@@ -26,19 +36,14 @@ pub(crate) fn run(skill_dirs: Vec<PathBuf>, check: bool, recursive: bool) {
                         let diff = aigent::diff_skill(&result, &dir.display().to_string());
                         eprint!("{diff}");
                     } else {
-                        let path = aigent::find_skill_md(dir).unwrap();
-                        if !aigent::is_regular_file(&path) {
-                            eprintln!(
-                                "aigent format: target is no longer a regular file: {}",
-                                path.display()
-                            );
-                            std::process::exit(1);
+                        // One file that cannot be written does not stop the others.
+                        match write_formatted(dir, &result) {
+                            Ok(()) => eprintln!("Formatted {}", dir.display()),
+                            Err(e) => {
+                                eprintln!("aigent format: {}: {e}", dir.display());
+                                any_error = true;
+                            }
                         }
-                        std::fs::write(&path, &result.content).unwrap_or_else(|e| {
-                            eprintln!("aigent format: failed to write {}: {e}", path.display());
-                            std::process::exit(1);
-                        });
-                        eprintln!("Formatted {}", dir.display());
                     }
                 }
             }
