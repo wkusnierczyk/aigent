@@ -99,7 +99,8 @@ impl PluginLayout {
         layout.commands = layout.find_markdown(&json, "commands");
         layout.find_skills(&json);
         layout.json = json;
-        if layout.faults.is_empty() && layout.is_empty() {
+        let has_links = layout.faults.iter().any(|(_, diag)| diag.code == P011);
+        if layout.is_empty() && !has_links {
             let message = if layout.root.is_dir() {
                 format!(
                     "no plugin in {}: neither {MANIFEST_DIR}/{MANIFEST_FILE} nor any component",
@@ -732,6 +733,13 @@ mod tests {
         fault(dir.path());
         fault(&dir.path().join("missing"));
         fault(&dir.path().join("README.md"));
+        // A hooks.json in the root is not a component.
+        let dir = plugin(&[("hooks.json", "{}")]);
+        let layout = PluginLayout::read(dir.path());
+        assert_eq!(
+            codes(&layout),
+            [("hooks.json", H012), (".claude-plugin/plugin.json", P001)]
+        );
         // The manifest is optional.
         for file in [
             "agents/a.md",
