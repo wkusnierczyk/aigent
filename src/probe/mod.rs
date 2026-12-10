@@ -75,7 +75,8 @@ pub struct ClaudeOptions {
     /// Project to install the copy in, so that the skill competes with the other skills there.
     /// Default: a temporary directory.
     pub project: Option<PathBuf>,
-    /// The `claude` program. Default: the first one on `PATH`.
+    /// The `claude` program: a path, or a name to look up on `PATH`. Default: the first `claude`
+    /// on `PATH`.
     pub program: Option<PathBuf>,
     /// Stops the run when it becomes true. See [`catch_interrupt`].
     pub cancel: Option<&'static AtomicBool>,
@@ -248,6 +249,8 @@ impl ClaudeProbe {
             install::check_project(project)?;
         }
         let program = match &options.program {
+            // A path, unlike a bare name, would be taken from the directory of the trial.
+            Some(program) if program.components().count() > 1 => std::path::absolute(program)?,
             Some(program) => program.clone(),
             None => find_claude(std::env::var_os("PATH").as_deref()).ok_or_else(|| {
                 probe_error("'claude' is not on PATH; install Claude Code first".to_string())

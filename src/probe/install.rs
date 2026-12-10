@@ -389,6 +389,7 @@ pub(super) struct OwnedDir(PathBuf);
 impl OwnedDir {
     /// Creates a directory that only the user can open. It must not exist.
     fn create(path: PathBuf) -> Result<Self> {
+        #[cfg_attr(not(unix), expect(unused_mut))]
         let mut builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
