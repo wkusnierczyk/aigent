@@ -107,7 +107,7 @@ Component Implementation → Validation → Testing → Documentation.
 | Capability | aigent | plugin-dev |
 |-----------|--------|-----------|
 | Skill-to-plugin assembly | `aigent build` — deterministic, scriptable | `/create-plugin` — guided, interactive |
-| Plugin manifest generation | Generates `plugin.json` automatically | Teaches manifest format for manual creation |
+| Plugin manifest generation | Generates `.claude-plugin/plugin.json` automatically | Teaches manifest format for manual creation |
 | Validation on assembly | `aigent build --validate` | plugin-validator agent post-creation |
 
 ### Plugin Ecosystem Coverage
@@ -117,7 +117,7 @@ Component Implementation → Validation → Testing → Documentation.
 | Skills (SKILL.md) | ✅ Full toolchain | ✅ Guidance + review |
 | Commands (slash commands) | ❌ | ✅ Full coverage |
 | Agents | ❌ | ✅ Full coverage + AI-assisted generation |
-| Hooks | Consumer only (own `hooks.json`) | ✅ Full coverage + 3 validation scripts |
+| Hooks | Consumer only (own `hooks/hooks.json`) | ✅ Full coverage + 3 validation scripts |
 | MCP servers | ❌ | ✅ Full coverage (4 server types) |
 | Plugin settings | ❌ | ✅ Full coverage |
 | Plugin structure/manifest | Generated during assembly | ✅ Full coverage |
@@ -334,8 +334,8 @@ not duplication: plugin-dev teaches the patterns, aigent enforces them.
 | Capability | What It Does | plugin-dev Equivalent |
 |---|---|---|
 | **Agent validation** | Validate agent `.md` files: frontmatter fields, name format, model/color values, example blocks, system prompt length | `validate-agent.sh` (bash) |
-| **Hook validation** | Validate `hooks.json`: JSON syntax, event names, structure, timeout ranges, path hygiene | `validate-hook-schema.sh` (bash) |
-| **Manifest validation** | Validate `plugin.json`: required fields, version format, path conventions, credential scanning | `plugin-validator` agent (LLM) |
+| **Hook validation** | Validate `hooks/hooks.json`: JSON syntax, event names, structure, timeout ranges, path hygiene | `validate-hook-schema.sh` (bash) |
+| **Manifest validation** | Validate `.claude-plugin/plugin.json`: required fields, version format, path conventions, credential scanning | `plugin-validator` agent (LLM) |
 | **Command validation** | Validate command `.md` files: frontmatter fields, description length, model values | `command-development` skill (guidance) |
 | **Cross-component checks** | Verify agents referenced in hooks exist, skills referenced in commands exist, orphan detection | Not available in plugin-dev |
 | **Plugin-wide scoring** | Extend the 0–100 scoring model to agents, hooks, commands — not just skills | Not available |

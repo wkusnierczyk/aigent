@@ -81,6 +81,7 @@ src/
 │   ├── mod.rs                      # Plugin module declarations
 │   ├── manifest.rs                 # plugin.json manifest validation
 │   ├── hooks.rs                    # hooks.json validation
+│   ├── layout.rs                   # Where the manifest and the components are
 │   ├── agent.rs                    # Agent file (.md) validation
 │   ├── command.rs                  # Command file (.md) validation
 │   └── cross.rs                    # Cross-component consistency checks

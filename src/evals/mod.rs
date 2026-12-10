@@ -31,7 +31,8 @@ use serde_yaml_ng::{Mapping, Value};
 
 use crate::diagnostics::{Diagnostic, Severity, T002, T015, T021, T022};
 use crate::errors::{AigentError, Result};
-use crate::fs_util::{is_regular_dir, is_regular_file, is_symlink, read_regular_file_lossy};
+use crate::fs_util::{is_regular_dir, is_symlink};
+use crate::plugin::layout;
 
 pub use parse::{CaseFile, CaseHeader};
 
@@ -506,26 +507,21 @@ pub fn check_cases(dir: &Path) -> Vec<Diagnostic> {
 }
 
 /// Validates the eval cases of a plugin's own suite: `evals/`, or the folder that
-/// `experimental.evals` in its `plugin.json` names. The suites of the plugin's
+/// `experimental.evals` in its manifest names. The suites of the plugin's
 /// skills are separate; use [`check_cases`] for each skill.
 ///
 /// A suite of another tool gives a single Info, as with [`check_cases`].
 #[must_use]
 pub fn validate_plugin_cases(plugin_dir: &Path) -> Vec<Diagnostic> {
-    let renamed = [".claude-plugin/plugin.json", "plugin.json"]
-        .iter()
-        .map(|path| plugin_dir.join(path))
-        .find(|path| is_regular_file(path))
-        .and_then(|path| read_regular_file_lossy(&path).ok())
-        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-        .and_then(|json| {
-            let value = json.get("experimental")?.get("evals")?;
-            // Of a list, the CLI takes the first entry.
-            value
-                .as_str()
-                .or_else(|| value.get(0)?.as_str())
-                .and_then(suite_folder)
-        });
+    let plugin_dir = &layout::plugin_root(plugin_dir);
+    let renamed = layout::read_manifest(plugin_dir).and_then(|json| {
+        let value = json.get("experimental")?.get("evals")?;
+        // Of a list, the CLI takes the first entry.
+        value
+            .as_str()
+            .or_else(|| value.get(0)?.as_str())
+            .and_then(suite_folder)
+    });
     let evals = renamed.as_deref().unwrap_or(EVALS_DIR);
     validate_suite(plugin_dir, evals, Origin::Guessed)
 }

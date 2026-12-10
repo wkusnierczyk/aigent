@@ -255,8 +255,7 @@ Validate a Claude Code plugin directory.
 ### `build` — Assemble skills into a plugin
 
 Packages one or more skill directories into a Claude Code plugin directory
-with a `plugin.json` manifest, `skills/` subdirectory, and scaffolded
-`agents/` and `hooks/` directories.
+with a `.claude-plugin/plugin.json` manifest and a `skills/` subdirectory.
 
 ```
 $ aigent build skills/aigent-validator skills/aigent-scorer --output ./dist
@@ -267,14 +266,13 @@ The output structure:
 
 ```
 dist/
-├── plugin.json
-├── skills/
-│   ├── aigent-validator/
-│   │   └── SKILL.md
-│   └── aigent-scorer/
-│       └── SKILL.md
-├── agents/
-└── hooks/
+├── .claude-plugin/
+│   └── plugin.json
+└── skills/
+    ├── aigent-validator/
+    │   └── SKILL.md
+    └── aigent-scorer/
+        └── SKILL.md
 ```
 
 ### `check` — Validate + semantic quality checks
@@ -821,35 +819,50 @@ $ aigent validate skills/aigent-validator --format json
 
 ### `validate-plugin` — Validate a Claude Code plugin directory
 
-Validates the full plugin ecosystem: `plugin.json` manifest, `hooks.json`,
-agent files, command files, skill directories, and cross-component consistency
-(naming, duplicates, token budget, orphaned files, hook script references).
+Validates a plugin in the layout that Claude Code
+[loads](https://code.claude.com/docs/en/plugins-reference.md#standard-layout). The argument
+is the plugin root; its `.claude-plugin/` folder means the same.
+
+| What | Where |
+|------|-------|
+| Manifest | `.claude-plugin/plugin.json` (optional) |
+| Hooks | `hooks/hooks.json`, the files that `hooks` in the manifest names, and hooks written in the manifest |
+| Agents | `.md` files in `agents/` and its subfolders, or the files that `agents` names instead |
+| Commands | `.md` files in `commands/` and its subfolders, or the files and folders that `commands` names instead |
+| Skills | `skills/<name>/SKILL.md`, and the folders that `skills` names; a plugin with neither can be a single skill, with `SKILL.md` in its root |
+
+Further checks cover cross-component consistency: naming, duplicates, token budget, orphaned
+files, and scripts that hooks run.
+
+- Skills are checked with the `claude-code` [target](#validate-flags), because that is where
+  they run.
+- Paths in the manifest are relative to the plugin root. As in Claude Code, they must start
+  with `./`, exist, and stay inside the plugin (P006, P007, P011, P013). What a symlink brings
+  in from outside the plugin is not read, and gives a P011 warning.
+- A `plugin.json` in the plugin root, where `aigent build` wrote it up to 0.8.0, is still
+  checked, with a warning (P012): Claude Code ignores it there. A `hooks.json` in the root gives
+  a warning too (H012).
+- The events of a hooks file must be under a top-level `hooks` key (H002).
 
 The [eval cases](#eval-case-checks) of each skill are checked with the skill, and the
 plugin's own suite is reported as `<evals>`. That suite is the plugin's `evals/` folder,
-or the one that `experimental.evals` in `plugin.json` names, if it is one that the CLI
+or the one that `experimental.evals` in the manifest names, if it is one that the CLI
 accepts.
 
 ```
 $ aigent validate-plugin my-plugin/
-plugin.json: ok
-hooks.json: ok
-agents/code-reviewer: ok
-commands/deploy: ok
-skills/pdf-processor: ok
-Cross-component: ok
+Plugin validation passed.
 ```
 
 With errors:
 
 ```
 $ aigent validate-plugin my-plugin/
-plugin.json:
-  error [P003]: `name` is not kebab-case: "My Plugin"
-hooks.json:
-  error [H003]: unknown event name: "OnSave"
-Cross-component:
-  warning [X006]: duplicate component name "helper" across agent and command
+.claude-plugin/plugin.json:
+  `name` is not valid kebab-case: "My Plugin"
+  `commands` path must start with "./" and use forward slashes: "cmds"
+hooks/hooks.json:
+  unknown event name: "OnSave"
 ```
 
 ## Eval case checks

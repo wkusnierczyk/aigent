@@ -11,7 +11,8 @@ use crate::diagnostics::{
     Diagnostic, Severity, T001, T002, T003, T004, T005, T006, T010, T011, T013, T014, T016, T018,
     T020,
 };
-use crate::fs_util::{is_regular_dir, is_regular_file, is_symlink};
+use crate::fs_util::{is_regular_dir, is_symlink};
+use crate::plugin::layout::find_manifest;
 
 /// What a value must be.
 #[derive(Debug, Clone, Copy)]
@@ -909,10 +910,7 @@ fn resolve_plugin(case: &EvalCase, path: &str) -> Place {
     let Ok(dir) = case.dir.canonicalize() else {
         return Place::Unknown;
     };
-    let is_plugin = |dir: &&Path| {
-        is_regular_file(&dir.join(".claude-plugin").join("plugin.json"))
-            || is_regular_file(&dir.join("plugin.json"))
-    };
+    let is_plugin = |dir: &&Path| find_manifest(dir).is_some();
     let plugin = dir.ancestors().skip(1).find(is_plugin);
     // Without a manifest, the folder that holds evals/.
     let above = case.label.split('/').count();
