@@ -10,18 +10,22 @@ pub(crate) fn run(skill_dirs: Vec<PathBuf>, output: PathBuf, name: Option<String
     match aigent::assemble_plugin(&dirs, &opts) {
         Ok(result) => {
             for w in &result.warnings {
-                // File names come from the skill: keep control characters off the terminal.
-                let path = aigent::probe::one_line(&w.dir.display().to_string());
-                eprintln!("warning: {path}: {}", w.message);
+                eprintln!(
+                    "warning: {}: {}",
+                    super::shown(&w.dir),
+                    super::line(&w.message)
+                );
             }
             println!(
                 "Assembled {} skill(s) into {}",
                 result.skills_count,
-                result.plugin_dir.display()
+                super::shown(&result.plugin_dir)
             );
         }
         Err(e) => {
-            eprintln!("aigent build: {e}");
+            // The assembler lists the problems of several skills, a line for each: the line
+            // breaks stay, every other control character is escaped.
+            eprintln!("aigent build: {e}", e = super::lines(&e));
             std::process::exit(1);
         }
     }

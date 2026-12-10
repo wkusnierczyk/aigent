@@ -12,10 +12,11 @@ use std::sync::LazyLock;
 
 use rust_stemmers::{Algorithm, Stemmer};
 
-use crate::diagnostics::Diagnostic;
+use crate::diagnostics::{joined_line, Diagnostic};
 use crate::linter::TRIGGER_PHRASES;
 use crate::models::SkillProperties;
 use crate::parser::read_properties;
+use crate::probe::one_line;
 use crate::prompt::estimate_tokens;
 use crate::structure::validate_structure;
 use crate::validator::validate;
@@ -176,15 +177,22 @@ pub(crate) fn format_test_result_width(result: &TestResult, width: usize) -> Str
     // Aligned label width (widest label is "Lexical match:" at 14 chars + 1 padding).
     const W: usize = 15;
 
-    fmt_field(&mut out, "Skill:", &result.name, W, width);
+    // Name and description are the skill's own text: no control character reaches the terminal.
+    fmt_field(&mut out, "Skill:", &one_line(&result.name), W, width);
     fmt_field(
         &mut out,
         "Query:",
-        &format!("\"{}\"", crate::probe::one_line(&result.query)),
+        &format!("\"{}\"", one_line(&result.query)),
         W,
         width,
     );
-    fmt_field(&mut out, "Description:", &result.description, W, width);
+    fmt_field(
+        &mut out,
+        "Description:",
+        &joined_line(&result.description),
+        W,
+        width,
+    );
     out.push('\n');
 
     // Query match assessment.
