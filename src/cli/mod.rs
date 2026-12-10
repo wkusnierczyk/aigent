@@ -254,6 +254,9 @@ enum Commands {
         recursive: bool,
         #[command(flatten)]
         mode: test::Mode,
+        /// With --generate, draft trigger and near-miss queries with an LLM
+        #[arg(long, requires = "generate")]
+        llm: bool,
         /// Let --export overwrite an existing file
         #[arg(long, requires = "export")]
         force: bool,
@@ -391,8 +394,9 @@ pub fn run(cli: Cli) {
             format,
             recursive,
             mode,
+            llm,
             force,
-        }) => test::run(skill_dirs, format, recursive, mode, force),
+        }) => test::run(skill_dirs, format, recursive, mode, llm, force),
         Some(Commands::Upgrade {
             skill_dir,
             apply,

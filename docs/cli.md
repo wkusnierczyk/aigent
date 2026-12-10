@@ -175,6 +175,7 @@ skill-creator's trigger eval sets.
 <tr><td><code>--force</code></td><td>Let <code>--export</code> overwrite an existing file</td></tr>
 <tr><td><code>--format &lt;format&gt;</code></td><td>Output format: <code>text</code> or <code>json</code></td></tr>
 <tr><td><code>--generate</code></td><td>Generate a template <code>tests.yml</code> for skills that lack one</td></tr>
+<tr><td><code>--llm</code></td><td>With <code>--generate</code>, draft the queries with an LLM provider</td></tr>
 <tr><td><code>--import &lt;file&gt;</code></td><td>Merge a trigger eval set into <code>tests.yml</code>, creating it if missing</td></tr>
 <tr><td><code>--recursive</code></td><td>Discover skills recursively</td></tr>
 </table>
@@ -634,6 +635,30 @@ queries:
 - input: something completely unrelated to this skill
   should_match: false
 ```
+
+#### Draft queries with a model
+
+`--generate --llm` asks an LLM provider for 8 to 10 should-trigger queries and 8 to
+10 near-miss queries (queries that share words with the skill but need something
+else), written to be realistic and specific. It is opt-in and valid only with
+`--generate`; plain `--generate` is unchanged.
+
+```
+$ ANTHROPIC_API_KEY=... aigent test --generate --llm my-skill/
+Using Anthropic, model <model> to draft queries
+Generated my-skill/tests.yml (drafted by a model: review the queries)
+```
+
+- The provider is detected as for `aigent build` (`ANTHROPIC_API_KEY`,
+  `OPENAI_API_KEY`, `GOOGLE_API_KEY`, `OLLAMA_HOST`); stderr names the provider and
+  model. The skill's SKILL.md (at most 8000 characters) is sent to it.
+- There is no fallback. With no provider, a failed call, or an answer that is not
+  the expected JSON (a code fence is tolerated) or holds fewer than 8 distinct
+  queries of either kind, the command exits non-zero and writes nothing. Empty
+  entries and duplicates are dropped before counting.
+- The generated queries carry no `strength` or `min_score`, and the file's header
+  comment says a model drafted them: review and edit them before relying on them.
+- An existing `tests.yml` is not overwritten, and the provider is not called.
 
 Run the test suite:
 

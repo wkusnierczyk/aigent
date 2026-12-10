@@ -153,12 +153,22 @@ pub(crate) fn read_queries(skill_dir: &Path) -> Result<Vec<TriggerQuery>> {
 
 /// Render a new `tests.yml` with a header comment.
 pub(crate) fn render_fixture(name: &str, queries: &[TriggerQuery]) -> Result<String> {
+    render_fixture_with_note(name, queries, None)
+}
+
+/// Render a new `tests.yml`, with an extra header comment line when `note` is given.
+pub(crate) fn render_fixture_with_note(
+    name: &str,
+    queries: &[TriggerQuery],
+    note: Option<&str>,
+) -> Result<String> {
     let yaml =
         serde_yaml_ng::to_string(&TestFixture { queries }).map_err(|e| AigentError::Parse {
             message: format!("failed to generate tests.yml: {e}"),
         })?;
+    let note = note.map(|n| format!("# {n}\n")).unwrap_or_default();
     Ok(format!(
-        "# Test fixture for {name}\n# Run with: aigent test {name}/\n{yaml}"
+        "# Test fixture for {name}\n# Run with: aigent test {name}/\n{note}{yaml}"
     ))
 }
 
