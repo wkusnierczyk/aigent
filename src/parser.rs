@@ -57,7 +57,7 @@ pub fn find_skill_md(dir: &Path) -> Option<PathBuf> {
 /// - `AigentError::Parse` if the content does not start with `---`, the closing
 ///   `---` delimiter is missing, the YAML parses to a non-mapping value, or a
 ///   mapping key is not a string.
-/// - `AigentError::Parse` if the YAML is larger than 256 KiB, nested too deeply or
+/// - `AigentError::Parse` if the YAML is larger than 256 KiB, too many brackets or
 ///   expands to too much data through aliases. It is then not parsed, because that
 ///   could take minutes or gigabytes.
 /// - `AigentError::Yaml` if the YAML between delimiters has syntax errors
@@ -601,7 +601,7 @@ custom-key: value
         );
         let large = format!("a: {}", "x ".repeat(200_000));
         for (yaml, why) in [
-            (deep, "nested too deeply"),
+            (deep, "too many brackets"),
             (aliases, "too much data"),
             (large, "larger than 256 KiB"),
         ] {

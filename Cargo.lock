@@ -34,7 +34,6 @@ dependencies = [
  "tempfile",
  "thiserror",
  "unicode-normalization",
- "unsafe-libyaml",
  "ureq",
 ]
 

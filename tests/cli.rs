@@ -3042,7 +3042,7 @@ fn deeply_nested_yaml_is_reported_not_parsed() {
             .failure()
             .stdout(predicate::str::contains(code))
             .stdout(
-                predicate::str::contains("nested too deeply")
+                predicate::str::contains("too many brackets")
                     .or(predicate::str::contains("larger than 256 KiB")),
             );
     }
@@ -3054,5 +3054,5 @@ fn deeply_nested_yaml_is_reported_not_parsed() {
         .arg(&dir)
         .assert()
         .failure()
-        .stderr(predicate::str::contains("nested too deeply"));
+        .stderr(predicate::str::contains("too many brackets"));
 }

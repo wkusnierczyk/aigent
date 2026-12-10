@@ -572,7 +572,7 @@ mod tests {
     fn costly_fixture_is_not_parsed() {
         let deep = format!("queries: {}", "[".repeat(100_000));
         let err = parse_queries(&deep).unwrap_err();
-        assert!(err.to_string().contains("nested too deeply"), "{err}");
+        assert!(err.to_string().contains("too many brackets"), "{err}");
         // A long file is fine, whatever its text.
         let query = "  - input: \"Explain the [ character\"\n    should_match: true\n";
         let long = format!("queries:\n{}", query.repeat(1000));

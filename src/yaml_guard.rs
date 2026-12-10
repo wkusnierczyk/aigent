@@ -7,7 +7,6 @@
 
 use std::cell::Cell;
 use std::fmt;
-use std::mem::MaybeUninit;
 
 use serde::de::{DeserializeSeed, Deserializer, EnumAccess, Error, MapAccess, SeqAccess};
 use serde::de::{VariantAccess, Visitor};
@@ -15,9 +14,15 @@ use serde::de::{VariantAccess, Visitor};
 /// Largest block of YAML, in bytes.
 const MAX_SIZE: usize = 256 * 1024;
 
-/// Deepest nesting of lists and maps. The library itself gives up at 128 levels, but
-/// only after reading all of the text.
-const MAX_DEPTH: usize = 200;
+/// Largest product of the number of `[` and `{` in a text and its length.
+///
+/// The library refuses nesting below 128 levels, but only after reading all of the
+/// text, and the time that takes grows with depth times length. Which brackets nest
+/// depends on quotes, block text and comments, so telling them apart here would repeat
+/// the library's scanner, and crafted text could trick it. Their number is a safe upper
+/// bound for the depth. The limit allows about 10,000 brackets in a text of 100 KB,
+/// nested or not, and holds the worst text to a few seconds instead of minutes.
+const MAX_NESTING_COST: u64 = 1_000_000_000;
 
 /// Most data that the text may expand to through aliases, counted as the length of
 /// all text plus `VALUE_COST` for each value.
@@ -38,11 +43,9 @@ pub(crate) fn check(text: &str) -> Result<(), &'static str> {
 /// Like [`check`], but without a limit on the size, for files that programs write and
 /// that may be long.
 pub(crate) fn check_cost(text: &str) -> Result<(), &'static str> {
-    // Only brackets make nesting costly. With few of them in the text there is nothing
-    // to measure, and that is nearly always so.
     let brackets = text.bytes().filter(|b| matches!(b, b'[' | b'{')).count();
-    if brackets > MAX_DEPTH && is_deeper_than(text, MAX_DEPTH) {
-        return Err("is nested too deeply");
+    if (brackets as u64).saturating_mul(text.len() as u64) > MAX_NESTING_COST {
+        return Err("has too many brackets for its size");
     }
     if text.contains('&') && text.contains('*') {
         let left = Cell::new(MAX_EXPANSION);
@@ -53,69 +56,6 @@ pub(crate) fn check_cost(text: &str) -> Result<(), &'static str> {
         }
     }
     Ok(())
-}
-
-/// True if lists and maps in the text are nested deeper than `limit`.
-///
-/// Which brackets open a list depends on quotes, block text, comments and
-/// indentation, so counting them in the text either refuses ordinary prose or can be
-/// tricked. This asks the parser that will read the text, one event at a time, and
-/// stops at the limit, before the nesting gets costly. Text that is not valid is read
-/// up to the fault, where the library stops as well.
-fn is_deeper_than(text: &str, limit: usize) -> bool {
-    use unsafe_libyaml as unsafe_yaml;
-
-    /// Frees the parser, however the function ends.
-    struct Parser(Box<MaybeUninit<unsafe_yaml::yaml_parser_t>>);
-
-    impl Drop for Parser {
-        fn drop(&mut self) {
-            // SAFETY: a `Parser` is only made once the parser is initialized.
-            unsafe { unsafe_yaml::yaml_parser_delete(self.0.as_mut_ptr()) }
-        }
-    }
-
-    let mut memory = Box::new(MaybeUninit::uninit());
-    // SAFETY: this fills in the memory, which is of the right type and size.
-    if unsafe { unsafe_yaml::yaml_parser_initialize(memory.as_mut_ptr()) }.fail {
-        return true;
-    }
-    let mut parser = Parser(memory);
-    let parser = parser.0.as_mut_ptr();
-    // SAFETY: the parser is initialized, boxed so that it does not move, and `text`
-    // outlives it.
-    unsafe {
-        unsafe_yaml::yaml_parser_set_encoding(parser, unsafe_yaml::YAML_UTF8_ENCODING);
-        unsafe_yaml::yaml_parser_set_input_string(parser, text.as_ptr(), text.len() as u64);
-    }
-
-    let mut depth = 0usize;
-    loop {
-        let mut event = MaybeUninit::<unsafe_yaml::yaml_event_t>::uninit();
-        // SAFETY: the parser is initialized and has not failed. The event is read and
-        // freed only after the call has filled it in.
-        let kind = unsafe {
-            if unsafe_yaml::yaml_parser_parse(parser, event.as_mut_ptr()).fail {
-                return false;
-            }
-            let kind = (*event.as_ptr()).type_;
-            unsafe_yaml::yaml_event_delete(event.as_mut_ptr());
-            kind
-        };
-        match kind {
-            unsafe_yaml::YAML_SEQUENCE_START_EVENT | unsafe_yaml::YAML_MAPPING_START_EVENT => {
-                depth += 1;
-                if depth > limit {
-                    return true;
-                }
-            }
-            unsafe_yaml::YAML_SEQUENCE_END_EVENT | unsafe_yaml::YAML_MAPPING_END_EVENT => {
-                depth = depth.saturating_sub(1);
-            }
-            unsafe_yaml::YAML_STREAM_END_EVENT => return false,
-            _ => {}
-        }
-    }
 }
 
 /// Walks a YAML value without keeping any of it, and fails once the budget is used up.
@@ -230,13 +170,16 @@ mod tests {
 
     #[test]
     fn deep_nesting() {
-        for (open, close) in [("[", "]"), ("{a: ", "}"), ("[\n", "]"), ("[{a: ", "}]")] {
-            let nested = |n: usize| format!("a: {}1{}", open.repeat(n), close.repeat(n));
-            assert_eq!(check(&nested(50)), Ok(()), "{open:?}");
-            assert!(check(&nested(201)).is_err(), "{open:?}");
-            // Also when it is never closed.
-            assert!(check(&format!("a: {}", open.repeat(20_000))).is_err());
+        for open in ["[", "{a: ", "[\n", "[{a: "] {
+            assert_eq!(check(&format!("a: {}", open.repeat(100))), Ok(()));
+            assert!(
+                check(&format!("a: {}", open.repeat(60_000))).is_err(),
+                "{open:?}"
+            );
         }
+        // Few levels, then a long text that is read at that depth.
+        let long = format!("a: {}{}", "[".repeat(2000), "1,".repeat(500_000));
+        assert!(check_cost(&long).is_err());
     }
 
     #[test]
@@ -258,26 +201,18 @@ mod tests {
 
     #[test]
     fn nesting_cannot_be_hidden() {
-        let deep = "[".repeat(1000);
+        let deep = "[".repeat(60_000);
         for before in [
             "a: it's\nb: ",
-            "a: x \" y\nb: ",
             "a: |\n  \"\nb: ",
-            "a: >\n  ' [\n\nb: ",
             "# \"\nb: ",
-            "a: 'it''s \"'\nb: ",
-            "a: \"\\\"\"\nb: ",
-            "a: &x [\"]\", ']', x#y]\nb: !t &y ",
-            "- - ? ",
             "--- 1\n--- ",
-            "\u{feff}b: ",
         ] {
-            let text = format!("{before}{deep}");
-            assert!(check(&text).is_err(), "{before:?}");
+            assert!(check(&format!("{before}{deep}")).is_err(), "{before:?}");
         }
         // Closing brackets that close nothing.
-        for level in ["[\"]\",", "[']',", "[ # ]\n", "[[a#], ", "{\"}\": "] {
-            assert!(check(&format!("a: {}", level.repeat(1000))).is_err());
+        for level in ["[\"]\",", "[']',", "[ # ]\n", "{\"}\": "] {
+            assert!(check(&format!("a: {}", level.repeat(30_000))).is_err());
         }
     }
 
