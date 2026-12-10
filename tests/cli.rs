@@ -3024,6 +3024,21 @@ fn llm_generate_with_unreachable_provider_fails() {
 }
 
 #[test]
+fn llm_generate_keeps_a_tests_yml_created_during_the_call() {
+    let (_parent, dir) = make_skill_dir("llm-gen", LLM_SKILL);
+    let path = dir.join("tests.yml");
+    let host = stub_ollama_seeing(llm_answer(9, 8), move |_| {
+        fs::write(&path, "mine").unwrap();
+    });
+    llm_cmd(&dir)
+        .env("OLLAMA_HOST", host)
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("already exists"));
+    assert_eq!(fs::read_to_string(dir.join("tests.yml")).unwrap(), "mine");
+}
+
+#[test]
 fn llm_generate_keeps_an_existing_tests_yml() {
     let (_parent, dir) = make_skill_dir("llm-gen", LLM_SKILL);
     fs::write(dir.join("tests.yml"), "queries: []\n").unwrap();
