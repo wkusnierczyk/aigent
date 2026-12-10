@@ -97,6 +97,13 @@ pub fn parse_frontmatter(content: &str) -> Result<(HashMap<String, Value>, Strin
     // Step 1: Verify content starts with `---`.
     match lines.next() {
         Some((_, line)) if line.trim_end() == "---" => {}
+        Some((_, line)) if line.strip_prefix('\u{feff}').map(str::trim_end) == Some("---") => {
+            return Err(AigentError::Parse {
+                message: "content starts with a byte order mark (BOM) before `---`; \
+                          save the file as UTF-8 without BOM"
+                    .to_string(),
+            });
+        }
         _ => {
             return Err(AigentError::Parse {
                 message: "content does not start with `---`".to_string(),
@@ -224,6 +231,24 @@ pub const CLAUDE_CODE_KEYS: &[&str] = &[
     "shell",
 ];
 
+/// The `allowed-tools` value as one string, or `None` when it has neither accepted form.
+///
+/// The Agent Skills specification allows a string; Claude Code also reads a YAML
+/// list of strings. A list is joined with `", "`, which is unambiguous where a
+/// tool pattern such as `Bash(git add *)` contains spaces.
+#[must_use]
+pub(crate) fn allowed_tools_text(value: &Value) -> Option<String> {
+    match value {
+        Value::String(s) => Some(s.clone()),
+        Value::Sequence(items) => items
+            .iter()
+            .map(|item| item.as_str().map(str::trim))
+            .collect::<Option<Vec<_>>>()
+            .map(|tools| tools.join(", ")),
+        _ => None,
+    }
+}
+
 /// Extract a required string field from metadata.
 ///
 /// Returns `AigentError::Validation` if the key is missing or not a string.
@@ -311,7 +336,19 @@ pub fn parse_skill(content: &str) -> Result<(SkillProperties, String)> {
     // Step 5: Extract optional string fields.
     let license = optional_string(&metadata, "license")?;
     let compatibility = optional_string(&metadata, "compatibility")?;
-    let allowed_tools = optional_string(&metadata, "allowed-tools")?;
+    let allowed_tools = match metadata.get("allowed-tools") {
+        None => None,
+        Some(value) => Some(allowed_tools_text(value).ok_or_else(|| {
+            use crate::diagnostics::{Diagnostic, Severity, E000};
+            AigentError::Validation {
+                errors: vec![Diagnostic::new(
+                    Severity::Error,
+                    E000,
+                    "`allowed-tools` must be a string or a list of strings",
+                )],
+            }
+        })?),
+    };
 
     // Step 6: Remove known keys; remaining entries become metadata.
     for key in KNOWN_KEYS {
@@ -796,5 +833,36 @@ custom-key: value
             "error message should contain 'no SKILL.md found', got: {}",
             err
         );
+    }
+
+    #[test]
+    fn allowed_tools_as_a_list_is_joined() {
+        let content =
+            "---\nname: a\ndescription: b\nallowed-tools:\n  - Bash(git add *)\n  - Read\n---\n";
+        let (props, _) = parse_skill(content).unwrap();
+        assert_eq!(
+            props.allowed_tools.as_deref(),
+            Some("Bash(git add *), Read")
+        );
+
+        let content = "---\nname: a\ndescription: b\nallowed-tools: Bash Read\n---\n";
+        let (props, _) = parse_skill(content).unwrap();
+        assert_eq!(props.allowed_tools.as_deref(), Some("Bash Read"));
+
+        for bad in [
+            "allowed-tools: 42",
+            "allowed-tools:\n  - 1",
+            "allowed-tools:\n  a: b",
+        ] {
+            let content = format!("---\nname: a\ndescription: b\n{bad}\n---\n");
+            let err = parse_skill(&content).unwrap_err().to_string();
+            assert_eq!(err, "`allowed-tools` must be a string or a list of strings");
+        }
+    }
+
+    #[test]
+    fn byte_order_mark_is_named_in_the_error() {
+        let err = parse_frontmatter("\u{feff}---\nname: a\n---\n").unwrap_err();
+        assert!(err.to_string().contains("byte order mark"), "{err}");
     }
 }

@@ -2,6 +2,14 @@ use std::path::PathBuf;
 
 pub(crate) fn run(skill_dir: PathBuf, format: super::Format) {
     let dir = super::resolve_skill_dir(&skill_dir);
+    // A folder that is not there has no score: a typo must not look like a poor skill.
+    if !dir.is_dir() {
+        eprintln!(
+            "aigent score: {}: no such skill folder",
+            super::shown(&skill_dir)
+        );
+        std::process::exit(1);
+    }
     let result = aigent::score(&dir);
 
     match format {

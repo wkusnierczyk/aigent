@@ -78,8 +78,7 @@ pub fn test_skill(dir: &Path, query: &str) -> Result<TestResult> {
     let properties = read_properties(dir)?;
 
     // Compute weighted match score and category.
-    let (query_match, score) =
-        compute_query_match(query, &properties.name, &properties.description);
+    let (query_match, score) = query_match(query, &properties);
 
     // Estimate token footprint: name + description (what goes into system prompt).
     let estimated_tokens =
@@ -233,13 +232,13 @@ pub(crate) fn format_test_result_width(result: &TestResult, width: usize) -> Str
         if !errors.is_empty() {
             out.push_str(&format!("Validation errors ({}):\n", errors.len()));
             for d in &errors {
-                out.push_str(&format!("  {d}\n"));
+                out.push_str(&format!("{}\n", d.to_text("  ")));
             }
         }
         if !warnings.is_empty() {
             out.push_str(&format!("Validation warnings ({}):\n", warnings.len()));
             for d in &warnings {
-                out.push_str(&format!("  {d}\n"));
+                out.push_str(&format!("{}\n", d.to_text("  ")));
             }
         }
         if !result.structure_diagnostics.is_empty() {
@@ -248,7 +247,7 @@ pub(crate) fn format_test_result_width(result: &TestResult, width: usize) -> Str
                 result.structure_diagnostics.len()
             ));
             for d in &result.structure_diagnostics {
-                out.push_str(&format!("  {d}\n"));
+                out.push_str(&format!("{}\n", d.to_text("  ")));
             }
         }
     }
@@ -307,23 +306,26 @@ fn tokenize(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// Expand query tokens with synonyms from `SYNONYM_GROUPS`.
+/// Whether a query word is in the description, as itself or as one of its
+/// synonyms from `SYNONYM_GROUPS`.
 ///
-/// For each query token that matches a word in any synonym group,
-/// all other words in that group are added to the result set.
-/// Original tokens are always preserved.
-fn expand_synonyms(tokens: &[String]) -> HashSet<String> {
-    let mut expanded: HashSet<String> = tokens.iter().cloned().collect();
-    for token in tokens {
-        for group in SYNONYM_GROUPS {
-            if group.contains(&token.as_str()) {
-                for &syn in *group {
-                    expanded.insert(syn.to_string());
-                }
-            }
-        }
-    }
-    expanded
+/// Synonyms are applied to query words only (not to the description). A word
+/// counts once, however many of its synonyms the description has.
+fn matches_description(token: &str, description: &HashSet<&str>) -> bool {
+    description.contains(token)
+        || SYNONYM_GROUPS
+            .iter()
+            .filter(|group| group.contains(&token))
+            .any(|group| group.iter().any(|synonym| description.contains(synonym)))
+}
+
+/// The lexical match between a query and a skill's name and description: the
+/// category and the score (0.0–1.0).
+///
+/// This is the part of [`test_skill`] that depends on the query. A caller with
+/// many queries for one skill reads the skill once and calls this for each.
+pub(crate) fn query_match(query: &str, properties: &SkillProperties) -> (QueryMatch, f64) {
+    compute_query_match(query, &properties.name, &properties.description)
 }
 
 /// Extract a trigger phrase from a description.
@@ -344,8 +346,8 @@ fn extract_trigger(description: &str) -> Option<String> {
 /// Compute a weighted match score between a query and a skill.
 ///
 /// Uses a three-component weighted formula:
-/// - **0.5 × description overlap** (matches against synonym-expanded query tokens,
-///   normalized by original query size so synonyms can only help, never hurt)
+/// - **0.5 × description overlap** (fraction of the distinct query words found in the
+///   description, directly or through a synonym; a word counts once)
 /// - **0.3 × trigger score** (fraction of query tokens found in the trigger phrase)
 /// - **0.2 × name score** (fraction of query tokens found as substrings of the name)
 ///
@@ -360,16 +362,14 @@ fn compute_query_match(query: &str, name: &str, description: &str) -> (QueryMatc
 
     let desc_tokens = tokenize(description);
 
-    // Expand query tokens with synonyms for better recall.
-    let expanded_query = expand_synonyms(&query_tokens);
-
-    // Description overlap: check expanded query tokens against description,
-    // but normalize by original query size so synonyms can only help, never hurt.
+    // Description overlap: the distinct query words that the description has,
+    // as themselves or as a synonym. Each word counts once, so the overlap is at
+    // most 1.0: synonyms can only help a word to match, never add to the count.
     let query_set: HashSet<&str> = query_tokens.iter().map(|s| s.as_str()).collect();
     let desc_set: HashSet<&str> = desc_tokens.iter().map(|s| s.as_str()).collect();
-    let intersection = expanded_query
+    let intersection = query_set
         .iter()
-        .filter(|t| desc_set.contains(t.as_str()))
+        .filter(|t| matches_description(t, &desc_set))
         .count();
     let desc_overlap = if query_set.is_empty() {
         0.0
@@ -495,21 +495,62 @@ mod tests {
     // ── Synonym expansion ─────────────────────────────────────────────
 
     #[test]
-    fn expand_synonyms_adds_group_members() {
-        let tokens = vec!["valid".to_string()];
-        let expanded = expand_synonyms(&tokens);
-        assert!(expanded.contains("valid"), "original token preserved");
-        assert!(expanded.contains("check"), "synonym 'check' added");
-        assert!(expanded.contains("verifi"), "synonym 'verifi' added");
-        assert!(expanded.contains("lint"), "synonym 'lint' added");
+    fn query_word_matches_through_a_synonym() {
+        let description: HashSet<&str> = ["check", "lint"].into_iter().collect();
+        assert!(matches_description("valid", &description), "by synonym");
+        assert!(matches_description("lint", &description), "as itself");
+        assert!(!matches_description("pdf", &description), "no synonym");
     }
 
     #[test]
-    fn expand_synonyms_preserves_unmatched_tokens() {
-        let tokens = vec!["pdf".to_string()];
-        let expanded = expand_synonyms(&tokens);
-        assert_eq!(expanded.len(), 1, "no synonyms for 'pdf'");
-        assert!(expanded.contains("pdf"));
+    fn score_never_exceeds_one() {
+        // Four synonyms of the one query word: each used to count as a match.
+        let (_, score) = compute_query_match(
+            "validate",
+            "validating-skills",
+            "Check, lint, verify and validate skill files. Use when you validate a skill.",
+        );
+        assert!(score <= 1.0, "score {score} is above 1.0");
+        assert!(
+            (score - 1.0).abs() < 1e-9,
+            "every component matches: {score}"
+        );
+    }
+
+    #[test]
+    fn synonyms_of_one_word_count_once() {
+        // One of two query words matches, through any number of synonyms.
+        let (_, one) = compute_query_match("validate pdf", "x", "Check things");
+        let (_, many) = compute_query_match("validate pdf", "x", "Check lint verify things");
+        assert!((one - 0.25).abs() < 1e-9, "0.5 × 1/2, got {one}");
+        assert!(
+            (many - one).abs() < 1e-9,
+            "more synonyms, same score: {many}"
+        );
+    }
+
+    #[test]
+    fn repeated_query_word_counts_once() {
+        let (_, score) = compute_query_match("check check check", "x", "Check things");
+        assert!(score <= 1.0, "score {score} is above 1.0");
+    }
+
+    #[test]
+    fn text_result_shows_code_and_suggestion() {
+        let parent = tempdir().unwrap();
+        let dir = parent.path().join("Bad--Name");
+        fs::create_dir(&dir).unwrap();
+        fs::write(
+            dir.join("SKILL.md"),
+            "---\nname: Bad--Name\ndescription: Does things\n---\n",
+        )
+        .unwrap();
+        let text = format_test_result(&test_skill(&dir, "things").unwrap());
+        assert!(text.contains("[E006]"), "{text}");
+        assert!(
+            text.contains("suggestion: Remove consecutive hyphens"),
+            "{text}"
+        );
     }
 
     #[test]

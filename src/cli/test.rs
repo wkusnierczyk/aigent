@@ -114,6 +114,8 @@ pub(crate) fn run(
     let mut total_passed = 0;
     let mut total_failed = 0;
     let mut any_error = false;
+    // For several skills the JSON output is one array, also if some of them fail.
+    let mut documents = Vec::new();
 
     for dir in &dirs {
         let outcome = match &eval_set {
@@ -128,6 +130,9 @@ pub(crate) fn run(
                             eprintln!("{}:", super::shown(dir));
                         }
                         eprint!("{}", aigent::format_test_suite(&result));
+                    }
+                    super::Format::Json if dirs.len() > 1 => {
+                        documents.push(serde_json::to_value(&result).unwrap());
                     }
                     super::Format::Json => {
                         let json = serde_json::to_string_pretty(&result).unwrap();
@@ -146,6 +151,10 @@ pub(crate) fn run(
                 any_error = true;
             }
         }
+    }
+
+    if dirs.len() > 1 && matches!(format, super::Format::Json) {
+        println!("{}", serde_json::to_string_pretty(&documents).unwrap());
     }
 
     if dirs.len() > 1 {
@@ -168,6 +177,10 @@ fn run_claude(
 ) {
     let mut ok = true;
     let mut skills = Vec::new();
+    // For several skills the JSON output is one array. Each report is printed as soon as it is
+    // there, and the array is closed whatever happens.
+    let array = dirs.len() > 1 && matches!(format, super::Format::Json);
+    let mut separator = if array { "[\n" } else { "" };
     for dir in dirs {
         let queries = match &eval_set {
             Some(file) => aigent::probe::eval_set_queries(file),
@@ -198,10 +211,17 @@ fn run_claude(
                 eprint!("{}", aigent::probe::format_report(&report));
             }
             super::Format::Json => {
-                println!("{}", serde_json::to_string_pretty(&report).unwrap());
+                let object = serde_json::to_string_pretty(&report).unwrap();
+                println!("{separator}{object}");
+                if array {
+                    separator = ",";
+                }
             }
         }
     });
+    if array {
+        println!("{}", if separator == "," { "]" } else { "[]" });
+    }
     if code != 0 || !ok {
         std::process::exit(code.max(1));
     }

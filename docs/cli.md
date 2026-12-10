@@ -85,7 +85,8 @@ Full API documentation is available at [docs.rs/aigent](https://docs.rs/aigent).
 
 All commands exit 0 on success and 1 on failure. The table below clarifies
 what "success" means for each command. A wrong command line gives 2, and a run with
-`--engine claude` that is stopped with Ctrl-C gives 130. `prompt --output` gives 3 when the
+`--engine claude` that is stopped with Ctrl-C or another signal gives 130, also when it
+prints the report of the trials that had finished. `prompt --output` gives 3 when the
 file cannot be written (1 says that it was updated). A command whose output is no longer
 read (`aigent prompt ... | head -1`) ends quietly with 141.
 
@@ -98,12 +99,12 @@ read (`aigent prompt ... | head -1`) ends quietly with 141.
 | `init` | Template created | `SKILL.md` or another file of the template already exists, or I/O error |
 | `new` | Skill created | A file to create already exists, the skill fails validation, or I/O error (nothing is written) |
 | `probe` | At least one result printed | All directories failed to parse |
-| `probe --engine claude` | A rate for every skill | A skill has no decided trial, or an error |
+| `probe --engine claude` | A rate for every skill | A skill has no decided trial, the run stopped early, or an error |
 | `prompt` | Prompt generated (with `--output`: the file is unchanged) | No valid skills found (nothing is written); with `--output`: the file was updated |
 | `properties` | Properties printed | Parse error |
-| `score` | Perfect score (100/100) | Score below 100 |
+| `score` | Perfect score (100/100) | Score below 100, or the folder does not exist (an error on stderr, and no score) |
 | `test` | All test cases pass | Any test case fails |
-| `test --engine claude` | All queries pass | A query fails, or has no decided trial, or an error |
+| `test --engine claude` | All queries pass | A query fails, or has no decided trial, the run stopped early, or an error |
 | `upgrade` | No suggestions, only informational ones, or all fixes applied | Unapplied fix suggestions remain, or error (with `--llm`: also no provider, a failed call or an unusable answer) |
 | `validate` | No errors | Errors found (warnings do not affect exit code) |
 | `validate-plugin` | No errors | Errors found in manifest, hooks, agents, commands, skills, eval cases, or cross-component checks |
@@ -169,7 +170,9 @@ Assemble skills into a Claude Code plugin.
 
 Run validate + semantic lint checks (superset of `validate`). Eval cases are checked
 whenever the skill has an `evals/` folder for `claude plugin eval`, also with
-`--no-validate`; see [Eval case checks](#eval-case-checks).
+`--no-validate`; see [Eval case checks](#eval-case-checks). With several skills, `check`
+also runs the [cross-skill conflict checks](#cross-skill-conflicts) of `validate`, unless
+`--no-validate` is given.
 
 <table>
 <tr><th width="280">Flag</th><th>Description</th></tr>
@@ -194,6 +197,7 @@ For `probe` and `test`. All but `--engine` are errors without `--engine claude`.
 <tr><th width="280">Flag</th><th>Description</th></tr>
 <tr><td><code>--engine &lt;engine&gt;</code></td><td><code>lexical</code> (default): compare words. <code>claude</code>: ask the model</td></tr>
 <tr><td><code>--in-project &lt;dir&gt;</code></td><td>Run in this project, where the skill competes with the other skills (default: a temporary directory). See <a href="#in-a-project">In a project</a></td></tr>
+<tr><td><code>--keep-streams &lt;dir&gt;</code></td><td>Keep the output of <code>claude</code> in this directory, a file for each trial (default: nothing is kept). See <a href="#what-a-run-reports">What a run reports</a></td></tr>
 <tr><td><code>--max-trials &lt;n&gt;</code></td><td>Most trials (queries × runs, over all skills) that a run may have; with more, it is refused before the first (default 1000). See <a href="#the-skill-and-its-queries-are-untrusted-input">untrusted input</a></td></tr>
 <tr><td><code>--model &lt;model&gt;</code></td><td>Model ID or alias (default: the one set in Claude Code)</td></tr>
 <tr><td><code>--runs &lt;n&gt;</code></td><td>How often to ask each query (default 3)</td></tr>
@@ -253,6 +257,9 @@ skill-creator's trigger eval sets.
 <tr><td><code>--import &lt;file&gt;</code></td><td>Merge a trigger eval set into <code>tests.yml</code>, creating it if missing</td></tr>
 <tr><td><code>--recursive</code></td><td>Discover skills recursively</td></tr>
 </table>
+
+With `--format json` and several skills, the output is one array with an object for each
+skill that gave a result, for both engines. One skill gives one object.
 
 `--eval-set`, `--export`, `--generate` and `--import` are mutually exclusive.
 `--engine claude` works with `tests.yml` and with `--eval-set`, not with the other
@@ -319,6 +326,13 @@ Validate skill directories against the specification.
 | `standard` (default) | Only [Agent Skills specification](https://agentskills.io/specification) fields (`name`, `description`, `license`, `compatibility`, `metadata`, `allowed-tools`); warns on extras like `argument-hint` |
 | `claude-code` | Standard fields plus the Claude Code extension fields of the [skills frontmatter reference](https://code.claude.com/docs/en/skills#frontmatter-reference): `when_to_use`, `argument-hint`, `arguments`, `disable-model-invocation`, `user-invocable`, `disallowed-tools`, `model`, `effort`, `context`, `agent`, `background`, `hooks`, `paths`, `shell` |
 | `permissive` | No unknown-field warnings; all fields accepted |
+
+`allowed-tools` is a string of tools separated by spaces or commas. Claude Code also reads
+a YAML list; the Agent Skills specification allows only the string. Every command reads
+both forms (`properties` prints a list joined with `, `). Under `standard`, the list form
+gives the warning W003; under `claude-code` and `permissive` it is accepted without a word.
+A value that is neither (a number, a mapping, a list with other things than strings) is an
+error (E020), as is a `license` that is not a string (E019).
 
 ### `validate-plugin` flags
 
@@ -610,8 +624,9 @@ text. It does not predict whether a model would use the skill. Accepts multiple
 directories — results are ranked by score (best first).
 
 Uses a **weighted formula** to compute a lexical match score (0.0–1.0):
-- **0.5 × description overlap** — fraction of query tokens in description
-  (with synonym expansion on the query side)
+- **0.5 × description overlap** — fraction of the distinct query words found in the
+  description, as themselves or as a synonym. A query word counts once, however
+  many of its synonyms the description has, so the score never exceeds 1.0
 - **0.3 × trigger score** — fraction of query tokens found in trigger phrase
 - **0.2 × name score** — fraction of query tokens matching the skill name
 
@@ -748,6 +763,9 @@ The score has two weighted categories:
   parses correctly, name matches the directory, description is valid, required
   fields are present, no unknown fields exist, and body is within size limits.
   Each passing check independently earns 10 points.
+  When the skill cannot be read (for example a field of the wrong type), the
+  quality checks fail and each says why: `Skill could not be parsed: <reason>`.
+  A folder that does not exist has no score: `score` prints an error and exits 1.
 
 - **Quality (40 points)** — Five semantic lint checks worth 8 points each:
   third-person description, trigger phrase (`"Use when..."`), gerund name form
@@ -1089,8 +1107,33 @@ of a plugin.
 
 ```
 $ aigent validate my-skill/
-(no output — skill is valid)
+ok
 ```
+
+In text output, each finding ends with its code in brackets, and a finding that has a
+suggestion shows it on the next line. JSON has the same in `code` and `suggestion`.
+
+```
+$ aigent validate My--Skill/
+name contains uppercase characters [E003]
+  suggestion: Use lowercase: 'my--skill'
+name contains consecutive hyphens [E006]
+  suggestion: Remove consecutive hyphens: 'My-Skill'
+```
+
+The path can be written in any way: `aigent validate`, `aigent validate .` and
+`aigent validate SKILL.md` inside the skill folder check the same things as
+`aigent validate path/to/my-skill`, including that the name matches the folder name
+(E009). A folder given twice, or found under two `--recursive` paths, is checked once.
+
+A name or description with control characters (such as ESC), or with characters that
+turn the direction of the text, gives the warning W004. Line breaks and tabs in a
+description of several lines are not reported.
+
+A file that starts with a byte order mark (BOM) is refused with a message that says so.
+
+With `--recursive --format json`, a path without any skill prints `[]` on stdout (and the
+reason on stderr, exit 1), so that a program reading the output always gets JSON.
 
 `--apply-fixes` fixes a name that is too long, has uppercase letters or repeated
 hyphens (E002, E003, E006), and removes XML/HTML tags from the description (E012).
@@ -1102,26 +1145,42 @@ With `--structure` for directory layout checks:
 
 ```
 $ aigent validate skills/aigent-validator --structure
-warning: unexpected metadata field: 'argument-hint'
+warning: unexpected metadata field: 'argument-hint' [W001]
 ```
+
+Links in the body are checked as files of the skill. A title (`[a](guide.md "Title")`)
+is not part of the path, and a link with a scheme (`https:`, `mailto:`, `tel:`) is not
+a file. A link that leaves the skill folder, with `..` or as an absolute path, gives S006;
+an absolute path is never looked up. Scripts (`.sh`) need execute permission (S002) in
+the skill folder and in its subfolders, such as `scripts/` (Unix only).
 
 A folder of the skill that cannot be read gives a warning (S007), and a folder nested too
 deep (S004) is not looked into: neither passes as checked.
 
-Multiple directories trigger cross-skill conflict detection automatically:
+<a id="cross-skill-conflicts"></a>
+Multiple directories trigger cross-skill conflict detection automatically (also in
+`check`):
 
 ```
 $ aigent validate skills/aigent-validator skills/aigent-builder skills/aigent-scorer
 skills/aigent-validator:
-  warning: unexpected metadata field: 'argument-hint'
+  warning: unexpected metadata field: 'argument-hint' [W001]
 skills/aigent-builder:
-  warning: unexpected metadata field: 'argument-hint'
-  warning: unexpected metadata field: 'context'
+  warning: unexpected metadata field: 'argument-hint' [W001]
+  warning: unexpected metadata field: 'context' [W001]
 skills/aigent-scorer:
-  warning: unexpected metadata field: 'argument-hint'
+  warning: unexpected metadata field: 'argument-hint' [W001]
 
 3 skills: 0 ok, 0 errors, 3 warnings only
 ```
+
+| Code | Finding |
+|------|---------|
+| C001 | Several skills have the same name. One finding for each name, with the `SKILL.md` files that have it: `name collision: 'x' appears in 2 locations: /a/x/SKILL.md, /b/x/SKILL.md` |
+| C002 | Two descriptions share 70% or more of their words. At most 50 pairs are listed; one more finding counts the rest: `description overlap: 55 more pair(s) not shown (the first 50 are listed)` |
+| C003 | The names and descriptions together exceed 4,000 estimated tokens |
+
+In JSON, these findings are in a last entry with the path `<cross-skill>`.
 
 JSON output for CI integration:
 
@@ -1339,13 +1398,17 @@ method is that of skill-creator's `run_eval.py`.
 ```
 $ aigent test my-skill/ --eval-set trigger-evals.json --engine claude
 aigent test: 6 trials (queries: 2, runs of each: 3), each at least one model call, with your default model, through claude 2.1.332. They use your Claude plan or API credit.
+aigent test: 1/6 trials
+...
+aigent test: 6/6 trials
 [PASS] "pull the tables out of this PDF" (triggered 2/3)
-      → first tool instead: Bash (1)
+      → first tool instead: Skill 'docx' (1)
 [FAIL] "convert this Markdown text to a PDF" (triggered 3/3)
       → expected the skill not to trigger
 
 1 passed, 1 failed, 0 undecided, 2 total
 claude-opus-5-5, claude 2.1.332
+tokens: 18 input, 2210 cache write, 61340 cache read, 402 output (claude reported for 6 of 6 trials, up to their decision)
 ```
 
 `aigent probe` asks one query and gives the rate, without a pass or fail:
@@ -1360,6 +1423,7 @@ Query:        "pull the tables out of this PDF"
 Trigger rate: 0.80 (the model called the skill in 4 of 5 trials)
               first tool instead: Bash (1)
 Measured:     claude-opus-5-5, claude 2.1.332
+              tokens: 15 input, 1840 cache write, 51120 cache read, 335 output (claude reported for 5 of 5 trials, up to their decision)
 ```
 
 ### How a trial is decided
@@ -1367,15 +1431,52 @@ Measured:     claude-opus-5-5, claude 2.1.332
 The first tool the model calls decides. If it is the skill, or a file of the skill,
 the trial triggered. If it is any other tool, or the model answers without one, it did
 not. The output names the other tools: a model that often starts with `Read` or `Bash`
-may look at the files before it chooses a skill, and the rate is then too low.
+may look at the files before it chooses a skill, and the rate is then too low. For `Skill`
+and `Read` it also names the other skill or file, which with `--in-project` shows which
+skill of the project was taken instead, and it counts the trials in which the model
+answered without a tool.
 
 A trial that fails or reaches `--timeout` says nothing about the skill, so it does not
 count: the rate is taken over the decided trials. A query without any is *undecided*.
 It neither passes nor fails, and the exit code is 1. If the first three trials all fail
 the same way (nobody is logged in, the model does not exist), the run stops and prints
-the message of `claude`.
+the message of `claude`. It also stops when five trials in a row are refused by the API
+with the same status 401, 403 or 429 (no valid key, no access, a usage limit), however
+many trials were decided before: `claude` has waited and tried again by itself by then,
+and further trials would fail the same way. Trials that are still running then are ended.
 
 `min_score` and `strength` in `tests.yml` are about word overlap and are ignored.
+
+### What a run reports
+
+- **Progress.** After each trial, a line `aigent test: 7/30 trials` goes to standard
+  error, counted over all skills of the run. What is printed last shows how far a run came
+  if something ends it.
+- **A run that is stopped.** After Ctrl-C, a signal such as the one a CI job gets at its
+  time limit, or when the run gives up (see above), the trials that had finished are not
+  lost: if at least one was decided, the report of that skill is printed, marked
+  `INCOMPLETE` with the reason and the number of trials that finished. Its rates are those
+  of fewer trials than `--runs`, and queries that no trial was decided for are undecided.
+  The exit code is 130 after a signal and 1 otherwise, and the skills after it are not
+  run. If no trial was decided, there is only the message.
+- **Tokens.** `claude` reports the tokens of each reply, and the report sums them: input,
+  written to and read from the cache, and output. A trial is ended as soon as it is
+  decided, so the output tokens are those reported up to then, a lower bound. A reply
+  that an API error broke off counts as far as it was reported, next to the one `claude`
+  then asked for again; a request that failed before any reply reports no tokens.
+- **Cost.** `claude` gives the cost of a session when it finishes, and most trials are
+  ended before that. So the report shows the cost only of the trials that reported one,
+  with their number: it is not the cost of the run. On a Claude plan it is what the usage
+  would have cost through the API.
+- Where `claude` reports no tokens or no cost, the line and the JSON key are left out.
+  Nothing is shown as zero that was not reported as zero.
+- **The output of `claude`.** With `--keep-streams <dir>`, the events that `claude`
+  printed in each trial are kept in `<dir>/<name>-<8-hex>-q<query>-<n>.jsonl`, where
+  `<query>` is the number of the query and `<n>` counts its trials. The directory is
+  created if missing, and no file in it is replaced. A trial that a tool call decided ends
+  there, so its file does too. The files hold the queries, what the model answered, and
+  what `claude` says about your machine (paths, the names of your tools, skills and
+  plugins): look at them before you share them.
 
 ### The skill and its queries are untrusted input
 
@@ -1492,11 +1593,22 @@ skill-creator's `improve_description.py` can read it:
       "timed_out": 1,
       "failed": 0,
       "other_tools": {"Bash": 1},
+      "other_targets": {},
+      "no_tool_call": 0,
       "errors": []
     }
   ],
   "undecided": [],
-  "summary": {"total": 1, "passed": 1, "failed": 0, "undecided": 0}
+  "summary": {"total": 1, "passed": 1, "failed": 0, "undecided": 0},
+  "incomplete": false,
+  "trials": {"planned": 3, "finished": 3},
+  "usage": {
+    "input_tokens": 9,
+    "output_tokens": 201,
+    "cache_creation_input_tokens": 1105,
+    "cache_read_input_tokens": 30670,
+    "trials": 3
+  }
 }
 ```
 
@@ -1504,10 +1616,22 @@ skill-creator's `improve_description.py` can read it:
 - Undecided queries are in `undecided`, with the same keys but no `pass`, and are not
   in `summary.total`: `improve_description.py` takes every query in `results` that did
   not pass for one that failed.
+- `other_targets` has, for `Skill` and `Read` in `other_tools`, the other skills and files
+  with the number of trials, such as `{"Skill": {"docx": 1}}`. Names longer than 200
+  characters are cut. `no_tool_call` is the number of trials in which the model answered
+  without a tool.
+- `incomplete` is true if the run was stopped; `stopped` then gives the reason, and
+  `trials.finished` is lower than `trials.planned`.
+- `usage` is there if `claude` reported tokens, and `cost` (`{"usd": 0.0412, "trials": 2}`)
+  if it reported a cost; `trials` in each is the number of trials that did. See
+  [What a run reports](#what-a-run-reports).
+- For several skills, the objects are in one array, as with `probe`. It is closed also
+  when the run stops early.
 
 `aigent probe --engine claude --format json` gives one object per skill with `name`,
 `description`, `query`, `model`, `claude_version` and the keys above from
-`trigger_rate` to `errors`, without `pass`. For several skills the objects are in an array.
+`trigger_rate` to `errors`, without `pass`, and `incomplete`, `stopped`, `trials`, `usage`
+and `cost` as above. For several skills the objects are in an array.
 
 ### Differences from `run_eval.py`
 

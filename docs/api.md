@@ -13,11 +13,11 @@ Full Rust API documentation with examples is published at
 
 | Type | Module | Description |
 |------|--------|-------------|
-| `SkillProperties` | `models` | Parsed skill metadata (name, description, licence, compatibility, allowed-tools) |
+| `SkillProperties` | `models` | Parsed skill metadata (name, description, licence, compatibility, allowed-tools). `allowed_tools` is one string; a YAML list in the file is joined with `, ` |
 | `SkillSpec` | `builder` | Input specification for skill generation (purpose, optional overrides; without `name` the skill is named after the `output_dir` folder; `template` adds the template's supporting files) |
 | `BuildResult` | `builder` | Build output (properties, files written, output directory) |
 | `ClarityAssessment` | `builder` | Purpose clarity evaluation result (clear flag, follow-up questions) |
-| `Diagnostic` | `diagnostics` | Structured diagnostic with severity, code, message, field, suggestion. Its `Display` is one line with control characters escaped; `message` and the JSON form hold the text as it is |
+| `Diagnostic` | `diagnostics` | Structured diagnostic with severity, code, message, field, suggestion. Its `Display` is one line with control characters escaped; `to_text(indent)` adds the code in brackets and the suggestion on a line of its own; `message` and the JSON form hold the text as it is |
 | `ScoreResult` | `scorer` | Quality score result with structural and semantic categories |
 | `TestResult` | `tester` | Lexical-match probe result (match category, score, diagnostics, token cost) |
 | `TestSuiteResult` | `test_runner` | Fixture-based test suite result (passed, failed, per-case results) |
@@ -31,10 +31,13 @@ Full Rust API documentation with examples is published at
 | `LlmSuggestion` | `llm_upgrade` | Suggestion from a model, with the data of its rule (proposed description, example, split) |
 | `SplitFile` | `llm_upgrade` | Reference file proposed by `LlmRule::Structure` (path, what moves there) |
 | `ClaudeProbe` | `probe` | Model-backed trigger probe; each trial is a billed model call |
-| `ClaudeOptions` | `probe` | Its settings (runs, threshold, workers, model, timeout, trial limit, project, program, cancel flag) |
+| `ClaudeOptions` | `probe` | Its settings (runs, threshold, workers, model, timeout, trial limit, project, program, cancel flag, progress callback, directory to keep the streams in) |
 | `ProbeQuery` | `probe` | Query with its expectation, if any |
-| `ProbeReport` | `probe` | Results of a probe in the shape of `run_eval.py`, with model ID and CLI version |
-| `QueryReport` | `probe` | Trigger rate of one query, with timed-out and failed trials and the other tools called |
+| `ProbeReport` | `probe` | Results of a probe in the shape of `run_eval.py`, with model ID and CLI version, whether the run was stopped (`incomplete`, `stopped`), and the trials, tokens and cost |
+| `QueryReport` | `probe` | Trigger rate of one query, with timed-out and failed trials, the other tools called with the other skills and files, and the trials answered without a tool |
+| `TrialCount` | `probe` | Number of trials of a run, and of those that finished |
+| `TokenUsage` | `probe` | Tokens that `claude` reported, summed over the trials that reported any |
+| `Cost` | `probe` | Cost that `claude` reported, summed over the trials that reported one |
 | `ProbeSummary` | `probe` | Number of queries passed, failed and undecided |
 | `FormatResult` | `formatter` | `SKILL.md` formatting result (changed flag, formatted content) |
 | `AssembleOptions` | `assembler` | Options for skill-to-plugin assembly (output dir, name, validate) |
@@ -65,7 +68,7 @@ Full Rust API documentation with examples is published at
 | `lint(&SkillProperties, &str) -> Vec<Diagnostic>` | `linter` | Run semantic quality checks |
 | `score(&Path) -> ScoreResult` | `scorer` | Score skill against best-practices checklist |
 | `score_content(&str, &Path) -> ScoreResult` | `scorer` | Score `SKILL.md` text as if it were the file in that directory |
-| `test_skill(&Path, &str) -> Result<TestResult>` | `tester` | Measure the lexical match between a skill and a query |
+| `test_skill(&Path, &str) -> Result<TestResult>` | `tester` | Measure the lexical match between a skill and a query; the score is between 0.0 and 1.0 |
 | `format_skill(&Path) -> Result<FormatResult>` | `formatter` | Format `SKILL.md` with canonical key order |
 | `format_content(&str) -> Result<String>` | `formatter` | Format `SKILL.md` content string; an error if the result would not parse to the same content |
 | `diff_text(&str, &str, &str, &str) -> String` | `formatter` | Unified diff between two versions of a file's text |
@@ -81,7 +84,7 @@ Full Rust API documentation with examples is published at
 | `import_eval_set(&Path, &Path) -> Result<ImportResult>` | `trigger_set` | Merge a trigger eval set into a skill's `tests.yml` |
 | `export_eval_set(&Path, &Path, bool) -> Result<ExportResult>` | `trigger_set` | Write a skill's `tests.yml` out as a trigger eval set |
 | `ClaudeProbe::new(ClaudeOptions) -> Result<ClaudeProbe>` | `probe` | Check the options and managed settings and find the `claude` CLI (no model call) |
-| `ClaudeProbe::run(&Path, &[ProbeQuery], Option<&Path>) -> Result<ProbeReport>` | `probe` | Ask Claude each query; costs money or plan usage, and varies between runs |
+| `ClaudeProbe::run(&Path, &[ProbeQuery], Option<&Path>) -> Result<ProbeReport>` | `probe` | Ask Claude each query; costs money or plan usage, and varies between runs. A run that is stopped after a trial was decided returns its report with `incomplete` set |
 | `trigger_queries(&Path) -> Result<Vec<ProbeQuery>>` | `probe` | Read the queries of a skill's `tests.yml` |
 | `eval_set_queries(&Path) -> Result<Vec<ProbeQuery>>` | `probe` | Read the queries of a trigger eval set |
 | `check_skill(&Path) -> Result<()>` | `probe` | Check that a skill can be probed (no model call) |
@@ -100,7 +103,8 @@ Full Rust API documentation with examples is published at
 | `parse_case(&Path) -> Result<EvalCase>` | `evals` | Read one eval case folder |
 | `validate_case(&EvalCase) -> Vec<Diagnostic>` | `evals` | Validate one parsed eval case |
 | `fix_cases(&Path) -> CaseFixes` | `evals` | Fix the eval case faults that have one right answer |
-| `detect_conflicts(&[SkillEntry]) -> Vec<Diagnostic>` | `conflict` | Detect cross-skill conflicts |
+| `detect_conflicts(&[SkillEntry]) -> Vec<Diagnostic>` | `conflict` | Detect cross-skill conflicts: one C001 for each shared name, with the locations; at most 50 C002 pairs (`conflict::MAX_OVERLAP_FINDINGS`) and a count of the rest. Entries with the same `location` are one skill |
+| `discover_skills_verbose(&Path) -> (Vec<PathBuf>, Vec<DiscoveryWarning>)` | `validator` | Find the skill folders under a path, with a warning for each folder that could not be searched. `discover_skills` returns the folders only and is deprecated |
 | `apply_fixes(&Path, &[Diagnostic]) -> Result<usize>` | `fixer` | Apply automatic fixes |
 | `fix_content(&str, &[Diagnostic]) -> Result<(String, usize)>` | `fixer` | Apply automatic fixes to `SKILL.md` text; only the fixed values change |
 | `review_skill(&str, &Path, &[LlmRule], &dyn LlmProvider) -> Result<LlmReview>` | `llm_upgrade` | Ask a model for improvements of a skill; checks the answer, writes nothing |

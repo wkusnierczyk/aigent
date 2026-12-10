@@ -4,16 +4,16 @@
 //! description similarity, and token budget overruns. Uses diagnostic codes
 //! C001–C003.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::diagnostics::{Diagnostic, Severity, C001, C002, C003};
 use crate::prompt::{estimate_tokens, SkillEntry};
 
 /// Default similarity threshold for description overlap detection.
 ///
-/// Two skills with a Jaccard similarity above this threshold are flagged
-/// as potentially conflicting. This is a heuristic value — use
-/// `--similarity-threshold` to adjust.
+/// Two skills with a Jaccard similarity at or above this threshold are flagged
+/// as potentially conflicting. This is a heuristic value; library callers can
+/// choose another with [`detect_conflicts_with_threshold`].
 const DEFAULT_SIMILARITY_THRESHOLD: f64 = 0.7;
 
 /// Token budget warning threshold.
@@ -21,12 +21,23 @@ const DEFAULT_SIMILARITY_THRESHOLD: f64 = 0.7;
 /// Total estimated token usage above this threshold triggers a C003 warning.
 const TOKEN_BUDGET_THRESHOLD: usize = 4000;
 
+/// The most description overlaps (C002) reported one by one.
+///
+/// A collection in which many skills share a description has a finding for
+/// every pair of them; the rest are counted in one closing C002 diagnostic.
+pub const MAX_OVERLAP_FINDINGS: usize = 50;
+
 /// Detect conflicts across a collection of skills.
 ///
 /// Runs three checks:
-/// - C001: Name collisions (same name in different locations)
-/// - C002: Description similarity above threshold
+/// - C001: Name collisions (same name in different locations), one finding for
+///   each name, with the locations
+/// - C002: Description similarity above threshold, at most
+///   [`MAX_OVERLAP_FINDINGS`] pairs and a count of the rest
 /// - C003: Total token budget exceeded
+///
+/// Entries with the same `location` are one skill: a folder given twice does not
+/// collide with itself.
 ///
 /// # Arguments
 ///
@@ -49,78 +60,241 @@ pub fn detect_conflicts_with_threshold(
     entries: &[SkillEntry],
     similarity_threshold: f64,
 ) -> Vec<Diagnostic> {
+    // A skill listed twice is still one skill.
+    let mut seen: HashSet<&str> = HashSet::new();
+    let entries: Vec<&SkillEntry> = entries
+        .iter()
+        .filter(|e| seen.insert(e.location.as_str()))
+        .collect();
+
     let mut diags = Vec::new();
-    diags.extend(check_name_collisions(entries));
-    diags.extend(check_description_similarity(entries, similarity_threshold));
-    diags.extend(check_token_budget(entries));
+    diags.extend(check_name_collisions(&entries));
+    diags.extend(check_description_similarity(&entries, similarity_threshold));
+    diags.extend(check_token_budget(&entries));
     diags
 }
 
 /// C001: Check for name collisions across skill directories.
-fn check_name_collisions(entries: &[SkillEntry]) -> Vec<Diagnostic> {
-    let mut diags = Vec::new();
-    let mut seen: HashSet<&str> = HashSet::new();
-
+///
+/// One diagnostic for each name that several skills have, in the order of the
+/// names, with the locations in the order given.
+fn check_name_collisions(entries: &[&SkillEntry]) -> Vec<Diagnostic> {
+    let mut locations: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for entry in entries {
-        if !seen.insert(&entry.name) {
-            diags.push(
-                Diagnostic::new(
-                    Severity::Warning,
-                    C001,
-                    format!(
-                        "name collision: '{}' appears in multiple locations",
-                        entry.name
-                    ),
-                )
-                .with_field("name")
-                .with_suggestion("Rename one of the conflicting skills"),
-            );
-        }
+        locations
+            .entry(entry.name.as_str())
+            .or_default()
+            .push(entry.location.as_str());
     }
 
-    diags
+    locations
+        .into_iter()
+        .filter(|(_, places)| places.len() > 1)
+        .map(|(name, places)| {
+            Diagnostic::new(
+                Severity::Warning,
+                C001,
+                format!(
+                    "name collision: '{name}' appears in {} locations: {}",
+                    places.len(),
+                    places.join(", ")
+                ),
+            )
+            .with_field("name")
+            .with_suggestion("Rename one of the conflicting skills")
+        })
+        .collect()
 }
 
 /// C002: Check for description similarity between skills.
 ///
 /// Uses Jaccard similarity (word overlap ratio) to detect skills that
-/// might trigger on the same queries. Pre-tokenizes descriptions once
-/// before the O(n^2) comparison loop to avoid repeated per-pair allocations.
-fn check_description_similarity(entries: &[SkillEntry], threshold: f64) -> Vec<Diagnostic> {
-    // Pre-tokenize once: O(n)
-    let token_sets: Vec<HashSet<String>> =
-        entries.iter().map(|e| tokenize(&e.description)).collect();
+/// might trigger on the same queries.
+///
+/// Comparing every pair costs time that grows with the square of the number of
+/// skills, so only pairs that can reach the threshold are compared:
+/// - Each description is turned once into a sorted list of word numbers, rare
+///   words first.
+/// - Two descriptions at or above the threshold share a word among the first few
+///   of each list (its *prefix*: all but the share of the list that the threshold
+///   requires to be common). An index from those words to the skills finds the
+///   candidates; a pair that shares no such word is never looked at.
+/// - A candidate whose sizes alone keep it under the threshold is dropped: the
+///   similarity of two sets is at most the smaller size over the larger.
+///
+/// The findings are those of comparing every pair, in the same order. At most
+/// [`MAX_OVERLAP_FINDINGS`] pairs are reported, followed by a count of the rest.
+fn check_description_similarity(entries: &[&SkillEntry], threshold: f64) -> Vec<Diagnostic> {
+    // Nothing is at or above a threshold that is not a number.
+    if threshold.is_nan() {
+        return Vec::new();
+    }
+    let token_sets = ranked_token_sets(entries);
+    let n = entries.len();
 
-    // Compare pairs: O(n^2) but no per-pair allocation
-    let mut diags = Vec::new();
-    for i in 0..entries.len() {
-        for j in (i + 1)..entries.len() {
-            let sim = jaccard_from_sets(&token_sets[i], &token_sets[j]);
-            if sim >= threshold {
-                diags.push(
-                    Diagnostic::new(
-                        Severity::Warning,
-                        C002,
-                        format!(
-                            "description overlap ({:.0}%): '{}' and '{}'",
-                            sim * 100.0,
-                            entries[i].name,
-                            entries[j].name,
-                        ),
-                    )
-                    .with_field("description")
-                    .with_suggestion("Differentiate descriptions to avoid activation conflicts"),
-                );
+    // Without a positive threshold every pair is a finding, and there is no prefix.
+    let every_pair = threshold <= 0.0;
+    let mut index: HashMap<u32, Vec<usize>> = HashMap::new();
+    if !every_pair {
+        for (i, set) in token_sets.iter().enumerate() {
+            for word in &set[..prefix_len(set.len(), threshold)] {
+                index.entry(*word).or_default().push(i);
             }
         }
+    }
+
+    let mut diags = Vec::new();
+    let mut not_shown = 0usize;
+    // `seen[j] == i + 1` once `j` is a candidate for `i`.
+    let mut seen = vec![0usize; n];
+    let mut candidates: Vec<usize> = Vec::new();
+    for i in 0..n {
+        let a = &token_sets[i];
+        candidates.clear();
+        if every_pair {
+            candidates.extend((i + 1)..n);
+        } else {
+            for word in &a[..prefix_len(a.len(), threshold)] {
+                for &j in index.get(word).map_or(&[][..], Vec::as_slice) {
+                    if j > i && seen[j] != i + 1 {
+                        seen[j] = i + 1;
+                        candidates.push(j);
+                    }
+                }
+            }
+            candidates.sort_unstable();
+        }
+        for &j in &candidates {
+            let b = &token_sets[j];
+            let (small, large) = if a.len() <= b.len() {
+                (a.len(), b.len())
+            } else {
+                (b.len(), a.len())
+            };
+            if large > 0 && (small as f64 / large as f64) < threshold {
+                continue;
+            }
+            let sim = jaccard_sorted(a, b);
+            if sim < threshold {
+                continue;
+            }
+            if diags.len() >= MAX_OVERLAP_FINDINGS {
+                not_shown += 1;
+                continue;
+            }
+            diags.push(
+                Diagnostic::new(
+                    Severity::Warning,
+                    C002,
+                    format!(
+                        "description overlap ({:.0}%): '{}' and '{}'",
+                        sim * 100.0,
+                        entries[i].name,
+                        entries[j].name,
+                    ),
+                )
+                .with_field("description")
+                .with_suggestion("Differentiate descriptions to avoid activation conflicts"),
+            );
+        }
+    }
+
+    if not_shown > 0 {
+        diags.push(
+            Diagnostic::new(
+                Severity::Warning,
+                C002,
+                format!(
+                    "description overlap: {not_shown} more pair(s) not shown \
+                     (the first {MAX_OVERLAP_FINDINGS} are listed)"
+                ),
+            )
+            .with_field("description")
+            .with_suggestion("Differentiate descriptions to avoid activation conflicts"),
+        );
     }
 
     diags
 }
 
+/// The words of each description as a sorted list of distinct numbers. A word's
+/// number is its rank by the number of descriptions that have it, rare words
+/// first, so that the start of a list holds the words that few others share.
+fn ranked_token_sets(entries: &[&SkillEntry]) -> Vec<Vec<u32>> {
+    let mut ids: HashMap<String, u32> = HashMap::new();
+    let mut frequency: Vec<u32> = Vec::new();
+    let sets: Vec<Vec<u32>> = entries
+        .iter()
+        .map(|e| {
+            tokenize(&e.description)
+                .into_iter()
+                .map(|word| {
+                    let next = frequency.len() as u32;
+                    let id = *ids.entry(word).or_insert(next);
+                    if id == next {
+                        frequency.push(0);
+                    }
+                    frequency[id as usize] += 1;
+                    id
+                })
+                .collect()
+        })
+        .collect();
+
+    let mut by_frequency: Vec<u32> = (0..frequency.len() as u32).collect();
+    by_frequency.sort_unstable_by_key(|id| (frequency[*id as usize], *id));
+    let mut rank = vec![0u32; frequency.len()];
+    for (position, id) in by_frequency.into_iter().enumerate() {
+        rank[id as usize] = position as u32;
+    }
+
+    sets.into_iter()
+        .map(|set| {
+            let mut ranks: Vec<u32> = set.into_iter().map(|id| rank[id as usize]).collect();
+            ranks.sort_unstable();
+            ranks
+        })
+        .collect()
+}
+
+/// How many of the first words of a list of `len` must be indexed, so that every
+/// list with a similarity of `threshold` or more shares one of them.
+///
+/// Such a pair has at least `ceil(threshold × len)` words in common, and the
+/// first of the common words (in the one order that all lists have) cannot come
+/// after that many others in either list. The small allowance keeps a product
+/// that is a whole number from being rounded up to the next one; a longer prefix
+/// is always safe.
+fn prefix_len(len: usize, threshold: f64) -> usize {
+    let required = (threshold * len as f64 - 1e-9).ceil().max(1.0) as usize;
+    (len + 1).saturating_sub(required).min(len)
+}
+
+/// Jaccard similarity of two sorted lists of distinct numbers. 0.0 if both are empty.
+fn jaccard_sorted(a: &[u32], b: &[u32]) -> f64 {
+    let (mut i, mut j, mut common) = (0, 0, 0usize);
+    while i < a.len() && j < b.len() {
+        match a[i].cmp(&b[j]) {
+            std::cmp::Ordering::Less => i += 1,
+            std::cmp::Ordering::Greater => j += 1,
+            std::cmp::Ordering::Equal => {
+                common += 1;
+                i += 1;
+                j += 1;
+            }
+        }
+    }
+    let union = a.len() + b.len() - common;
+    if union == 0 {
+        0.0
+    } else {
+        common as f64 / union as f64
+    }
+}
+
 /// C003: Check total token budget across all skills.
-fn check_token_budget(entries: &[SkillEntry]) -> Vec<Diagnostic> {
-    let total: usize = entries.iter().map(estimate_entry_tokens).sum();
+fn check_token_budget(entries: &[&SkillEntry]) -> Vec<Diagnostic> {
+    let total: usize = entries.iter().map(|e| estimate_entry_tokens(e)).sum();
 
     if total > TOKEN_BUDGET_THRESHOLD {
         vec![
@@ -162,9 +336,11 @@ fn tokenize(s: &str) -> HashSet<String> {
         .collect()
 }
 
-/// Compute Jaccard similarity between two pre-tokenized sets.
+/// Compute Jaccard similarity between two pre-tokenized sets (the plain form that
+/// the tests compare [`jaccard_sorted`] with).
 ///
 /// Returns 0.0 if both sets are empty.
+#[cfg(test)]
 fn jaccard_from_sets(a: &HashSet<String>, b: &HashSet<String>) -> f64 {
     let intersection = a.intersection(b).count();
     let union = a.union(b).count();
@@ -201,15 +377,138 @@ mod tests {
 
     #[test]
     fn c001_duplicate_names() {
-        let entries = vec![
+        let mut entries = vec![
             make_entry("my-skill", "First skill"),
             make_entry("my-skill", "Second skill"),
         ];
+        entries[1].location = "other/my-skill".to_string();
         let diags = detect_conflicts(&entries);
         assert!(
             diags.iter().any(|d| d.code == C001),
             "expected C001 for duplicate names, got: {diags:?}",
         );
+    }
+
+    #[test]
+    fn c001_names_the_locations_once_for_each_name() {
+        let mut entries = vec![
+            make_entry("my-skill", "First skill"),
+            make_entry("my-skill", "Second skill about other things entirely"),
+            make_entry("my-skill", "Third one, unlike the rest of them here"),
+        ];
+        entries[0].location = "a/my-skill/SKILL.md".to_string();
+        entries[1].location = "b/my-skill/SKILL.md".to_string();
+        entries[2].location = "c/my-skill/SKILL.md".to_string();
+        let diags = detect_conflicts(&entries);
+        let c001: Vec<_> = diags.iter().filter(|d| d.code == C001).collect();
+        assert_eq!(c001.len(), 1, "one finding for the name: {c001:?}");
+        assert_eq!(
+            c001[0].message,
+            "name collision: 'my-skill' appears in 3 locations: a/my-skill/SKILL.md, \
+             b/my-skill/SKILL.md, c/my-skill/SKILL.md"
+        );
+    }
+
+    #[test]
+    fn same_location_twice_is_one_skill() {
+        let entry = make_entry("my-skill", "Formats and lints source code files");
+        let diags = detect_conflicts(&[entry.clone(), entry]);
+        assert!(
+            diags.is_empty(),
+            "a skill does not conflict with itself: {diags:?}"
+        );
+    }
+
+    #[test]
+    fn c002_is_capped_with_a_count_of_the_rest() {
+        // 20 skills with one description: 190 pairs.
+        let entries: Vec<_> = (0..20)
+            .map(|i| make_entry(&format!("skill-{i}"), "Formats and lints source code"))
+            .collect();
+        let diags = detect_conflicts(&entries);
+        let c002: Vec<_> = diags.iter().filter(|d| d.code == C002).collect();
+        assert_eq!(c002.len(), MAX_OVERLAP_FINDINGS + 1);
+        let rest = 190 - MAX_OVERLAP_FINDINGS;
+        assert_eq!(
+            c002[MAX_OVERLAP_FINDINGS].message,
+            format!(
+                "description overlap: {rest} more pair(s) not shown (the first \
+                 {MAX_OVERLAP_FINDINGS} are listed)"
+            )
+        );
+        assert!(c002[0].message.contains("'skill-0' and 'skill-1'"));
+    }
+
+    /// The pairs that comparing every pair in full finds, as the messages say them.
+    fn plain_overlaps(entries: &[SkillEntry], threshold: f64) -> Vec<String> {
+        let mut found = Vec::new();
+        for i in 0..entries.len() {
+            for j in (i + 1)..entries.len() {
+                let sim = jaccard_similarity(&entries[i].description, &entries[j].description);
+                if sim >= threshold {
+                    found.push(format!(
+                        "description overlap ({:.0}%): '{}' and '{}'",
+                        sim * 100.0,
+                        entries[i].name,
+                        entries[j].name
+                    ));
+                }
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn c002_finds_what_comparing_every_pair_finds() {
+        // Descriptions of many sizes that share words, some of them empty. The
+        // numbers come from a fixed sequence, so the test is the same on every run.
+        let words: Vec<String> = (0..12).map(|i| format!("w{i}")).collect();
+        let mut state = 12345u64;
+        let mut next = |below: u64| {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 33) % below
+        };
+        let entries: Vec<SkillEntry> = (0..40)
+            .map(|i| {
+                let size = next(9) as usize;
+                let start = next(4) as usize;
+                let description = words[start..start + size].join(" ");
+                make_entry(&format!("s{i}"), &description)
+            })
+            .collect();
+        let refs: Vec<&SkillEntry> = entries.iter().collect();
+        for threshold in [-1.0, 0.0, 0.1, 0.3, 0.5, 0.6, 0.7, 0.75, 0.9, 1.0, 1.5] {
+            let expected = plain_overlaps(&entries, threshold);
+            let found: Vec<String> = check_description_similarity(&refs, threshold)
+                .into_iter()
+                .map(|d| d.message)
+                .collect();
+            let shown = expected.len().min(MAX_OVERLAP_FINDINGS);
+            assert_eq!(found[..shown], expected[..shown], "threshold {threshold}");
+            let rest = expected.len() - shown;
+            assert_eq!(
+                found.len(),
+                shown + usize::from(rest > 0),
+                "threshold {threshold}"
+            );
+            if rest > 0 {
+                assert!(found[shown].contains(&format!("{rest} more pair(s)")));
+            }
+        }
+        assert!(check_description_similarity(&refs, f64::NAN).is_empty());
+    }
+
+    #[test]
+    fn prefix_is_never_too_short() {
+        // 0.7 × 10 is a little more than 7 in floating point: 7 words are required.
+        assert_eq!(prefix_len(10, 0.7), 4);
+        assert_eq!(prefix_len(8, 0.7), 3);
+        assert_eq!(prefix_len(0, 0.7), 0);
+        assert_eq!(prefix_len(5, 1.0), 1);
+        assert_eq!(prefix_len(5, 2.0), 0);
+        assert_eq!(prefix_len(5, 0.01), 5);
     }
 
     #[test]

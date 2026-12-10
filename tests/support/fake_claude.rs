@@ -11,6 +11,8 @@
 //! - `noise`: first fill standard error with more than a pipe holds.
 //! - `child`: start a process that does not end by itself and holds the output open. It writes to
 //!   the file `heartbeat` all the time.
+//! - `cost=<usd>`: the last event gives this as the cost of the trial, as the CLI does. The
+//!   recordings do not keep it.
 //! - `allowed`: let the tools run. The recordings were made without the settings that deny them, so
 //!   otherwise their results are replaced by a denial.
 //! - `plugin`, `rival`, `unloaded`: the skill is also loaded from a plugin, the copy of another run
@@ -103,6 +105,11 @@ fn answer(exe: &Path, dir: &Path, args: &[String]) {
             rival = format!(",\"{original}-0000000a\"");
         }
         *init = init.replacen('{', &format!("{{\"skills\":[\"{own}\"{rival}],"), 1);
+    }
+    if let (Some(cost), Some(result)) = (value("cost="), lines.last_mut()) {
+        if result.starts_with("{\"type\":\"result\"") {
+            *result = result.replacen('{', &format!("{{\"total_cost_usd\":{cost},"), 1);
+        }
     }
     if !has("allowed") {
         for line in lines.iter_mut().filter(|line| line.contains("\"tool_result\"")) {

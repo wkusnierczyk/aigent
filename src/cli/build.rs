@@ -1,6 +1,11 @@
 use std::path::PathBuf;
 
 pub(crate) fn run(skill_dirs: Vec<PathBuf>, output: PathBuf, name: Option<String>, validate: bool) {
+    // A path to a SKILL.md file names its folder, as in the other commands.
+    let skill_dirs: Vec<PathBuf> = skill_dirs
+        .iter()
+        .map(|p| super::resolve_skill_dir(p))
+        .collect();
     let dirs: Vec<&std::path::Path> = skill_dirs.iter().map(|p| p.as_path()).collect();
     let opts = aigent::AssembleOptions {
         output_dir: output,

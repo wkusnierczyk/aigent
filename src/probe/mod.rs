@@ -40,6 +40,15 @@
 //! [`ClaudeOptions::max_trials`](crate::probe::ClaudeOptions::max_trials) trials is refused,
 //! because the files decide that number.
 //!
+//! # A run that is stopped
+//!
+//! A run stops early when it is cancelled, when its first trials all fail the same way, and when
+//! [`GIVE_UP_IN_A_ROW`](crate::probe::GIVE_UP_IN_A_ROW) trials in a row are refused by the API
+//! with the same status (401, 403 or 429: no key, no access, or a usage limit). If a trial was
+//! decided by then, [`ClaudeProbe::run`](crate::probe::ClaudeProbe::run) still returns a report: it
+//! is marked [`ProbeReport::incomplete`](crate::probe::ProbeReport::incomplete) and holds the
+//! trials that had finished, because they were paid for.
+//!
 //! # What is left behind
 //!
 //! The copy is removed and `claude` ended when a run finishes, fails, panics or is cancelled
@@ -56,6 +65,7 @@ mod policy;
 mod process;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -64,7 +74,7 @@ use std::time::Duration;
 
 use crate::errors::{AigentError, Result};
 use crate::models::SkillProperties;
-use claude::{Failure, NoTrigger, Session, StreamParser, TrialOutcome};
+use claude::{Failure, NoTrigger, Session, StreamParser, Tokens, TrialOutcome};
 use install::{probe_error, Install};
 pub use process::catch_interrupt;
 
@@ -74,6 +84,14 @@ const TOOL_RAN: &str = "stopped because claude has run a tool that the model ask
 
 /// Number of trials that must fail the same way, with none decided, before a run gives up.
 const GIVE_UP_AFTER: usize = 3;
+
+/// Number of trials in a row that the API must refuse with the same status, one that does not go
+/// away by itself, before a run gives up, however many trials were decided before.
+pub const GIVE_UP_IN_A_ROW: usize = 5;
+
+/// The statuses of the API for which a run gives up: no valid key, no access, and a usage limit,
+/// which `claude` has waited for and tried again by itself before it reports it.
+const LASTING: [u64; 3] = [401, 403, 429];
 
 /// Number of trials that a run may have unless [`ClaudeOptions::max_trials`] says otherwise.
 pub const DEFAULT_MAX_TRIALS: usize = 1000;
@@ -107,6 +125,15 @@ pub struct ClaudeOptions {
     pub program: Option<PathBuf>,
     /// Stops the run when it becomes true. See [`catch_interrupt`].
     pub cancel: Option<&'static AtomicBool>,
+    /// Called after each trial that has finished, with their number so far and the number of
+    /// trials of the run, from the thread of the trial. Default: nothing.
+    pub progress: Option<fn(finished: usize, planned: usize)>,
+    /// Directory to keep the output of `claude` in, one file for each trial:
+    /// `<copy of the skill>-q<number of the query>-<n>.jsonl`. It is created if missing, and no
+    /// file there is replaced. The files hold the query, what the model answered, and what `claude`
+    /// says about the machine, such as paths and the names of tools and skills. Default: nothing
+    /// is kept.
+    pub keep_streams: Option<PathBuf>,
 }
 
 impl Default for ClaudeOptions {
@@ -121,6 +148,8 @@ impl Default for ClaudeOptions {
             project: None,
             program: None,
             cancel: None,
+            progress: None,
+            keep_streams: None,
         }
     }
 }
@@ -157,9 +186,68 @@ pub struct ProbeReport {
     pub undecided: Vec<QueryReport>,
     /// Counts over all queries.
     pub summary: ProbeSummary,
+    /// Whether the run was stopped before all its trials had finished. The rates are then those of
+    /// the trials that had, and queries that no trial was decided for are in `undecided`.
+    pub incomplete: bool,
+    /// Why the run was stopped, if it was.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<String>,
+    /// Number of trials of the run and of those that finished.
+    pub trials: TrialCount,
+    /// Tokens that `claude` reported, or `None` if it reported none in any trial.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage: Option<TokenUsage>,
+    /// Cost that `claude` reported, or `None` if it reported none in any trial.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cost: Option<Cost>,
     /// What the user should know about this run.
     #[serde(skip)]
     pub warnings: Vec<String>,
+}
+
+/// Number of trials of a run.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[non_exhaustive]
+pub struct TrialCount {
+    /// Queries times runs of each.
+    pub planned: usize,
+    /// Trials that ended with or without a decision. Fewer than `planned` if the run was stopped.
+    pub finished: usize,
+}
+
+/// Tokens that `claude` reported for the replies of the model, summed over the trials.
+///
+/// A trial is ended as soon as it is decided, so a reply that was still being written counts as far
+/// as it had come: the output tokens are a lower bound. A reply that an error of the API broke off,
+/// and that `claude` asked for again, counts as far as it was reported too. A request that failed
+/// before any reply reports no tokens and is not in it.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[non_exhaustive]
+pub struct TokenUsage {
+    /// Input tokens that were neither read from nor written to the cache.
+    pub input_tokens: u64,
+    /// Output tokens, as far as they were reported.
+    pub output_tokens: u64,
+    /// Input tokens written to the cache.
+    pub cache_creation_input_tokens: u64,
+    /// Input tokens read from the cache.
+    pub cache_read_input_tokens: u64,
+    /// Number of trials that reported tokens.
+    pub trials: usize,
+}
+
+/// Cost that `claude` reported, summed over the trials that reported one.
+///
+/// `claude` gives the cost when it finishes, and a trial is ended as soon as it is decided, so most
+/// trials report none: this is not the cost of the run. On a Claude plan it is what the usage would
+/// have cost through the API.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
+#[non_exhaustive]
+pub struct Cost {
+    /// US dollars.
+    pub usd: f64,
+    /// Number of trials that reported a cost.
+    pub trials: usize,
 }
 
 /// Result of one query.
@@ -188,6 +276,11 @@ pub struct QueryReport {
     /// Tools that the model called first instead of the skill, with the number of trials. `Skill`
     /// and `Read` stand for another skill and another file.
     pub other_tools: BTreeMap<String, usize>,
+    /// For `Skill` and `Read` in `other_tools`: the other skills and files, as the model named
+    /// them, with the number of trials.
+    pub other_targets: BTreeMap<String, BTreeMap<String, usize>>,
+    /// Number of trials in which the model answered without calling a tool.
+    pub no_tool_call: usize,
     /// What went wrong in the failed trials, each message once.
     pub errors: Vec<String>,
 }
@@ -306,6 +399,18 @@ impl ClaudeProbe {
         if let Some(project) = &options.project {
             install::check_project(project)?;
         }
+        let mut options = options;
+        if let Some(dir) = &options.keep_streams {
+            // Relative to where the run was started, wherever it is when a trial ends.
+            let dir = std::path::absolute(dir)?;
+            std::fs::create_dir_all(&dir).map_err(|e| {
+                let dir = dir.display();
+                probe_error(format!(
+                    "cannot create the directory for the streams, {dir}: {e}"
+                ))
+            })?;
+            options.keep_streams = Some(dir);
+        }
         policy::check_managed_settings()?;
         let program = match &options.program {
             // A path, unlike a bare name, would be taken from the directory of the trial.
@@ -372,10 +477,14 @@ impl ClaudeProbe {
     /// ([`check_queries`]), or if there are more trials than [`ClaudeOptions::max_trials`]. No
     /// trial has run then.
     ///
-    /// Returns [`AigentError::ProbeStopped`] if the run is cancelled, if the first trials all fail
-    /// the same way, for example because nobody is logged in, or if a tool has run in a trial
-    /// although every call is denied. The rest of the trials is not run then, and other skills would
-    /// meet the same problem.
+    /// Returns [`AigentError::ProbeStopped`] if a tool has run in a trial although every call is
+    /// denied, and if the run is stopped before any trial is decided: it is cancelled, its first
+    /// trials all fail the same way, for example because nobody is logged in, or
+    /// [`GIVE_UP_IN_A_ROW`] trials in a row are refused by the API with the same status. The rest
+    /// of the trials is not run then, and other skills would meet the same problem.
+    ///
+    /// A run that is stopped after a trial was decided is not an error: the report has
+    /// [`ProbeReport::incomplete`] set, and other skills would meet the same problem too.
     pub fn run(
         &self,
         skill_dir: &Path,
@@ -394,18 +503,28 @@ impl ClaudeProbe {
         }
         let project = self.options.project.as_deref();
         let install = Install::new(skill_dir, &props, eval_set, project)?;
-        let trials = self.run_trials(&install, queries)?;
-        Ok(self.report(&props, &install, queries, &trials))
+        let (trials, stopped) = self.run_trials(&install, queries)?;
+        let mut report = self.report(&props, &install, queries, &trials);
+        report.incomplete = stopped.is_some();
+        report.stopped = stopped;
+        Ok(report)
     }
 
-    /// Runs all trials and returns them with the index of their query.
-    fn run_trials(&self, install: &Install, queries: &[ProbeQuery]) -> Result<Vec<(usize, Trial)>> {
+    /// Runs all trials and returns those that finished, with the index of their query, and why the
+    /// run was stopped if it was and a trial had been decided by then.
+    fn run_trials(
+        &self,
+        install: &Install,
+        queries: &[ProbeQuery],
+    ) -> Result<(Vec<Finished>, Option<String>)> {
         // Each query once, then each query again: the first trials are then about different
         // queries, and if they all fail, the reason is not the query.
         let rounds = (0..self.options.runs).flat_map(|_| 0..queries.len());
         let waiting: Mutex<VecDeque<usize>> = Mutex::new(rounds.collect());
         let done = Mutex::new(Vec::new());
         let gave_up = OnceLock::new();
+        let tool_ran = AtomicBool::new(false);
+        let planned = self.trials(queries.len());
         let interrupted = || {
             let cancel = self.options.cancel;
             cancel.is_some_and(|flag| flag.load(Ordering::SeqCst))
@@ -417,20 +536,33 @@ impl ClaudeProbe {
                 // Not in the condition of a loop, which would hold the lock during the trial.
                 let next = lock(&waiting).pop_front();
                 let Some(index) = next else { break };
-                let Some(trial) = self.trial(install, &queries[index].query, &cancelled) else {
+                let Some(trial) = self.trial(install, index, &queries[index].query, &cancelled)
+                else {
                     break;
                 };
                 if trial.tool_ran {
+                    tool_ran.store(true, Ordering::SeqCst);
                     let _ = gave_up.set(TOOL_RAN.to_string());
                 }
                 let mut done = lock(&done);
                 done.push((index, trial));
-                let failure = common_failure(&done);
-                if let Some(message) = failure.filter(|_| !lock(&waiting).is_empty()) {
+                if let Some(progress) = self.options.progress {
+                    progress(done.len(), planned);
+                }
+                let so_far = format!("stopped after {} of {planned} trials", done.len());
+                let more_to_start = !lock(&waiting).is_empty();
+                if let Some(message) = common_failure(&done).filter(|_| more_to_start) {
                     let _ = gave_up.set(format!(
-                        "stopped after {} of {} trials, which all failed the same way: {message}",
-                        done.len(),
-                        self.trials(queries.len()),
+                        "{so_far}, which all failed the same way: {message}"
+                    ));
+                } else if done.len() == planned {
+                    // Nothing is left to stop.
+                } else if let Some((status, message)) = lasting_failure(&done) {
+                    // Also when every trial has started: those that still run may take their
+                    // whole time limit, and would be refused as well.
+                    let _ = gave_up.set(format!(
+                        "{so_far}: the last {GIVE_UP_IN_A_ROW} were all refused by the API with \
+                         status {status}: {message}"
                     ));
                 }
             }
@@ -442,17 +574,32 @@ impl ClaudeProbe {
             }
         });
 
-        if let Some(message) = gave_up.into_inner() {
-            return Err(AigentError::ProbeStopped { message });
+        let done = done.into_inner().unwrap_or_else(PoisonError::into_inner);
+        let gave_up = gave_up.into_inner();
+        // A signal that comes when everything is done has stopped nothing.
+        let cut_short = interrupted() && done.len() < planned;
+        let decided = |(_, trial): &(usize, Trial)| trial.outcome.triggered().is_some();
+        // What a run has found is of no use if its tools were not kept from running.
+        let keep = !tool_ran.into_inner() && done.iter().any(decided);
+        match gave_up {
+            Some(message) if !keep => Err(AigentError::ProbeStopped { message }),
+            None if cut_short && !keep => Err(stopped_by_user()),
+            None if cut_short => {
+                let so_far = format!("interrupted after {} of {planned} trials", done.len());
+                Ok((done, Some(so_far)))
+            }
+            stopped => Ok((done, stopped)),
         }
-        if interrupted() {
-            return Err(stopped_by_user());
-        }
-        Ok(done.into_inner().unwrap_or_else(PoisonError::into_inner))
     }
 
-    /// Runs one trial. Returns `None` if it was cancelled.
-    fn trial(&self, install: &Install, query: &str, cancelled: &dyn Fn() -> bool) -> Option<Trial> {
+    /// Runs one trial of the query with this index. Returns `None` if it was cancelled.
+    fn trial(
+        &self,
+        install: &Install,
+        index: usize,
+        query: &str,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Option<Trial> {
         let mut command = Command::new(&self.program);
         command
             .args(["-p", "--output-format", "stream-json", "--verbose"])
@@ -471,9 +618,29 @@ impl ClaudeProbe {
             .env_remove("CLAUDECODE");
 
         let mut parser = StreamParser::new(&install.name);
+        let mut tokens = None;
+        let mut stream = self.options.keep_streams.as_ref().map(|_| Vec::new());
         let end = process::run(&mut command, self.options.timeout, cancelled, |line| {
-            parser.push_line(line).is_some() || parser.tool_ran()
+            if let Some(stream) = &mut stream {
+                stream.extend_from_slice(line);
+                if !line.ends_with(b"\n") {
+                    stream.push(b'\n');
+                }
+            }
+            // What comes after the decision depends on how fast `claude` was ended.
+            let decided = parser.push_line(line).is_some();
+            if decided && tokens.is_none() {
+                tokens = Some(parser.tokens());
+            }
+            decided || parser.tool_ran()
         });
+        let stream_error = match (&self.options.keep_streams, &stream) {
+            (Some(dir), Some(stream)) if !stream.is_empty() => {
+                let name = format!("{}-q{}", install.name, index + 1);
+                keep_stream(dir, &name, stream).err()
+            }
+            _ => None,
+        };
         let mut details = String::new();
         let timed_out = match end {
             Ok(process::End::Cancelled) => return None,
@@ -497,6 +664,9 @@ impl ClaudeProbe {
                     session: Session::default(),
                     not_understood: 0,
                     tool_ran: false,
+                    tokens: None,
+                    cost: None,
+                    stream_error: None,
                 });
             }
         };
@@ -504,6 +674,8 @@ impl ClaudeProbe {
         let session = parser.take_session();
         let not_understood = parser.malformed_lines() + parser.unknown_events();
         let tool_ran = parser.tool_ran();
+        let tokens = tokens.unwrap_or_else(|| parser.tokens());
+        let cost = parser.cost();
         let outcome = if timed_out {
             TrialOutcome::TimedOut
         } else {
@@ -526,6 +698,9 @@ impl ClaudeProbe {
             session,
             not_understood,
             tool_ran,
+            tokens,
+            cost,
+            stream_error,
         })
     }
 
@@ -544,6 +719,14 @@ impl ClaudeProbe {
             results: Vec::new(),
             undecided: Vec::new(),
             summary: ProbeSummary::default(),
+            incomplete: false,
+            stopped: None,
+            trials: TrialCount {
+                planned: self.trials(queries.len()),
+                finished: trials.len(),
+            },
+            usage: token_usage(trials),
+            cost: cost(trials),
             warnings: warnings(props, install, trials),
         };
         for (index, query) in queries.iter().enumerate() {
@@ -566,6 +749,9 @@ impl ClaudeProbe {
     }
 }
 
+/// A trial that has finished, with the index of its query.
+type Finished = (usize, Trial);
+
 /// What came out of one trial.
 #[derive(Debug)]
 struct Trial {
@@ -577,6 +763,12 @@ struct Trial {
     not_understood: usize,
     /// The output shows that a tool has run, which should be impossible.
     tool_ran: bool,
+    /// Tokens of the replies up to the decision, if `claude` reported any.
+    tokens: Option<Tokens>,
+    /// Cost of the trial, if `claude` reported it.
+    cost: Option<f64>,
+    /// Why the output of `claude` was not kept, although that was asked for.
+    stream_error: Option<String>,
 }
 
 impl Trial {
@@ -615,6 +807,62 @@ fn common_failure(trials: &[(usize, Trial)]) -> Option<&str> {
         .flatten()
 }
 
+/// The status and the message of the last trial if the last [`GIVE_UP_IN_A_ROW`] trials were all
+/// refused by the API with that status, and it is one that does not go away by itself.
+fn lasting_failure(trials: &[(usize, Trial)]) -> Option<(u64, &str)> {
+    let status = |(_, trial): &(usize, Trial)| match &trial.outcome {
+        TrialOutcome::Failed(Failure::Reported { status, .. }) => *status,
+        _ => None,
+    };
+    let last = trials.len().checked_sub(GIVE_UP_IN_A_ROW)?;
+    let last = &trials[last..];
+    let common = status(last.first()?).filter(|status| LASTING.contains(status))?;
+    let all = last.iter().all(|trial| status(trial) == Some(common));
+    let message = trials.last()?.1.message.as_deref()?;
+    all.then_some((common, message))
+}
+
+/// Sums the tokens of the trials that reported any.
+fn token_usage(trials: &[(usize, Trial)]) -> Option<TokenUsage> {
+    let mut usage = TokenUsage::default();
+    for tokens in trials.iter().filter_map(|(_, trial)| trial.tokens) {
+        usage.input_tokens += tokens.input;
+        usage.output_tokens += tokens.output;
+        usage.cache_creation_input_tokens += tokens.cache_creation;
+        usage.cache_read_input_tokens += tokens.cache_read;
+        usage.trials += 1;
+    }
+    (usage.trials > 0).then_some(usage)
+}
+
+/// Sums the cost of the trials that reported one.
+fn cost(trials: &[(usize, Trial)]) -> Option<Cost> {
+    let costs: Vec<f64> = trials.iter().filter_map(|(_, trial)| trial.cost).collect();
+    (!costs.is_empty()).then(|| Cost {
+        usd: costs.iter().sum(),
+        trials: costs.len(),
+    })
+}
+
+/// Writes the output of one trial to a new file `<name>-<n>.jsonl` in the directory, with the first
+/// `n` that is free.
+fn keep_stream(dir: &Path, name: &str, stream: &[u8]) -> std::result::Result<(), String> {
+    for n in 1..=DEFAULT_MAX_TRIALS * 10 {
+        let path = dir.join(format!("{name}-{n}.jsonl"));
+        // Never through a link, and never over a file that is there.
+        match std::fs::File::create_new(&path) {
+            Ok(mut file) => {
+                return file
+                    .write_all(stream)
+                    .map_err(|e| format!("{}: {e}", path.display()));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        }
+    }
+    Err(format!("{}: too many files of {name}", dir.display()))
+}
+
 fn query_report<'a>(
     query: &ProbeQuery,
     trials: impl Iterator<Item = &'a Trial>,
@@ -628,9 +876,13 @@ fn query_report<'a>(
     for trial in trials {
         match &trial.outcome {
             TrialOutcome::Triggered => report.triggers += 1,
-            TrialOutcome::NotTriggered(NoTrigger::NoToolCall) => {}
-            TrialOutcome::NotTriggered(NoTrigger::OtherToolFirst(tool)) => {
+            TrialOutcome::NotTriggered(NoTrigger::NoToolCall) => report.no_tool_call += 1,
+            TrialOutcome::NotTriggered(NoTrigger::OtherToolFirst { tool, target }) => {
                 *report.other_tools.entry(tool.clone()).or_default() += 1;
+                if let Some(target) = target {
+                    let targets = report.other_targets.entry(tool.clone()).or_default();
+                    *targets.entry(target.clone()).or_default() += 1;
+                }
             }
             TrialOutcome::TimedOut => report.timed_out += 1,
             TrialOutcome::Failed(_) => {
@@ -677,6 +929,14 @@ fn warnings(props: &SkillProperties, install: &Install, trials: &[(usize, Trial)
             "{what} '{skill}'; a call to that one counts as another skill, so the rates may be too \
              low"
         ));
+    }
+
+    let not_kept: BTreeSet<&String> = trials
+        .iter()
+        .filter_map(|(_, trial)| trial.stream_error.as_ref())
+        .collect();
+    for error in not_kept {
+        warnings.push(format!("cannot keep the output of claude: {error}"));
     }
 
     let not_understood: usize = trials.iter().map(|(_, t)| t.not_understood).sum();
@@ -808,11 +1068,22 @@ pub fn format_report(report: &ProbeReport) -> String {
         summary.total + summary.undecided,
         measured_with(report),
     ));
+    for line in spent(report) {
+        out.push_str(&format!("{line}\n"));
+    }
     if summary.undecided > 0 {
+        let why = if report.incomplete {
+            "no trial was decided before the run stopped"
+        } else {
+            "every trial failed or timed out"
+        };
         out.push_str(&format!(
-            "{} undecided: every trial failed or timed out, so these queries neither pass nor fail\n",
+            "{} undecided: {why}, so these queries neither pass nor fail\n",
             summary.undecided
         ));
+    }
+    if let Some(stopped) = incomplete(report) {
+        out.push_str(&format!("{stopped}\n"));
     }
     out
 }
@@ -831,6 +1102,9 @@ pub fn format_rate(report: &ProbeReport) -> String {
                 "{rate:.2} (the model called the skill in {} of {} trials)",
                 result.triggers, result.runs
             ),
+            None if report.incomplete => {
+                "unknown: no trial was decided before the run stopped".to_string()
+            }
             None => "unknown: every trial failed or timed out".to_string(),
         };
         out.push_str(&format!(
@@ -842,18 +1116,78 @@ pub fn format_rate(report: &ProbeReport) -> String {
         }
     }
     out.push_str(&format!("Measured:     {}\n", measured_with(report)));
+    for line in spent(report) {
+        out.push_str(&format!("              {line}\n"));
+    }
+    if let Some(stopped) = incomplete(report) {
+        out.push_str(&format!("{stopped}\n"));
+    }
     out
+}
+
+/// The line that says that a report does not have all its trials, and why.
+fn incomplete(report: &ProbeReport) -> Option<String> {
+    let why = report.stopped.as_deref().unwrap_or("stopped");
+    report.incomplete.then(|| {
+        one_line(&format!(
+            "INCOMPLETE: {why}. The rates are those of the {} trials that finished.",
+            report.trials.finished
+        ))
+    })
+}
+
+/// What `claude` reported as tokens and cost, a line each, and nothing where it reported none.
+fn spent(report: &ProbeReport) -> Vec<String> {
+    let of = |trials: usize| format!("claude reported for {trials} of {}", report.trials.finished);
+    let mut lines = Vec::new();
+    if let Some(usage) = &report.usage {
+        lines.push(format!(
+            "tokens: {} input, {} cache write, {} cache read, {} output ({} trials, up to their \
+             decision)",
+            usage.input_tokens,
+            usage.cache_creation_input_tokens,
+            usage.cache_read_input_tokens,
+            usage.output_tokens,
+            of(usage.trials),
+        ));
+    }
+    if let Some(cost) = &report.cost {
+        // `claude` gives the cost when it finishes, and most trials are ended before that.
+        let rest = if cost.trials < report.trials.finished {
+            "; the others were ended before claude gave one"
+        } else {
+            ""
+        };
+        lines.push(format!(
+            "cost: ${:.4} ({} trials{rest})",
+            cost.usd,
+            of(cost.trials),
+        ));
+    }
+    lines
 }
 
 /// What happened in the trials that did not trigger.
 fn details(result: &QueryReport) -> Vec<String> {
     let mut details = Vec::new();
     if !result.other_tools.is_empty() {
-        let tools = result.other_tools.iter();
-        let tools: Vec<String> = tools
-            .map(|(tool, n)| format!("{} ({n})", one_line(tool)))
-            .collect();
+        let mut tools = Vec::new();
+        for (tool, n) in &result.other_tools {
+            // Each skill or file by its name, and what is left of the tool's trials without one.
+            let targets = result.other_targets.get(tool);
+            let mut unnamed = *n;
+            for (target, n) in targets.into_iter().flatten() {
+                tools.push(format!("{} '{}' ({n})", one_line(tool), one_line(target)));
+                unnamed = unnamed.saturating_sub(*n);
+            }
+            if unnamed > 0 {
+                tools.push(format!("{} ({unnamed})", one_line(tool)));
+            }
+        }
         details.push(format!("first tool instead: {}", tools.join(", ")));
+    }
+    if result.no_tool_call > 0 {
+        details.push(format!("answered without a tool: {}", result.no_tool_call));
     }
     if result.timed_out > 0 {
         details.push(format!("timed out: {}", result.timed_out));

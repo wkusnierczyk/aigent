@@ -7,10 +7,9 @@
 
 /// Says why JavaScript rejects the pattern, or `None` when nothing is certain.
 pub(super) fn find_fault(pattern: &str, flags: &str) -> Option<&'static str> {
-    if flags
-        .char_indices()
-        .any(|(i, f)| flags[i + f.len_utf8()..].contains(f))
-    {
+    // One pass: `flags` can be as long as a file may be.
+    let mut seen = std::collections::HashSet::new();
+    if !flags.chars().all(|f| seen.insert(f)) {
         return Some("a flag is given twice");
     }
     let unicode_sets = flags.contains('v');

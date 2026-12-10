@@ -65,6 +65,18 @@ impl Diagnostic {
         self
     }
 
+    /// The diagnostic for text output: the [`Display`](fmt::Display) line followed by the
+    /// code in brackets and, on a line of its own, the suggestion if there is one. Every
+    /// line starts with `indent`; control characters are shown as escapes.
+    #[must_use]
+    pub fn to_text(&self, indent: &str) -> String {
+        let mut text = format!("{indent}{self} [{}]", self.code);
+        if let Some(suggestion) = &self.suggestion {
+            text.push_str(&format!("\n{indent}  suggestion: {}", one_line(suggestion)));
+        }
+        text
+    }
+
     /// Returns `true` if this diagnostic is an error.
     #[must_use]
     pub fn is_error(&self) -> bool {
@@ -200,12 +212,22 @@ pub const E017: &str = "E017";
 /// Missing required field `description`.
 pub const E018: &str = "E018";
 
-// Warning codes (W001–W002)
+/// `license` field is not a string.
+pub const E019: &str = "E019";
+/// `allowed-tools` field is neither a string nor a list of strings.
+pub const E020: &str = "E020";
+
+// Warning codes (W001–W004)
 
 /// Unexpected metadata field.
 pub const W001: &str = "W001";
 /// Body exceeds 500 lines.
 pub const W002: &str = "W002";
+/// `allowed-tools` is a YAML list, which Claude Code reads and the Agent Skills
+/// specification does not allow (`standard` target only).
+pub const W003: &str = "W003";
+/// Name or description contains control characters.
+pub const W004: &str = "W004";
 
 // Structure validation codes (S001–S007)
 

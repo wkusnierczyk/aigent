@@ -435,24 +435,31 @@ impl Suite {
         }
     }
 
-    fn read_cases(&self) -> Vec<EvalCase> {
+    /// The cases that can be read, one at a time: a case is parsed when the caller
+    /// asks for it and dropped when the caller is done with it. Each file of a
+    /// case may expand to the whole YAML budget, so a suite is never held in
+    /// memory as a whole.
+    fn read_cases(&self) -> impl Iterator<Item = EvalCase> + '_ {
         self.cases
             .iter()
             .filter_map(|(dir, label)| read_case(dir, label.clone()).ok())
-            .collect()
     }
 
     /// True if there are prompts here, but nothing that shows they were written for
     /// `claude plugin eval`.
-    fn is_foreign(&self, cases: &[EvalCase]) -> bool {
-        // Cases in reserved folders are not among `cases`.
+    fn is_foreign(&self) -> bool {
+        // Stops at the first case that is marked.
+        let mut cases = self.read_cases().peekable();
+        let no_cases = cases.peek().is_none();
+        let any_marked = cases.any(|case| case.is_marked());
+        // Cases in reserved folders are not among the cases.
         let marked = |dir: &PathBuf| {
             let listing = Listing::read(dir);
             !listing.has("prompt.md")
                 || read_case(dir, String::new()).is_ok_and(|case| case.is_marked())
         };
-        !(cases.is_empty() && self.reserved.is_empty())
-            && !cases.iter().any(EvalCase::is_marked)
+        !(no_cases && self.reserved.is_empty())
+            && !any_marked
             && !self.reserved.iter().any(marked)
             // A folder with graders but no prompt, or a misnamed case.yaml.
             && !self.diags.iter().any(|d| d.code == T015)
@@ -632,8 +639,7 @@ fn validate_suite(dir: &Path, evals: &str, origin: Origin) -> Vec<Diagnostic> {
     }
     let mut suite = Suite::default();
     suite.scan(&evals_dir, evals, 0);
-    let cases = suite.read_cases();
-    if origin == Origin::Guessed && suite.is_foreign(&cases) {
+    if origin == Origin::Guessed && suite.is_foreign() {
         return vec![Diagnostic::new(
             Severity::Info,
             T022,
@@ -646,9 +652,15 @@ fn validate_suite(dir: &Path, evals: &str, origin: Origin) -> Vec<Diagnostic> {
         .with_suggestion("Run `aigent validate --evals` to check it anyway")];
     }
 
+    // One case at a time: only its name and its diagnostics are kept.
+    let mut folders = BTreeSet::new();
+    let mut case_diags = Vec::new();
+    for case in suite.read_cases() {
+        folders.insert(case.folder_name());
+        case_diags.extend(validate_case(&case));
+    }
     let mut diags = suite.diags;
-    let folders: BTreeSet<String> = cases.iter().map(EvalCase::folder_name).collect();
-    diags.extend(cases.iter().flat_map(validate_case));
+    diags.extend(case_diags);
     diags.extend(legacy::check(dir, &evals_dir, evals, &folders));
     diags
 }
