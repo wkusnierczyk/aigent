@@ -696,7 +696,7 @@ mod tests {
     #[test]
     fn export_does_not_write_a_file_too_large_to_read() {
         // Pretty JSON takes more room than YAML.
-        let item = "- {input: a, should_match: true}\n";
+        let item = "- input: a\n  should_match: true\n";
         let (parent, dir) = make_skill(Some(&format!("queries:\n{}", item.repeat(20_000))));
         let existing = write_set(parent.path(), "keep");
         let missing = parent.path().join("missing.json");
