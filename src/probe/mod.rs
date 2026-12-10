@@ -10,7 +10,7 @@
 //! model calls decides: the skill, or anything else. `claude` is ended as soon as the trial is
 //! decided. The tools that the model asks for are denied, so they do not run even if `claude` goes
 //! on for a moment: a hook in its settings for the trial does that. Managed settings of an organization
-//! can turn such hooks off. [`ClaudeProbe::new`] refuses to work where it finds that, and a run
+//! can turn such hooks off. Creating a `ClaudeProbe` fails where it finds that, and a run
 //! stops if the output of `claude` shows that a tool has run.
 //!
 //! ```rust,no_run
