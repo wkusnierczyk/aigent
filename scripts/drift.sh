@@ -86,6 +86,9 @@ jq -rn \
   def clean: gsub("[^A-Za-z0-9._-]"; "?") | .[0:64];
   def name: "`" + clean + "`";
   def codes: if length == 0 then "none" else map(clean) | join(", ") end;
+  # Codes in $left that are not matched one to one by codes in $right.
+  def unmatched($left; $right):
+    reduce $right[] as $code ($left; index($code) as $i | if $i == null then . else del(.[$i]) end);
   def sha: if test("^[0-9a-f]{40}$") then .[0:12] else "unknown" end;
 
   ($exp[0].excluded // {} | keys) as $excluded
@@ -118,8 +121,8 @@ jq -rn \
     (if ($changed | length) > 0 then
        "## Changed diagnostics\n",
        ($changed[] as $k
-        | ([$now[$k][] | select(. as $c | $snap[$k] | index($c) | not) | "+" + clean]
-           + [$snap[$k][] | select(. as $c | $now[$k] | index($c) | not) | "-" + clean]) as $d
+        | ([unmatched($now[$k]; $snap[$k])[] | "+" + clean]
+           + [unmatched($snap[$k]; $now[$k])[] | "-" + clean]) as $d
         | "- \($k | name): \($d | join(" "))"),
        "" else empty end),
     (if ($lic | length) > 0 then

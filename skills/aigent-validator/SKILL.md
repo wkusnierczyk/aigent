@@ -42,7 +42,8 @@ aigent validate --evals <skill-directory>
 
 This reports problems in `prompt.md`, `case.yaml` and `graders/` before an
 eval run does. When the plugin's hook is active, it runs this command after
-you edit a file under a skill's `evals/` folder. `aigent check` and
+you edit a file under a skill's `evals/` folder, and shows you any errors it
+finds so you can fix them. `aigent check` and
 `aigent validate-plugin` check the cases too.
 
 Validation reads files only. To measure whether Claude really triggers a skill, `aigent test
