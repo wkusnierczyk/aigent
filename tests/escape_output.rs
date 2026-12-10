@@ -327,6 +327,32 @@ fn a_closed_pipe_ends_the_run_quietly() {
     assert_eq!(output.status.code(), Some(141), "{stderr}");
 }
 
+/// Only a reader that has gone is kept quiet: an output that cannot take more is an error to see.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_full_output_is_still_reported() {
+    let parent = tempdir().unwrap();
+    let good = skill(
+        parent.path(),
+        "good",
+        "name: good\ndescription: Does things",
+    );
+    let full = fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .unwrap();
+    let output = StdCommand::new(assert_cmd::cargo::cargo_bin!("aigent"))
+        .arg("prompt")
+        .arg(&good)
+        .stdout(full)
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("failed printing to stdout"), "{stderr}");
+    assert_eq!(output.status.code(), Some(101), "{stderr}");
+}
+
 #[cfg(unix)]
 mod folder_names {
     use super::*;
