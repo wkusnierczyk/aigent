@@ -25,6 +25,7 @@ src/
 ├── conflict.rs     # Conflict detection between skills
 ├── tester.rs       # Skill activation probing
 ├── test_runner.rs  # Fixture-based test runner
+├── probe/          # Model-backed trigger probe: claude.rs reads `claude -p` event streams
 ├── prompt.rs       # XML prompt generation
 ├── assembler.rs    # Skill assembly into plugins
 ├── builder/        # Skill builder: deterministic, llm, template, providers/ (anthropic, google, ollama, openai)
