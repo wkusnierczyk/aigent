@@ -946,6 +946,32 @@ mod tests {
     }
 
     #[test]
+    fn add_dirs_must_cover_every_input_file() {
+        for (dirs, covered) in [
+            ("files", true),
+            ("files/a, files/b", true),
+            ("files/a", false),
+            ("files/a, files/b/deep", false),
+        ] {
+            let config =
+                format!("schema_version: '1.1'\nname: c\ncontext:\n  add_dirs: [{dirs}]\n");
+            let found = suite(&[
+                ("c/prompt.md", PROMPT),
+                ("c/graders/a.md", GRADER),
+                ("c/case.yaml", &config),
+                ("c/files/a/x.csv", "1\n"),
+                ("c/files/b/y.csv", "1\n"),
+                ("c/files/b/deep/z.csv", "1\n"),
+            ]);
+            assert_eq!(
+                !found.contains(&"T010W".to_string()),
+                covered,
+                "{dirs}: {found:?}"
+            );
+        }
+    }
+
+    #[test]
     fn input_files() {
         let with_files = |config: &str| {
             suite(&[
