@@ -16,6 +16,15 @@ pub(crate) fn run(
         minimal,
         ..Default::default()
     };
+    // Interactive mode is deterministic; otherwise say where the purpose is sent.
+    if !interactive {
+        if let Some(provider) = aigent::llm::resolve_provider(no_llm) {
+            eprintln!(
+                "Using {} to write the skill: the purpose is sent to it",
+                provider.label()
+            );
+        }
+    }
     let result = if interactive {
         let mut stdin = std::io::stdin().lock();
         aigent::interactive_build(&spec, &mut stdin)
