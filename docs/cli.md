@@ -1245,7 +1245,7 @@ the same way (nobody is logged in, the model does not exist), the run stops and 
 the message of `claude`. It also stops when five trials in a row are refused by the API
 with the same status 401, 403 or 429 (no valid key, no access, a usage limit), however
 many trials were decided before: `claude` has waited and tried again by itself by then,
-and further trials would fail the same way.
+and further trials would fail the same way. Trials that are still running then are ended.
 
 `min_score` and `strength` in `tests.yml` are about word overlap and are ignored.
 
@@ -1263,8 +1263,9 @@ and further trials would fail the same way.
   run. If no trial was decided, there is only the message.
 - **Tokens.** `claude` reports the tokens of each reply, and the report sums them: input,
   written to and read from the cache, and output. A trial is ended as soon as it is
-  decided, so the output tokens are those reported up to then, a lower bound. Requests
-  that `claude` repeated after an API error are not in it.
+  decided, so the output tokens are those reported up to then, a lower bound. A reply
+  that an API error broke off counts as far as it was reported, next to the one `claude`
+  then asked for again; a request that failed before any reply reports no tokens.
 - **Cost.** `claude` gives the cost of a session when it finishes, and most trials are
   ended before that. So the report shows the cost only of the trials that reported one,
   with their number: it is not the cost of the run. On a Claude plan it is what the usage

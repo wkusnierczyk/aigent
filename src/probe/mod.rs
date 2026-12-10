@@ -215,8 +215,9 @@ pub struct TrialCount {
 /// Tokens that `claude` reported for the replies of the model, summed over the trials.
 ///
 /// A trial is ended as soon as it is decided, so a reply that was still being written counts as far
-/// as it had come: the output tokens are a lower bound. Requests that `claude` repeated after an
-/// error of the API are not in it.
+/// as it had come: the output tokens are a lower bound. A reply that an error of the API broke off,
+/// and that `claude` asked for again, counts as far as it was reported too. A request that failed
+/// before any reply reports no tokens and is not in it.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[non_exhaustive]
 pub struct TokenUsage {
@@ -545,15 +546,17 @@ impl ClaudeProbe {
                 if let Some(progress) = self.options.progress {
                     progress(done.len(), planned);
                 }
-                if lock(&waiting).is_empty() {
-                    continue;
-                }
                 let so_far = format!("stopped after {} of {planned} trials", done.len());
-                if let Some(message) = common_failure(&done) {
+                let more_to_start = !lock(&waiting).is_empty();
+                if let Some(message) = common_failure(&done).filter(|_| more_to_start) {
                     let _ = gave_up.set(format!(
                         "{so_far}, which all failed the same way: {message}"
                     ));
+                } else if done.len() == planned {
+                    // Nothing is left to stop.
                 } else if let Some((status, message)) = lasting_failure(&done) {
+                    // Also when every trial has started: those that still run may take their
+                    // whole time limit, and would be refused as well.
                     let _ = gave_up.set(format!(
                         "{so_far}: the last {GIVE_UP_IN_A_ROW} were all refused by the API with \
                          status {status}: {message}"

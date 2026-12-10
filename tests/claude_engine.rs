@@ -1379,6 +1379,21 @@ fn a_run_gives_up_when_the_api_goes_on_refusing() {
     assert_eq!(report["results"][0]["triggers"], 1);
     assert_eq!(report["undecided"].as_array().unwrap().len(), 20);
 
+    // Also when every trial has started: the two that hang are not waited for.
+    let setup = Setup::new();
+    let texts: Vec<String> = (0..12).map(|n| format!("{n} stream=api-error")).collect();
+    let mut queries = vec![
+        ("first stream=skill", true),
+        ("x stream=hang", true),
+        ("y stream=hang", true),
+    ];
+    queries.extend(texts.iter().map(|text| (text.as_str(), false)));
+    let start = Instant::now();
+    let (code, _, err) = setup.test(&queries, &["--workers", "15", "--runs", "1"]);
+    assert_eq!(code, Some(1), "{err}");
+    assert!(err.contains("refused by the API with status 401"), "{err}");
+    assert!(start.elapsed() < Duration::from_secs(30), "{err}");
+
     // An overloaded API (529) may recover, so the run goes on.
     let setup = Setup::new();
     let texts: Vec<String> = (0..7)

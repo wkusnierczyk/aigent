@@ -907,6 +907,10 @@ mod tests {
         // The reply that was cut and the one that went on
         let resumed = decided("max-tokens-then-skill").tokens();
         assert_eq!(resumed, Some(tokens(2, 2)));
+        // A reply that an API error broke off was asked for and reported, so it counts next to
+        // the one that replaced it.
+        let repeated = decided("api-error-mid-text-retried").tokens();
+        assert_eq!(repeated, Some(tokens(2, 2)));
         // What the CLI writes itself is no reply, and it reports no tokens of its own.
         for name in ["api-error", "local-command"] {
             assert_eq!(decided(name).tokens(), None, "{name}");
