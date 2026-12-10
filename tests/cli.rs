@@ -1940,6 +1940,389 @@ fn watch_flag_without_feature_exits_with_message() {
         .stderr(predicate::str::contains("watch"));
 }
 
+// ── validate --watch (with the feature) ──────────────────────────
+
+/// Watch mode runs until it is interrupted. These tests end it with `AIGENT_WATCH_MAX_RUNS`
+/// (stop after that many passes, with the status of the last one), or stop the program
+/// themselves, and never wait longer than `LIMIT`.
+#[cfg(feature = "watch")]
+mod watch_mode {
+    use super::*;
+    use std::io::Read;
+    use std::process::{Child, Command as Process, Stdio};
+    use std::sync::{Arc, Mutex};
+    use std::thread::{sleep, JoinHandle};
+    use std::time::{Duration, Instant};
+
+    /// The line that ends each pass but the last.
+    const WATCHING: &str = "Watching for changes";
+    /// The longest a test waits for the program.
+    const LIMIT: Duration = Duration::from_secs(30);
+    /// Long enough for a change to be seen and a pass to follow it, if one is going to.
+    const SETTLE: Duration = Duration::from_millis(1500);
+
+    const GOOD: &str = "---\nname: my-skill\ndescription: Formats reports. Use when a report needs formatting.\n---\nBody.\n";
+    const UPPERCASE: &str = "---\nname: My-Skill\ndescription: Formats reports. Use when a report needs formatting.\n---\nBody.\n";
+    const NO_DESCRIPTION: &str = "---\nname: my-skill\n---\nBody.\n";
+
+    /// A running `aigent validate --watch`, with what it has written to stderr so far.
+    struct Watched {
+        child: Child,
+        stderr: Arc<Mutex<String>>,
+        reader: Option<JoinHandle<()>>,
+    }
+
+    impl Watched {
+        fn start(args: &[&str], max_runs: Option<u32>) -> Self {
+            let mut command = Process::new(assert_cmd::cargo::cargo_bin!("aigent"));
+            command
+                .arg("validate")
+                .arg("--watch")
+                .args(args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .env_remove("AIGENT_WATCH_MAX_RUNS");
+            if let Some(max) = max_runs {
+                command.env("AIGENT_WATCH_MAX_RUNS", max.to_string());
+            }
+            let mut child = command.spawn().unwrap();
+            let mut pipe = child.stderr.take().unwrap();
+            let stderr = Arc::new(Mutex::new(String::new()));
+            let sink = Arc::clone(&stderr);
+            let reader = std::thread::spawn(move || {
+                let mut buffer = [0u8; 4096];
+                while let Ok(n) = pipe.read(&mut buffer) {
+                    if n == 0 {
+                        break;
+                    }
+                    sink.lock()
+                        .unwrap()
+                        .push_str(&String::from_utf8_lossy(&buffer[..n]));
+                }
+            });
+            Watched {
+                child,
+                stderr,
+                reader: Some(reader),
+            }
+        }
+
+        fn output(&self) -> String {
+            self.stderr.lock().unwrap().clone()
+        }
+
+        /// The number of passes that have ended with the program still watching.
+        fn passes(&self) -> usize {
+            self.output().matches(WATCHING).count()
+        }
+
+        /// Waits until that many passes have ended.
+        fn wait_for_passes(&self, passes: usize) {
+            let start = Instant::now();
+            while self.passes() < passes {
+                assert!(
+                    start.elapsed() < LIMIT,
+                    "no pass {passes} within {LIMIT:?}; output:\n{}",
+                    self.output()
+                );
+                sleep(Duration::from_millis(20));
+            }
+        }
+
+        /// Waits until the output from `from` on has the text; returns where it ends.
+        fn wait_for_text(&self, from: usize, text: &str) -> usize {
+            let start = Instant::now();
+            loop {
+                let output = self.output();
+                if let Some(at) = output[from..].find(text) {
+                    return from + at + text.len();
+                }
+                assert!(
+                    start.elapsed() < LIMIT,
+                    "no {text:?} within {LIMIT:?}; output:\n{output}"
+                );
+                sleep(Duration::from_millis(20));
+            }
+        }
+
+        fn running(&mut self) -> bool {
+            self.child.try_wait().unwrap().is_none()
+        }
+
+        /// Waits for the program to end by itself; returns its status and all its output.
+        fn end(mut self) -> (i32, String) {
+            let start = Instant::now();
+            let status = loop {
+                if let Some(status) = self.child.try_wait().unwrap() {
+                    break status;
+                }
+                assert!(
+                    start.elapsed() < LIMIT,
+                    "still running after {LIMIT:?}; output:\n{}",
+                    self.output()
+                );
+                sleep(Duration::from_millis(20));
+            };
+            if let Some(reader) = self.reader.take() {
+                reader.join().unwrap();
+            }
+            (status.code().unwrap_or(-1), self.output())
+        }
+    }
+
+    impl Drop for Watched {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+
+    /// The text after the n-th "Watching" line (from 1).
+    fn after_pass(output: &str, n: usize) -> &str {
+        let mut rest = output;
+        for _ in 0..n {
+            let at = rest.find(WATCHING).expect("a pass that ended");
+            rest = &rest[at..];
+            rest = &rest[rest.find('\n').map_or(rest.len(), |i| i + 1)..];
+        }
+        rest
+    }
+
+    #[test]
+    fn a_pass_prints_what_validate_prints() {
+        // One skill with an error.
+        let (_one, bad) = make_skill_dir("my-skill", UPPERCASE);
+        // Two skills with one name: a cross-skill conflict.
+        let two = tempdir().unwrap();
+        for group in ["a", "b"] {
+            let dir = two.path().join(group).join("my-skill");
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("SKILL.md"), GOOD).unwrap();
+        }
+        let empty = two.path().join("a").join("empty");
+        fs::create_dir(&empty).unwrap();
+        let cases: [(&[&str], &str); 3] = [
+            (&[bad.to_str().unwrap()], "uppercase"),
+            (
+                &["--recursive", "--structure", two.path().to_str().unwrap()],
+                "Cross-skill conflicts",
+            ),
+            (
+                &["--recursive", empty.to_str().unwrap()],
+                "No SKILL.md files found",
+            ),
+        ];
+        for (args, expected) in cases {
+            let plain = aigent().arg("validate").args(args).output().unwrap();
+            let plain_text = String::from_utf8_lossy(&plain.stderr).into_owned();
+            assert!(plain_text.contains(expected), "{plain_text}");
+
+            let (code, text) = Watched::start(args, Some(1)).end();
+            assert_eq!(text, plain_text);
+            assert_eq!(Some(code), plain.status.code(), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_burst_of_writes_ends_in_one_pass_that_shows_the_last_state() {
+        let (_parent, dir) = make_skill_dir("my-skill", NO_DESCRIPTION);
+        let skill = dir.join("SKILL.md");
+        let watched = Watched::start(&[dir.to_str().unwrap()], Some(2));
+        watched.wait_for_passes(1);
+        assert!(watched.output().contains("description"));
+
+        // A broken file, then the good one: `fs::write` truncates first, as some editors do.
+        fs::write(&skill, UPPERCASE).unwrap();
+        sleep(Duration::from_millis(100));
+        fs::write(&skill, "").unwrap();
+        sleep(Duration::from_millis(100));
+        fs::write(&skill, GOOD).unwrap();
+
+        let (code, output) = watched.end();
+        let second = after_pass(&output, 1);
+        assert!(
+            predicate::str::is_match(OK_LINE).unwrap().eval(second),
+            "{output}"
+        );
+        assert!(!second.contains("uppercase"), "{output}");
+        assert!(!second.contains("---"), "{output}");
+        assert_eq!(code, 0, "{output}");
+    }
+
+    #[test]
+    fn a_change_right_after_a_pass_is_not_dropped() {
+        let (_parent, dir) = make_skill_dir("my-skill", GOOD);
+        let skill = dir.join("SKILL.md");
+        let watched = Watched::start(&[dir.to_str().unwrap()], Some(3));
+        watched.wait_for_passes(1);
+        fs::write(&skill, UPPERCASE).unwrap();
+        watched.wait_for_passes(2);
+        assert!(after_pass(&watched.output(), 1).contains("uppercase"));
+
+        // The second pass has just ended.
+        fs::write(&skill, NO_DESCRIPTION).unwrap();
+        let (code, output) = watched.end();
+        let third = after_pass(&output, 2);
+        assert!(third.contains("description"), "{output}");
+        assert!(!third.contains("uppercase"), "{output}");
+        assert_eq!(code, 1, "{output}");
+    }
+
+    #[test]
+    fn a_path_that_cannot_be_watched_exits_1() {
+        let parent = tempdir().unwrap();
+        let missing = parent.path().join("nope");
+        for args in [
+            vec![missing.to_str().unwrap()],
+            vec!["--recursive", missing.to_str().unwrap()],
+        ] {
+            let (code, output) = Watched::start(&args, None).end();
+            assert_eq!(code, 1, "{output}");
+            assert!(output.contains("cannot watch"), "{output}");
+            assert!(output.contains("nope"), "{output}");
+            assert!(!output.contains(WATCHING), "{output}");
+        }
+    }
+
+    #[test]
+    fn recursive_watches_what_was_given_and_notices_a_new_skill() {
+        let parent = tempdir().unwrap();
+        let home = parent.path().join("home");
+        fs::create_dir(&home).unwrap();
+        let mut watched = Watched::start(&["--recursive", home.to_str().unwrap()], Some(2));
+        watched.wait_for_passes(1);
+        assert!(watched.output().contains("No SKILL.md files found"));
+
+        // Next to the folder that was given: not watched.
+        fs::write(parent.path().join("unrelated.txt"), "x").unwrap();
+        sleep(SETTLE);
+        assert!(watched.running(), "{}", watched.output());
+        assert_eq!(watched.passes(), 1, "{}", watched.output());
+
+        // A skill where there was none.
+        let dir = home.join("my-skill");
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("SKILL.md"), GOOD).unwrap();
+        let (code, output) = watched.end();
+        assert!(
+            predicate::str::is_match(OK_LINE)
+                .unwrap()
+                .eval(after_pass(&output, 1)),
+            "{output}"
+        );
+        assert_eq!(code, 0, "{output}");
+    }
+
+    #[test]
+    fn recursive_in_the_current_folder_watches_it() {
+        let (_parent, dir) = make_skill_dir("my-skill", GOOD);
+        aigent()
+            .args(["validate", "--watch", "--recursive", "."])
+            .current_dir(&dir)
+            .env("AIGENT_WATCH_MAX_RUNS", "1")
+            .timeout(LIMIT)
+            .assert()
+            .success()
+            .stderr(predicate::str::is_match(OK_LINE).unwrap())
+            .stderr(predicate::str::contains("cannot watch").not());
+    }
+
+    /// A watched folder that is deleted takes its watch with it. The next pass says that
+    /// the skill is gone, and the folder is watched again when it is back.
+    #[test]
+    fn a_watched_folder_that_is_deleted_and_made_again_is_watched_again() {
+        for recursive in [false, true] {
+            let (_parent, dir) = make_skill_dir("my-skill", GOOD);
+            let skill = dir.join("SKILL.md");
+            let mut args = vec![dir.to_str().unwrap()];
+            if recursive {
+                args.insert(0, "--recursive");
+            }
+            let watched = Watched::start(&args, None);
+            let mut seen = watched.wait_for_text(0, WATCHING);
+
+            // Gone: the pass reports it, as plain `validate` does.
+            fs::remove_dir_all(&dir).unwrap();
+            let gone = aigent().arg("validate").args(&args).output().unwrap();
+            let gone = String::from_utf8_lossy(&gone.stderr).into_owned();
+            assert!(!gone.trim().is_empty());
+            seen = watched.wait_for_text(seen, gone.trim());
+            seen = watched.wait_for_text(seen, WATCHING);
+
+            // Back, with another content: a pass shows it.
+            fs::create_dir(&dir).unwrap();
+            fs::write(&skill, UPPERCASE).unwrap();
+            seen = watched.wait_for_text(seen, "uppercase");
+            seen = watched.wait_for_text(seen, WATCHING);
+
+            // And a change in it is seen: the new folder is watched.
+            fs::write(&skill, NO_DESCRIPTION).unwrap();
+            seen = watched.wait_for_text(seen, "description");
+            watched.wait_for_text(seen, WATCHING);
+        }
+    }
+
+    /// The same, with the folder replaced faster than anyone looks.
+    #[test]
+    fn a_watched_folder_that_is_replaced_at_once_is_watched_again() {
+        let (_parent, dir) = make_skill_dir("my-skill", GOOD);
+        let skill = dir.join("SKILL.md");
+        let watched = Watched::start(&["--recursive", dir.to_str().unwrap()], None);
+        let mut seen = watched.wait_for_text(0, WATCHING);
+
+        fs::remove_dir_all(&dir).unwrap();
+        fs::create_dir(&dir).unwrap();
+        fs::write(&skill, UPPERCASE).unwrap();
+        seen = watched.wait_for_text(seen, "uppercase");
+        seen = watched.wait_for_text(seen, WATCHING);
+        // Time for the watch on the new folder, if a later look has to find it.
+        sleep(SETTLE);
+
+        fs::write(&skill, NO_DESCRIPTION).unwrap();
+        seen = watched.wait_for_text(seen, "description");
+        watched.wait_for_text(seen, WATCHING);
+    }
+
+    /// A pass reads the files it watches. Where reading is reported as an event (Linux
+    /// reports opens), it must not start the next pass, or the passes never stop.
+    #[test]
+    fn a_pass_does_not_start_the_next_one() {
+        let (_parent, dir) = make_skill_dir("my-skill", GOOD);
+        fs::create_dir(dir.join("evals")).unwrap();
+        fs::write(dir.join("evals").join("evals.json"), "{}").unwrap();
+        fs::create_dir(dir.join("references")).unwrap();
+        fs::write(dir.join("references").join("more.md"), "More.\n").unwrap();
+        let mut watched =
+            Watched::start(&["--structure", "--evals", dir.to_str().unwrap()], Some(3));
+        watched.wait_for_passes(1);
+        sleep(SETTLE);
+        assert!(watched.running(), "{}", watched.output());
+        assert_eq!(watched.passes(), 1, "{}", watched.output());
+
+        // Reading the files from outside is no reason for a pass either.
+        fs::read_to_string(dir.join("SKILL.md")).unwrap();
+        fs::read_dir(&dir).unwrap().count();
+        sleep(SETTLE);
+        assert!(watched.running(), "{}", watched.output());
+        assert_eq!(watched.passes(), 1, "{}", watched.output());
+    }
+
+    #[test]
+    fn watch_with_format_json_is_rejected() {
+        let (_parent, dir) = make_skill_dir("my-skill", GOOD);
+        aigent()
+            .args(["validate", "--watch", "--format", "json"])
+            .arg(&dir)
+            .env("AIGENT_WATCH_MAX_RUNS", "1")
+            .timeout(LIMIT)
+            .assert()
+            .code(2)
+            .stdout("")
+            .stderr(predicate::str::contains("--format json"));
+    }
+}
+
 // ── M11: build --interactive flag ─────────────────────────────────
 
 #[test]
