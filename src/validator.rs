@@ -636,13 +636,12 @@ mod tests {
     fn e009_for_a_path_without_a_name_of_its_own() {
         let (_parent, dir) = make_skill_dir("wrong-dir", "");
         let meta = make_metadata(&[("name", "other-name"), ("description", "desc")]);
-        for path in [dir.join("."), dir.join("sub").join("..").join(".")] {
-            let diags = validate_metadata(&meta, Some(&path));
-            // `..` is kept as it is (symlinks are not resolved), so only `.` is tested
-            // for a mismatch; a path that ends in `..` has no name and is not checked.
-            let found = diags.iter().any(|d| d.code == E009);
-            assert_eq!(found, !path.to_string_lossy().contains(".."), "{path:?}");
-        }
+        let diags = validate_metadata(&meta, Some(&dir.join(".")));
+        assert!(diags.iter().any(|d| d.code == E009), "{diags:?}");
+
+        let meta = make_metadata(&[("name", "wrong-dir"), ("description", "desc")]);
+        let diags = validate_metadata(&meta, Some(&dir.join(".")));
+        assert!(diags.is_empty(), "{diags:?}");
     }
 
     #[test]
