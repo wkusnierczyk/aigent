@@ -10,6 +10,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_yaml_ng::Value;
 use unicode_normalization::UnicodeNormalization;
@@ -114,9 +115,7 @@ pub fn assemble_plugin(skill_dirs: &[&Path], opts: &AssembleOptions) -> Result<A
     refuse_overlap(&skills, &skills_dir)?;
 
     std::fs::create_dir_all(&skills_dir).map_err(|e| io_error("create", &skills_dir, &e))?;
-    let staging = skills_dir.join(format!(".aigent-build-{}", std::process::id()));
-    remove_existing(&staging).map_err(|e| io_error("remove", &staging, &e))?;
-    std::fs::create_dir(&staging).map_err(|e| io_error("create", &staging, &e))?;
+    let staging = create_staging_dir(&skills_dir)?;
 
     let mut warnings: Vec<AssembleWarning> = Vec::new();
     let built = stage_and_install(&skills, opts, &skills_dir, &staging, &mut warnings);
@@ -152,6 +151,26 @@ pub fn assemble_plugin(skill_dirs: &[&Path], opts: &AssembleOptions) -> Result<A
         skills_count: skills.len(),
         warnings,
     })
+}
+
+/// Creates a staging folder in `skills/` that belongs to this call alone.
+///
+/// The folder is created exclusively, so builds into the same output, from other threads or
+/// other processes, never share one, and a folder left by an earlier run is not touched.
+fn create_staging_dir(skills_dir: &Path) -> Result<PathBuf> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    loop {
+        let staging = skills_dir.join(format!(
+            ".aigent-build-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        match std::fs::create_dir(&staging) {
+            Ok(()) => return Ok(staging),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(io_error("create", &staging, &e)),
+        }
+    }
 }
 
 /// A build error with the given message.
@@ -746,6 +765,48 @@ mod tests {
             .map(|e| e.unwrap().file_name())
             .collect();
         assert_eq!(entries, ["my-skill"]);
+    }
+
+    #[test]
+    fn staging_folders_are_never_shared() {
+        let parent = tempdir().unwrap();
+        let first = create_staging_dir(parent.path()).unwrap();
+        fs::write(first.join("mine.md"), "mine").unwrap();
+        let second = create_staging_dir(parent.path()).unwrap();
+        assert_ne!(first, second);
+        assert!(first.join("mine.md").is_file());
+    }
+
+    #[test]
+    fn assemble_in_parallel_into_one_output() {
+        let parent = tempdir().unwrap();
+        let out = parent.path().join("output");
+        let dirs: Vec<PathBuf> = (0..8)
+            .map(|i| {
+                let name = format!("skill-{i}");
+                make_skill(
+                    parent.path(),
+                    &name,
+                    &format!("---\nname: {name}\ndescription: Does things\n---\nBody.\n"),
+                )
+            })
+            .collect();
+        std::thread::scope(|scope| {
+            for dir in &dirs {
+                let out = out.clone();
+                scope.spawn(move || {
+                    let opts = AssembleOptions {
+                        output_dir: out,
+                        name: None,
+                        validate: true,
+                    };
+                    assemble_plugin(&[dir.as_path()], &opts).unwrap();
+                });
+            }
+        });
+        for i in 0..8 {
+            assert!(out.join(format!("skills/skill-{i}/SKILL.md")).is_file());
+        }
     }
 
     #[test]
