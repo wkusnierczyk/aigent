@@ -10,16 +10,20 @@ pub(crate) fn run(skill_dirs: Vec<PathBuf>, output: PathBuf, name: Option<String
     match aigent::assemble_plugin(&dirs, &opts) {
         Ok(result) => {
             for w in &result.warnings {
-                eprintln!("warning: {}: {}", w.dir.display(), w.message);
+                eprintln!(
+                    "warning: {}: {}",
+                    super::shown(&w.dir),
+                    super::line(&w.message)
+                );
             }
             println!(
                 "Assembled {} skill(s) into {}",
                 result.skills_count,
-                result.plugin_dir.display()
+                super::shown(&result.plugin_dir)
             );
         }
         Err(e) => {
-            eprintln!("aigent build: {e}");
+            eprintln!("aigent build: {e}", e = super::error(&e));
             std::process::exit(1);
         }
     }

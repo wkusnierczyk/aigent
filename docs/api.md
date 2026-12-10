@@ -17,7 +17,7 @@ Full Rust API documentation with examples is published at
 | `SkillSpec` | `builder` | Input specification for skill generation (purpose, optional overrides) |
 | `BuildResult` | `builder` | Build output (properties, files written, output directory) |
 | `ClarityAssessment` | `builder` | Purpose clarity evaluation result (clear flag, follow-up questions) |
-| `Diagnostic` | `diagnostics` | Structured diagnostic with severity, code, message, field, suggestion |
+| `Diagnostic` | `diagnostics` | Structured diagnostic with severity, code, message, field, suggestion. Its `Display` is one line with control characters escaped; `message` and the JSON form hold the text as it is |
 | `ScoreResult` | `scorer` | Quality score result with structural and semantic categories |
 | `TestResult` | `tester` | Lexical-match probe result (match category, score, diagnostics, token cost) |
 | `TestSuiteResult` | `test_runner` | Fixture-based test suite result (passed, failed, per-case results) |
@@ -87,6 +87,8 @@ Full Rust API documentation with examples is published at
 | `format_report(&ProbeReport) -> String` | `probe` | Format a probe with expectations as text |
 | `format_rate(&ProbeReport) -> String` | `probe` | Format a probe of one query as text |
 | `one_line(&str) -> String` | `probe` | Escape line breaks and other control characters for text output |
+| `escape_lines(&str) -> String` | `diagnostics` | The same for text of several lines, such as a diff: line breaks and tabs stay |
+| `joined_line(&str) -> String` | `diagnostics` | Join the lines of a value and escape it, for one line of Markdown or text |
 | `catch_interrupt() -> &'static AtomicBool` | `probe` | For programs: make Ctrl-C set a flag that stops a probe |
 | `validate_structure(&Path) -> Vec<Diagnostic>` | `structure` | Validate directory structure |
 | `validate_cases(&Path) -> Vec<Diagnostic>` | `evals` | Validate every eval case under a skill's or plugin's `evals/` (T001 to T022) |

@@ -3,7 +3,11 @@ use std::path::PathBuf;
 pub(crate) fn run(skill_dirs: Vec<PathBuf>, check: bool, recursive: bool) {
     let (dirs, disc_warnings) = super::resolve_dirs(&skill_dirs, recursive);
     for w in &disc_warnings {
-        eprintln!("warning: {}: {}", w.path.display(), w.message);
+        eprintln!(
+            "warning: {}: {}",
+            super::shown(&w.path),
+            super::line(&w.message)
+        );
     }
     if dirs.is_empty() {
         if recursive {
@@ -22,28 +26,36 @@ pub(crate) fn run(skill_dirs: Vec<PathBuf>, check: bool, recursive: bool) {
                 if result.changed {
                     any_changed = true;
                     if check {
-                        eprintln!("Would reformat: {}", dir.display());
+                        eprintln!("Would reformat: {}", super::shown(dir));
                         let diff = aigent::diff_skill(&result, &dir.display().to_string());
-                        eprint!("{diff}");
+                        eprint!("{diff}", diff = super::lines(&diff));
                     } else {
                         let path = aigent::find_skill_md(dir).unwrap();
                         if !aigent::is_regular_file(&path) {
                             eprintln!(
                                 "aigent format: target is no longer a regular file: {}",
-                                path.display()
+                                super::shown(&path)
                             );
                             std::process::exit(1);
                         }
                         std::fs::write(&path, &result.content).unwrap_or_else(|e| {
-                            eprintln!("aigent format: failed to write {}: {e}", path.display());
+                            eprintln!(
+                                "aigent format: failed to write {}: {e}",
+                                super::shown(&path),
+                                e = super::line(&e)
+                            );
                             std::process::exit(1);
                         });
-                        eprintln!("Formatted {}", dir.display());
+                        eprintln!("Formatted {}", super::shown(dir));
                     }
                 }
             }
             Err(e) => {
-                eprintln!("aigent format: {}: {e}", dir.display());
+                eprintln!(
+                    "aigent format: {}: {e}",
+                    super::shown(dir),
+                    e = super::error(&e)
+                );
                 any_error = true;
             }
         }

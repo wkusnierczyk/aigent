@@ -64,7 +64,7 @@ pub(crate) fn run(plugin_dir: PathBuf, format: super::Format) {
             let total_diags: usize = all_diags.iter().map(|(_, d)| d.len()).sum();
             for (label, diags) in &all_diags {
                 if !diags.is_empty() {
-                    eprintln!("{label}:");
+                    eprintln!("{label}:", label = super::line(label));
                     for d in diags {
                         eprintln!("  {d}");
                     }

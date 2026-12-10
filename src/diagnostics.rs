@@ -7,6 +7,8 @@ use std::fmt;
 
 use serde::Serialize;
 
+use crate::probe::one_line;
+
 /// Severity of a diagnostic message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -86,14 +88,58 @@ impl Diagnostic {
 /// - Errors: `"message"` (no prefix)
 /// - Warnings: `"warning: message"`
 /// - Info: `"info: message"`
+///
+/// The result is one line: control characters in the message are shown as escapes
+/// (see [`one_line`](crate::probe::one_line)), because messages quote names, keys and paths from
+/// the files they describe. [`Diagnostic::message`] and the JSON form hold the text as it is.
 impl fmt::Display for Diagnostic {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let message = one_line(&self.message);
         match self.severity {
-            Severity::Error => write!(f, "{}", self.message),
-            Severity::Warning => write!(f, "warning: {}", self.message),
-            Severity::Info => write!(f, "info: {}", self.message),
+            Severity::Error => write!(f, "{message}"),
+            Severity::Warning => write!(f, "warning: {message}"),
+            Severity::Info => write!(f, "info: {message}"),
         }
     }
+}
+
+/// Like [`one_line`](crate::probe::one_line), for text of several lines: line breaks (`\n`, also
+/// after `\r`) and tabs stay, every other control character and those that change the direction of
+/// the text are shown as escapes. For diffs and other text that quotes a file or a model reply.
+#[must_use]
+pub fn escape_lines(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for (i, line) in text.split('\n').enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        let (line, ending) = match line.strip_suffix('\r') {
+            Some(line) => (line, "\r"),
+            None => (line, ""),
+        };
+        for (j, cell) in line.split('\t').enumerate() {
+            if j > 0 {
+                out.push('\t');
+            }
+            out.push_str(&one_line(cell));
+        }
+        out.push_str(ending);
+    }
+    out
+}
+
+/// A value from a file as part of one line of Markdown or other text: its lines are joined with
+/// a space, and control characters are shown as escapes. A description of several lines can then
+/// not write lines of its own, such as headings.
+#[must_use]
+pub fn joined_line(text: &str) -> String {
+    let joined = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    one_line(&joined)
 }
 
 // ── Error code constants ────────────────────────────────────────────────
@@ -384,6 +430,37 @@ mod tests {
     fn info_display_with_prefix() {
         let d = Diagnostic::new(Severity::Info, "I001", "description uses first person");
         assert_eq!(d.to_string(), "info: description uses first person");
+    }
+
+    #[test]
+    fn display_shows_control_characters_as_escapes() {
+        let hostile = "name 'a\u{1b}]0;x\u{7}\u{1b}[2J\nok\u{202e}'";
+        for severity in [Severity::Error, Severity::Warning, Severity::Info] {
+            let d = Diagnostic::new(severity, E003, hostile);
+            let text = d.to_string();
+            assert!(!text.chars().any(char::is_control), "{text:?}");
+            assert!(!text.contains('\u{202e}'), "{text:?}");
+            assert!(text.contains("\\u{1b}[2J\\nok"), "{text:?}");
+            // The data keeps the text as it is.
+            assert_eq!(d.message, hostile);
+        }
+    }
+
+    #[test]
+    fn escape_lines_keeps_line_breaks_and_tabs_only() {
+        assert_eq!(
+            escape_lines("-a\tb\r\n+c\u{1b}[2K\rd\u{202e}\n"),
+            "-a\tb\r\n+c\\u{1b}[2K\\rd\\u{202e}\n"
+        );
+        assert_eq!(escape_lines("plain – “Łódź”"), "plain – “Łódź”");
+    }
+
+    #[test]
+    fn joined_line_is_one_line() {
+        assert_eq!(
+            joined_line("First.\r\n\n## fake\n  > quote\u{1b}[0m"),
+            "First. ## fake > quote\\u{1b}[0m"
+        );
     }
 
     #[test]

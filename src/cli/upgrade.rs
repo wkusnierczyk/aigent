@@ -122,18 +122,31 @@ impl From<LlmSuggestion> for Suggestion {
 
 impl std::fmt::Display for Suggestion {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "[{}] {}: {}", self.kind.tag(), self.code, self.message)?;
+        // For text output: the message, the example and the split come from a model's reply.
+        let escaped = aigent::probe::one_line;
+        write!(
+            f,
+            "[{}] {}: {}",
+            self.kind.tag(),
+            self.code,
+            escaped(&self.message)
+        )?;
         match &self.from_model {
             Some(LlmSuggestion::Examples { example, .. }) => {
                 write!(f, "\n  Suggested example:")?;
                 for line in example.lines() {
-                    write!(f, "\n    {line}")?;
+                    write!(f, "\n    {}", escaped(line))?;
                 }
             }
             Some(LlmSuggestion::Structure { split, .. }) => {
                 write!(f, "\n  Proposed split (no file is created):")?;
                 for part in split {
-                    write!(f, "\n    {}: {}", part.file, part.content)?;
+                    write!(
+                        f,
+                        "\n    {}: {}",
+                        escaped(&part.file),
+                        escaped(&part.content)
+                    )?;
                 }
             }
             _ => {}
@@ -201,7 +214,7 @@ pub(crate) fn run(
         }
         Err(e) => {
             let note = if llm { " (nothing was written)" } else { "" };
-            eprintln!("aigent upgrade: {e}{note}");
+            eprintln!("aigent upgrade: {e}{note}", e = super::error(&e));
             std::process::exit(1);
         }
     }
@@ -230,7 +243,10 @@ fn report(outcome: &Outcome, apply: bool, some_rules: bool, format: super::Forma
     } = outcome;
 
     if let Some(why) = llm.as_ref().and_then(|l| l.discarded.as_deref()) {
-        eprintln!("warning: U004: the model's description was discarded: {why}");
+        eprintln!(
+            "warning: U004: the model's description was discarded: {why}",
+            why = super::line(why)
+        );
     }
     let nothing = suggestions.is_empty() && full_messages.is_empty();
     if nothing {
@@ -248,13 +264,13 @@ fn report(outcome: &Outcome, apply: bool, some_rules: bool, format: super::Forma
         super::Format::Text if nothing => {}
         super::Format::Text => {
             for msg in full_messages {
-                eprintln!("{msg}");
+                eprintln!("{msg}", msg = super::line(msg));
             }
             for s in suggestions {
                 eprintln!("{s}");
             }
             if let Some(llm) = llm.as_ref().filter(|l| !l.diff.is_empty()) {
-                eprint!("\n{}", llm.diff);
+                eprint!("\n{}", super::lines(&llm.diff));
             }
             let count = |kind| suggestions.iter().filter(|s| s.kind == kind).count();
             let fix_count = count(SuggestionKind::Fix);
@@ -360,10 +376,13 @@ impl Outcome {
     fn add_full_diagnostics(&mut self, diags: &[Diagnostic]) {
         for d in diags.iter().filter(|d| d.is_error()) {
             self.has_full_errors = true;
-            self.full_messages.push(format!("[full] error: {d}"));
+            // The text as it is: the JSON output holds these too. Text output escapes them.
+            self.full_messages
+                .push(format!("[full] error: {}", d.message));
         }
         for d in diags.iter().filter(|d| d.is_warning()) {
-            self.full_messages.push(format!("[full] warning: {d}"));
+            self.full_messages
+                .push(format!("[full] warning: warning: {}", d.message));
         }
     }
 }
@@ -389,7 +408,7 @@ fn run_llm_upgrade(
     let text_cut = chars > llm_upgrade::MAX_SENT_CHARS;
     eprintln!(
         "Using {label}: the text of {} is sent to it",
-        path.display()
+        super::shown(&path)
     );
     if text_cut {
         eprintln!(
@@ -447,7 +466,7 @@ fn run_llm_upgrade(
     let written = apply && updated != original;
     if written {
         llm_upgrade::write_if_unchanged(&path, &original, &updated)?;
-        eprintln!("Applied upgrades to {}", path.display());
+        eprintln!("Applied upgrades to {}", super::shown(&path));
     }
     outcome.llm = Some(LlmOutcome {
         provider: label,
@@ -549,7 +568,7 @@ fn run_upgrade(
                     let new_content = format!("---\n{updated_yaml}\n---\n{body}");
                     if new_content != content {
                         std::fs::write(&path, &new_content)?;
-                        eprintln!("Applied upgrades to {}", path.display());
+                        eprintln!("Applied upgrades to {}", super::shown(&path));
                     }
                 }
             }
