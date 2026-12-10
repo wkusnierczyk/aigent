@@ -206,7 +206,9 @@ fn run_import(dir: &Path, file: &Path) {
     for conflict in &result.conflicts {
         eprintln!(
             "warning: conflict on \"{}\": kept should_match: {}, skipped should_trigger: {}",
-            conflict.input, conflict.kept_should_match, !conflict.kept_should_match
+            aigent::probe::one_line(&conflict.input),
+            conflict.kept_should_match,
+            !conflict.kept_should_match
         );
     }
     if result.rewritten {
@@ -252,7 +254,7 @@ fn run_export(dir: &Path, file: &Path, force: bool) {
         eprintln!(
             "warning: dropped {} of \"{}\": eval sets have no equivalent",
             fields.join(" and "),
-            dropped.input
+            aigent::probe::one_line(&dropped.input)
         );
     }
     eprintln!("Exported {} queries to {}", result.exported, file.display());

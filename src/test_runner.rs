@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use crate::errors::{AigentError, Result};
 use crate::parser::read_file_checked;
+use crate::probe::one_line;
 use crate::tester::{self, QueryMatch};
 
 /// Result of running a full test suite.
@@ -288,7 +289,7 @@ pub fn format_text(result: &TestSuiteResult) -> String {
         let status = if case.passed { "PASS" } else { "FAIL" };
         out.push_str(&format!(
             "[{status}] \"{input}\" (score: {score:.2})",
-            input = case.input,
+            input = one_line(&case.input),
             score = case.score,
         ));
         if case.lexical_unreliable {
