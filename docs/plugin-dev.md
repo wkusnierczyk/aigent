@@ -232,6 +232,7 @@ the same platform as plugin-dev:
 | `aigent-validator` skill | `skills/aigent-validator/SKILL.md` | Teaches Claude to validate via `aigent validate` |
 | `aigent-scorer` skill | `skills/aigent-scorer/SKILL.md` | Teaches Claude to score via `aigent score` |
 | `aigent-builder` skill | `skills/aigent-builder/SKILL.md` | Teaches Claude to create via `aigent new` |
+| `aigent-tester` skill | `skills/aigent-tester/SKILL.md` | Teaches Claude to test via `aigent test`, and to ask before a model-backed run |
 | PostToolUse hook | `hooks/hooks.json` | Auto-validates SKILL.md on every Write/Edit and shows errors to Claude, and the eval cases (`validate --evals`) when the edited file is under a skill's `evals/` folder |
 
 When both plugins are installed, Claude Code has plugin-dev's guidance skills

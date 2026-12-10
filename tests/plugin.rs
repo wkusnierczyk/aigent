@@ -740,3 +740,99 @@ fn hook_real_binary_exit_codes() {
             || String::from_utf8_lossy(&direct.stderr).contains("warning")
     );
 }
+
+// ── Tester skill ─────────────────────────────────────────────────
+
+#[test]
+fn tester_skill_name_matches_directory() {
+    let props = aigent::read_properties(Path::new("skills/aigent-tester")).unwrap();
+    assert_eq!(props.name, "aigent-tester");
+}
+
+/// Whether a Bash rule of `allowed-tools` approves `command`: `*` matches any text.
+fn bash_rule_covers(rule: &str, command: &str) -> bool {
+    let mut parts = rule.split('*');
+    let Some(mut rest) = command.strip_prefix(parts.next().unwrap_or_default()) else {
+        return false;
+    };
+    let mut is_exact = true;
+    for part in parts {
+        is_exact = false;
+        let Some(at) = rest.find(part) else {
+            return false;
+        };
+        rest = &rest[at + part.len()..];
+        is_exact |= !part.is_empty();
+    }
+    !is_exact || rest.is_empty()
+}
+
+/// A rule such as `Bash(aigent *)` or `Bash(aigent test *)` would also approve
+/// `--engine claude` and `--llm`, which cost money or plan usage.
+#[test]
+fn no_bundled_skill_pre_approves_a_costly_command() {
+    for rule in [
+        "aigent *",
+        "aigent test *",
+        "aigent test*",
+        "aigent * claude",
+        "*",
+    ] {
+        assert!(
+            bash_rule_covers(rule, "aigent test x --engine claude"),
+            "{rule}"
+        );
+    }
+    for rule in [
+        "aigent new *",
+        "command -v *",
+        "aigent test",
+        "aigent test x",
+    ] {
+        assert!(
+            !bash_rule_covers(rule, "aigent test x --engine claude"),
+            "{rule}"
+        );
+    }
+
+    let rule_pattern = regex::Regex::new(r"Bash(?:\(([^)]*)\))?").unwrap();
+    let mut skills = 0;
+    for entry in fs::read_dir("skills").unwrap() {
+        let props = aigent::read_properties(&entry.unwrap().path()).unwrap();
+        skills += 1;
+        for found in rule_pattern.captures_iter(&props.allowed_tools.unwrap_or_default()) {
+            // `Bash` without a pattern approves everything.
+            let rule = found.get(1).map_or("*", |pattern| pattern.as_str());
+            for command in [
+                "aigent test my-skill --engine claude",
+                "aigent test --generate --llm my-skill",
+                "aigent probe my-skill --engine claude --query x",
+            ] {
+                assert!(
+                    !bash_rule_covers(rule, command),
+                    "{}: {rule} approves {command}",
+                    props.name
+                );
+            }
+        }
+    }
+    assert_eq!(skills, 4);
+}
+
+#[test]
+fn tester_skill_asks_before_costly_runs() {
+    let content = fs::read_to_string("skills/aigent-tester/SKILL.md").unwrap();
+    assert!(
+        content.contains("Ask the user first")
+            && content.contains("--engine claude")
+            && content.contains("--llm")
+            && content.contains("queries × runs"),
+        "the skill must tell Claude to ask before a costly run, with the call count"
+    );
+}
+
+#[test]
+fn validator_skill_points_to_tester_for_engine_claude() {
+    let content = fs::read_to_string("skills/aigent-validator/SKILL.md").unwrap();
+    assert!(content.contains("--engine claude") && content.contains("aigent-tester"));
+}

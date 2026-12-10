@@ -36,7 +36,7 @@ src/
 └── fs_util.rs      # Internal file helpers
 tests/              # cli.rs, plugin.rs, evals.rs, eval_fixes.rs, anthropics_skills.rs, fixtures/
 docs/               # api, cli, library, plugin, development, plan-skill-creator-gaps
-skills/             # Claude Code plugin skills (aigent-builder, -scorer, -validator)
+skills/             # Claude Code plugin skills (aigent-builder, -scorer, -tester, -validator)
 ```
 
 ## Commands

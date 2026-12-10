@@ -351,6 +351,29 @@ Use `plugin-dev` to learn patterns; use `aigent` to enforce them.
 
 For a complete comparison, see [docs/plugin-dev.md](docs/plugin-dev.md).
 
+### `aigent` vs. `skill-creator`
+
+Anthropic's **`skill-creator`** (in [anthropics/skills](https://github.com/anthropics/skills))
+is a skill that drafts, runs and tunes skills with Claude; `aigent` is the deterministic
+check that every change passes through. They overlap in the middle, and complement each
+other at the ends.
+
+| Layer | **`aigent`** | **`skill-creator`** |
+|---|---|---|
+| Static checks | `validate`, `validate-plugin`: typed codes, JSON, `--target claude-code`, auto-fix. Free | `quick_validate.py`: a short list of frontmatter rules; rejects Claude Code fields such as `argument-hint`. Free |
+| Lint and score | `check`, `score` (0 to 100), `format`. Free | None as scripts; Claude applies the advice in the skill |
+| Triggering | `probe`, `test`: lexical match, free; with `--engine claude` it asks Claude (**costs plan usage**); does not rewrite the description | `run_eval.py` asks Claude (**plan usage**); `run_loop.py` also rewrites the description, tested on a held-out set |
+| Output evals | None; `validate --evals` checks `claude plugin eval` case files, free | With-skill against baseline runs, graded, benchmarked, with a review viewer (**plan usage**) |
+| Packaging | `build`: a Claude Code plugin directory | `package_skill.py`: a `.skill` file |
+
+Recommended pipeline: **`aigent` on every edit and in CI** (free, repeatable), and
+**`skill-creator` before a release** (its model-backed runs cost plan usage, so they pay
+off when a release is at stake). The same trigger queries serve both:
+`aigent test --eval-set`, `--import` and `--export` read and write skill-creator's eval
+sets, and the bundled `aigent-tester` skill asks you before any run that costs money.
+
+For the details, see [docs/skill-creator.md](docs/skill-creator.md).
+
 ### Extras
 
 Features in `aigent` that go beyond the specification and reference implementation.
@@ -380,7 +403,7 @@ Features in `aigent` that go beyond the specification and reference implementati
 | Multi-format validation output | Text and JSON diagnostic output |
 | Token budget estimation | Per-skill and total token usage reporting |
 | Plugin ecosystem validation | Validate full plugin directories: manifest, hooks, agents, commands, skills, eval cases, cross-component |
-| Claude Code plugin | Hybrid skills that work with or without the CLI installed |
+| Claude Code plugin | Four hybrid skills (`aigent-builder`, `-validator`, `-scorer`, `-tester`) that work with or without the CLI installed; `aigent-tester` asks before any run that costs money |
 
 ## CLI reference
 
@@ -392,7 +415,7 @@ See [docs/api.md](docs/api.md). Full Rust API documentation is at [docs.rs/aigen
 
 ## Claude Code plugin
 
-See [docs/plugin.md](docs/plugin.md).
+Skills `aigent-builder`, `aigent-validator`, `aigent-scorer` and `aigent-tester`, and a hook that validates on every edit. See [docs/plugin.md](docs/plugin.md).
 
 ## Development
 
