@@ -37,11 +37,10 @@ Full Rust API documentation with examples is published at
 | `AssembleResult` | `assembler` | Assembly output (plugin directory, skill count) |
 | `SkillEntry` | `prompt` | Collected skill entry for prompt generation (name, description, location) |
 | `PluginManifest` | `plugin` | Parsed `plugin.json` manifest with path override accessors |
-| `AigentError` | `errors` | Error enum: `Parse`, `Validation`, `Build`, `AlreadyExists`, `Io`, `Yaml`, `Probe` |
 | `EvalCase` | `evals` | Parsed eval case folder (`prompt.md`, `case.yaml`, graders), with accessors for the settings that take effect |
 | `CaseFile` | `evals` | One file of an eval case: raw content, settings, body |
 | `CaseFixes` | `evals` | What `fix_cases` changed, what it could not write, and why it left a suite alone |
-| `AigentError` | `errors` | Error enum: `Parse`, `Validation`, `Build`, `AlreadyExists`, `Io`, `Yaml` |
+| `AigentError` | `errors` | Error enum: `Parse`, `Validation`, `Build`, `AlreadyExists`, `Io`, `Yaml`, `Probe` |
 | `Result<T>` | `errors` | Convenience alias for `std::result::Result<T, AigentError>` |
 
 ## Functions
