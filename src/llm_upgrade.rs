@@ -193,7 +193,8 @@ pub struct LlmReview {
 /// A proposed description that fails the checks of `validate` or `check`, or
 /// that would lower the score, is dropped and reported in
 /// [`LlmReview::discarded`]. One that only differs from the present description
-/// in case, spacing or punctuation counts as no suggestion.
+/// in case, spacing or punctuation counts as no suggestion, unless the present
+/// description fails one of those checks.
 ///
 /// # Errors
 ///
@@ -216,7 +217,11 @@ pub fn review_skill(
     for suggestion in answer {
         if let LlmSuggestion::Description { proposed, .. } = &suggestion {
             let (current, _) = parse_skill(content)?;
-            if words(proposed) == words(&current.description) {
+            // Punctuation can be the fix: a tag's angle brackets, for one.
+            let same_words = words(proposed) == words(&current.description);
+            if *proposed == current.description
+                || same_words && description_faults(content, dir).is_empty()
+            {
                 continue;
             }
             if let Err(why) = check_description(content, dir, proposed) {
@@ -716,6 +721,16 @@ mod tests {
         let content = SKILL.replace("Reads PDF files", GOOD);
         let same = GOOD.to_uppercase().replace('.', ";");
         let r = propose(&content, &same);
+        assert!(r.suggestions.is_empty() && r.discarded.is_none());
+    }
+
+    #[test]
+    fn the_same_words_are_kept_when_they_fix_a_fault() {
+        let faulty = "Reads <text> files. Use when processing documents.";
+        let content = SKILL.replace("Reads PDF files", faulty);
+        let r = propose(&content, &faulty.replace(['<', '>'], ""));
+        assert_eq!(r.suggestions.len(), 1);
+        let r = propose(&content, faulty);
         assert!(r.suggestions.is_empty() && r.discarded.is_none());
     }
 

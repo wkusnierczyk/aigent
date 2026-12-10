@@ -864,7 +864,8 @@ Run with --apply to apply 1 fix(es). 2 informational suggestion(s) shown above.
   `--full --apply` too. The same goes for a file that was edited during the call, and for
   a `description` written in a YAML form that cannot be edited safely (an anchor, a tag).
 - **Repeated runs.** The model is told to leave an adequate description alone and not to
-  reword it for style, and a proposal with the same words as the present text is ignored.
+  reword it for style, and a proposal with the same words as the present text is ignored, unless the
+  present text fails a check.
   So a run after `--apply` should find nothing to improve. A model's answers can still
   differ between runs: `--apply` asks the model again, so it may write another text than
   the last preview showed. It prints the diff of what it wrote.
