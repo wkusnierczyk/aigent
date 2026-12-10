@@ -19,8 +19,12 @@ Full Rust API documentation with examples is published at
 | `ClarityAssessment` | `builder` | Purpose clarity evaluation result (clear flag, follow-up questions) |
 | `Diagnostic` | `diagnostics` | Structured diagnostic with severity, code, message, field, suggestion |
 | `ScoreResult` | `scorer` | Quality score result with structural and semantic categories |
-| `TestResult` | `tester` | Skill activation probe result (query match, score, diagnostics, token cost) |
+| `TestResult` | `tester` | Lexical-match probe result (match category, score, diagnostics, token cost) |
 | `TestSuiteResult` | `test_runner` | Fixture-based test suite result (passed, failed, per-case results) |
+| `ImportResult` | `trigger_set` | Outcome of merging an eval set into `tests.yml` (added, already present, conflicts) |
+| `ImportConflict` | `trigger_set` | Query whose expectation differs between the eval set and `tests.yml` |
+| `ExportResult` | `trigger_set` | Outcome of writing `tests.yml` out as an eval set (count, dropped constraints) |
+| `DroppedConstraint` | `trigger_set` | `min_score` / `strength` of a query that an eval set cannot hold |
 | `FormatResult` | `formatter` | `SKILL.md` formatting result (changed flag, formatted content) |
 | `AssembleOptions` | `assembler` | Options for skill-to-plugin assembly (output dir, name, validate) |
 | `AssembleResult` | `assembler` | Assembly output (plugin directory, skill count) |
@@ -45,12 +49,15 @@ Full Rust API documentation with examples is published at
 | `to_prompt_format(&[&Path], PromptFormat) -> String` | `prompt` | Generate prompt in specified format |
 | `lint(&SkillProperties, &str) -> Vec<Diagnostic>` | `linter` | Run semantic quality checks |
 | `score(&Path) -> ScoreResult` | `scorer` | Score skill against best-practices checklist |
-| `test_skill(&Path, &str) -> Result<TestResult>` | `tester` | Probe skill activation against a query |
+| `test_skill(&Path, &str) -> Result<TestResult>` | `tester` | Measure the lexical match between a skill and a query |
 | `format_skill(&Path) -> Result<FormatResult>` | `formatter` | Format `SKILL.md` with canonical key order |
 | `format_content(&str) -> Result<String>` | `formatter` | Format `SKILL.md` content string |
 | `assemble_plugin(&[&Path], &AssembleOptions) -> Result<AssembleResult>` | `assembler` | Assemble skills into a plugin |
 | `run_test_suite(&Path) -> Result<TestSuiteResult>` | `test_runner` | Run fixture-based test suite |
 | `generate_fixture(&Path) -> Result<String>` | `test_runner` | Generate template `tests.yml` from skill metadata |
+| `run_eval_set(&Path, &Path) -> Result<TestSuiteResult>` | `trigger_set` | Run a skill-creator trigger eval set against a skill |
+| `import_eval_set(&Path, &Path) -> Result<ImportResult>` | `trigger_set` | Merge a trigger eval set into a skill's `tests.yml` |
+| `export_eval_set(&Path, &Path, bool) -> Result<ExportResult>` | `trigger_set` | Write a skill's `tests.yml` out as a trigger eval set |
 | `validate_structure(&Path) -> Vec<Diagnostic>` | `structure` | Validate directory structure |
 | `validate_cases(&Path) -> Vec<Diagnostic>` | `evals` | Validate every eval case under a skill's or plugin's `evals/` (T001 to T021) |
 | `validate_plugin_cases(&Path) -> Vec<Diagnostic>` | `evals` | Validate a plugin's own eval suite, in `evals/` or the folder its manifest names |

@@ -21,7 +21,7 @@
   - [`format` — Format `SKILL.md` files](#format--format-skillmd-files)
   - [`init` — Create a template `SKILL.md`](#init--create-a-template-skillmd)
   - [`new` — Create a skill from natural language](#new--create-a-skill-from-natural-language)
-  - [`probe` — Simulate skill activation](#probe--simulate-skill-activation)
+  - [`probe` — Measure the lexical match](#probe--measure-the-lexical-match)
   - [`prompt` — Generate XML prompt block](#prompt--generate-xml-prompt-block)
   - [`properties` — Output skill metadata as JSON](#properties--output-skill-metadata-as-json)
   - [`score` — Rate a skill 0–100](#score--rate-a-skill-0100)
@@ -51,11 +51,11 @@ Full API documentation is available at [docs.rs/aigent](https://docs.rs/aigent).
 <tr><td><code>format [dirs...]</code></td><td>Format <code>SKILL.md</code> files (canonical key order, clean whitespace)</td></tr>
 <tr><td><code>init [directory]</code></td><td>Create a template <code>SKILL.md</code></td></tr>
 <tr><td><code>new &lt;purpose&gt;</code></td><td>Create a skill from natural language</td></tr>
-<tr><td><code>probe [dirs...] --query &lt;query&gt;</code></td><td>Probe skill activation against a sample user query</td></tr>
+<tr><td><code>probe [dirs...] --query &lt;query&gt;</code></td><td>Measure the lexical match between a skill and a sample user query</td></tr>
 <tr><td><code>prompt [dirs...]</code></td><td>Generate <code>&lt;available_skills&gt;</code> XML block</td></tr>
 <tr><td><code>properties [directory]</code></td><td>Output skill properties as JSON</td></tr>
 <tr><td><code>score [directory]</code></td><td>Score a skill against best-practices checklist (0–100)</td></tr>
-<tr><td><code>test [dirs...]</code></td><td>Run fixture-based test suites from <code>tests.yml</code></td></tr>
+<tr><td><code>test [dirs...]</code></td><td>Run fixture-based test suites from <code>tests.yml</code> or a skill-creator trigger eval set</td></tr>
 <tr><td><code>upgrade [directory]</code></td><td>Check a skill for upgrade opportunities</td></tr>
 <tr><td><code>validate [dirs...]</code></td><td>Validate skill directories against the specification</td></tr>
 <tr><td><code>validate-plugin [plugin-dir]</code></td><td>Validate a Claude Code plugin directory (manifest, hooks, agents, commands, skills, eval cases, cross-component)</td></tr>
@@ -155,24 +155,34 @@ Create a skill from natural language.
 
 ### `probe` flags
 
-Probe skill activation against a sample user query.
+Measure the lexical match between a skill and a sample user query.
 
 <table>
 <tr><th width="280">Flag</th><th>Description</th></tr>
-<tr><td><code>--query, -q &lt;query&gt;</code></td><td>Sample user query to test activation against (required)</td></tr>
+<tr><td><code>--query, -q &lt;query&gt;</code></td><td>Sample user query to measure the lexical match against (required)</td></tr>
 <tr><td><code>--format &lt;format&gt;</code></td><td>Output format: <code>text</code> or <code>json</code></td></tr>
 </table>
 
 ### `test` flags
 
-Run fixture-based test suites from `tests.yml`.
+Run fixture-based test suites from `tests.yml`, and exchange queries with
+skill-creator's trigger eval sets.
 
 <table>
 <tr><th width="280">Flag</th><th>Description</th></tr>
+<tr><td><code>--eval-set &lt;file&gt;</code></td><td>Run a skill-creator trigger eval set (JSON) instead of <code>tests.yml</code></td></tr>
+<tr><td><code>--export &lt;file&gt;</code></td><td>Write <code>tests.yml</code> out as a trigger eval set</td></tr>
+<tr><td><code>--force</code></td><td>Let <code>--export</code> overwrite an existing file</td></tr>
 <tr><td><code>--format &lt;format&gt;</code></td><td>Output format: <code>text</code> or <code>json</code></td></tr>
 <tr><td><code>--generate</code></td><td>Generate a template <code>tests.yml</code> for skills that lack one</td></tr>
+<tr><td><code>--import &lt;file&gt;</code></td><td>Merge a trigger eval set into <code>tests.yml</code>, creating it if missing</td></tr>
 <tr><td><code>--recursive</code></td><td>Discover skills recursively</td></tr>
 </table>
+
+`--eval-set`, `--export`, `--generate` and `--import` are mutually exclusive.
+All but `--generate` take exactly one skill, because an eval set holds the
+expectations for one skill. See
+[Trigger eval sets](#trigger-eval-sets).
 
 ### `upgrade` flags
 
@@ -412,42 +422,60 @@ Extract text from PDF files
 Use this skill to Extract text from PDF files.
 ```
 
-### `probe` — Simulate skill activation
+### `probe` — Measure the lexical match
 
-Probes whether a skill's description would activate for a given user query.
-This is a dry-run of skill discovery — "if a user said *this*, would Claude
-pick up *that* skill?" Accepts multiple directories — results are ranked by
-match score (best first).
+Measures how closely a user query matches a skill's name and description as
+text. It does not predict whether a model would use the skill. Accepts multiple
+directories — results are ranked by score (best first).
 
-Uses a **weighted formula** to compute a match score (0.0–1.0):
+Uses a **weighted formula** to compute a lexical match score (0.0–1.0):
 - **0.5 × description overlap** — fraction of query tokens in description
   (with synonym expansion on the query side)
 - **0.3 × trigger score** — fraction of query tokens found in trigger phrase
 - **0.2 × name score** — fraction of query tokens matching the skill name
 
 Categories based on weighted score:
-- **Strong** (≥ 0.4) — skill would reliably activate
-- **Weak** (≥ 0.15) — might activate, but description could be improved
-- **None** (< 0.15) — skill would not activate for this query
+- **Strong** (≥ 0.4) — the query words overlap the description strongly
+- **Weak** (≥ 0.15) — some query words overlap the description
+- **None** (< 0.15) — the query words do not overlap the description
 
 Also reports estimated token cost and any validation issues.
+
+#### What the score does and does not predict
+
+The score is a repeatable text-similarity measure over the name, the
+description and its trigger phrase. It is useful for structure and wording
+checks: a description that scores None for the queries it is meant to serve
+probably needs the user's own words, a trigger phrase, or a clearer name.
+
+It does **not** predict whether Claude will use the skill. A model chooses a
+skill from its name and description, and only when it cannot easily do the task
+itself; where it draws that line differs between models and versions. The
+lexical match does not read the description that way, so it gives the **same
+answer on every model**. That makes it stable across model releases and, for
+the same reason, unable to see model drift. To measure whether a model uses
+the skill, run it against the model with real trials (see
+[plan-skill-creator-gaps.md](plan-skill-creator-gaps.md)).
 
 > **Limitations:** Lexical matching only — no synonym/paraphrase handling
 > beyond a small built-in synonym table. The Snowball stemmer handles common
 > English inflections but not irregular forms. Scores reflect token overlap,
 > not semantic similarity.
 
+JSON output (`--format json`) reports the category in `lexical_match`
+(`"Strong"`, `"Weak"` or `"None"`) next to `score`.
+
 Single directory:
 
 ```
 $ aigent probe skills/aigent-validator --query "validate a skill"
-Skill:        aigent-validator
-Query:        "validate a skill"
-Description:  Validates AI agent skill definitions (SKILL.md files) against
-              the Anthropic agent skill specification. ...
+Skill:          aigent-validator
+Query:          "validate a skill"
+Description:    Validates AI agent skill definitions (SKILL.md files) against
+                the Anthropic agent skill specification. ...
 
-Activation:   STRONG ✓ — description aligns well with query (score: 0.65)
-Tokens:       ~76 tokens
+Lexical match:  STRONG ✓ — query words overlap the description strongly (score: 0.65)
+Tokens:         ~76 tokens
 
 Validation warnings (1):
   warning: unexpected metadata field: 'argument-hint'
@@ -459,15 +487,15 @@ Multiple directories (results ranked by score, best first):
 $ aigent probe skills/* --query "validate a skill"
 Skill: aigent-validator
 ...
-Activation: STRONG ✓ — description aligns well with query (score: 0.65)
+Lexical match:  STRONG ✓ — query words overlap the description strongly (score: 0.65)
 
 Skill: aigent-scorer
 ...
-Activation: WEAK ⚠ — some overlap, but description may not trigger reliably (score: 0.25)
+Lexical match:  WEAK ⚠ — some query words overlap the description (score: 0.25)
 
 Skill: aigent-builder
 ...
-Activation: NONE ✗ — description does not match the test query (score: 0.00)
+Lexical match:  NONE ✗ — query words do not overlap the description (score: 0.00)
 ```
 
 Default directory (from inside a skill directory):
@@ -477,7 +505,7 @@ $ cd skills/aigent-validator
 $ aigent probe --query "validate a skill"
 Skill: aigent-validator
 ...
-Activation: STRONG ✓ — description aligns well with query (score: 0.65)
+Lexical match:  STRONG ✓ — query words overlap the description strongly (score: 0.65)
 ```
 
 ### `prompt` — Generate XML prompt block
@@ -618,6 +646,62 @@ $ aigent test my-skill/
 
 2 passed, 0 failed, 2 total
 ```
+
+#### Trigger eval sets
+
+skill-creator's `run_eval.py` and `run_loop.py` read trigger queries from a JSON
+file, an *eval set*:
+
+```json
+[
+  {"query": "pull the tables out of this PDF", "should_trigger": true},
+  {"query": "convert this Markdown text to a PDF", "should_trigger": false}
+]
+```
+
+`aigent test` can run such a file, and convert it from and to `tests.yml`, so one
+set of queries serves both tools:
+
+| `tests.yml` | Eval set |
+|-------------|----------|
+| `input` | `query` |
+| `should_match` | `should_trigger` |
+| `min_score`, `strength` | no equivalent |
+
+Run an eval set directly (`tests.yml` is neither read nor needed; output and exit
+code are the same as for a `tests.yml` run):
+
+```
+$ aigent test my-skill/ --eval-set trigger-evals.json
+```
+
+Merge an eval set into `tests.yml`:
+
+```
+$ aigent test my-skill/ --import trigger-evals.json
+warning: conflict on "convert this Markdown text to a PDF": kept should_match: true, skipped should_trigger: false
+Updated my-skill/tests.yml: 6 added, 1 already present, 1 in conflict
+```
+
+- A query with the same text as an existing one is not added again.
+- If the expectations differ, the existing entry is kept and the conflict is
+  reported. The exit code is still 0.
+- New queries are added as text after the existing ones, so comments, key order
+  and quoting stay as they were. Where the file's layout does not allow that (for
+  example `queries: []`, or a list written in flow style), the file is
+  rewritten: all values are kept, comments and formatting are not, and a warning
+  says so.
+- If there is nothing to add, the file is not touched.
+
+Write `tests.yml` out as an eval set:
+
+```
+$ aigent test my-skill/ --export trigger-evals.json
+warning: dropped strength of "pull the tables out of this PDF": eval sets have no equivalent
+Exported 8 queries to trigger-evals.json
+```
+
+An existing file is not overwritten unless `--force` is given.
 
 ### `upgrade` — Detect and apply best-practice improvements
 

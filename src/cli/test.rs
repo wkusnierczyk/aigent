@@ -1,11 +1,37 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+/// What `aigent test` does instead of running `tests.yml` (at most one).
+#[derive(clap::Args)]
+#[group(multiple = false)]
+pub(crate) struct Mode {
+    /// Generate a starter tests.yml for skills that lack one
+    #[arg(long)]
+    generate: bool,
+    /// Run a skill-creator trigger eval set (JSON) instead of tests.yml
+    #[arg(long, value_name = "FILE")]
+    eval_set: Option<PathBuf>,
+    /// Merge a skill-creator trigger eval set (JSON) into tests.yml
+    #[arg(long, value_name = "FILE")]
+    import: Option<PathBuf>,
+    /// Write tests.yml out as a skill-creator trigger eval set (JSON)
+    #[arg(long, value_name = "FILE")]
+    export: Option<PathBuf>,
+}
 
 pub(crate) fn run(
     skill_dirs: Vec<PathBuf>,
     format: super::Format,
     recursive: bool,
-    generate: bool,
+    mode: Mode,
+    force: bool,
 ) {
+    let Mode {
+        generate,
+        eval_set,
+        import,
+        export,
+    } = mode;
+
     let (dirs, disc_warnings) = super::resolve_dirs(&skill_dirs, recursive);
     for w in &disc_warnings {
         eprintln!("warning: {}: {}", w.path.display(), w.message);
@@ -17,6 +43,21 @@ pub(crate) fn run(
             eprintln!("Usage: aigent test <skill-dir> [<skill-dir>...]");
         }
         std::process::exit(1);
+    }
+
+    // An eval set holds the expectations for one skill.
+    if dirs.len() > 1 && (eval_set.is_some() || import.is_some() || export.is_some()) {
+        eprintln!(
+            "aigent test: --eval-set, --import and --export take exactly one skill, got {}",
+            dirs.len()
+        );
+        std::process::exit(1);
+    }
+    if let Some(file) = import {
+        return run_import(&dirs[0], &file);
+    }
+    if let Some(file) = export {
+        return run_export(&dirs[0], &file, force);
     }
 
     if generate {
@@ -55,7 +96,11 @@ pub(crate) fn run(
     let mut any_error = false;
 
     for dir in &dirs {
-        match aigent::run_test_suite(dir) {
+        let outcome = match &eval_set {
+            Some(file) => aigent::run_eval_set(dir, file),
+            None => aigent::run_test_suite(dir),
+        };
+        match outcome {
             Ok(result) => {
                 match format {
                     super::Format::Text => {
@@ -89,4 +134,64 @@ pub(crate) fn run(
     if total_failed > 0 || any_error {
         std::process::exit(1);
     }
+}
+
+fn run_import(dir: &Path, file: &Path) {
+    let result = aigent::import_eval_set(dir, file).unwrap_or_else(|e| {
+        eprintln!("aigent test: {}: {e}", dir.display());
+        std::process::exit(1);
+    });
+    for conflict in &result.conflicts {
+        eprintln!(
+            "warning: conflict on \"{}\": kept should_match: {}, skipped should_trigger: {}",
+            conflict.input, conflict.kept_should_match, !conflict.kept_should_match
+        );
+    }
+    if result.rewritten {
+        eprintln!(
+            "warning: {} was rewritten: all values are kept, comments and formatting are not",
+            result.path.display()
+        );
+    }
+    let action = match (result.created, result.added) {
+        (true, _) => "Created",
+        (false, 0) => "Nothing to add to",
+        (false, _) => "Updated",
+    };
+    eprintln!(
+        "{action} {}: {} added, {} already present, {} in conflict",
+        result.path.display(),
+        result.added,
+        result.already_present,
+        result.conflicts.len()
+    );
+}
+
+fn run_export(dir: &Path, file: &Path, force: bool) {
+    let result = match aigent::export_eval_set(dir, file, force) {
+        Ok(result) => result,
+        Err(e @ aigent::AigentError::AlreadyExists { .. }) => {
+            eprintln!("aigent test: {e} (use --force to overwrite)");
+            std::process::exit(1);
+        }
+        Err(e) => {
+            eprintln!("aigent test: {}: {e}", dir.display());
+            std::process::exit(1);
+        }
+    };
+    for dropped in &result.dropped {
+        let fields: Vec<&str> = [
+            dropped.min_score.map(|_| "min_score"),
+            dropped.strength.as_ref().map(|_| "strength"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        eprintln!(
+            "warning: dropped {} of \"{}\": eval sets have no equivalent",
+            fields.join(" and "),
+            dropped.input
+        );
+    }
+    eprintln!("Exported {} queries to {}", result.exported, file.display());
 }
