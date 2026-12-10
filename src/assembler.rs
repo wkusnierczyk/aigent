@@ -1,14 +1,16 @@
 //! Skill-to-plugin assembly: packages skill directories into a Claude Code plugin.
 //!
 //! Takes one or more skill directories and generates a complete plugin directory
-//! structure with a `plugin.json` manifest, `skills/` subdirectory containing
+//! structure with a `.claude-plugin/plugin.json` manifest, `skills/` subdirectory containing
 //! the skill files.
 
 use std::path::{Path, PathBuf};
 
+use crate::diagnostics::ValidationTarget;
 use crate::errors::{AigentError, Result};
 use crate::fs_util::{is_regular_dir, is_regular_file};
 use crate::parser::{find_skill_md, read_properties};
+use crate::plugin::layout::MANIFEST_DIR;
 
 /// Maximum recursion depth for directory operations.
 pub(crate) const MAX_RECURSION_DEPTH: usize = 10;
@@ -49,7 +51,8 @@ pub struct AssembleResult {
 /// Creates the output directory structure:
 /// ```text
 /// <output_dir>/
-/// ├── plugin.json
+/// ├── .claude-plugin/
+/// │   └── plugin.json
 /// ├── skills/
 /// │   ├── <skill-1>/
 /// │   │   └── SKILL.md
@@ -140,7 +143,7 @@ pub fn assemble_plugin(skill_dirs: &[&Path], opts: &AssembleOptions) -> Result<A
         let mut all_valid = true;
         for (name, _) in &skills {
             let dest_dir = skills_dir.join(name);
-            let diags = crate::validate(&dest_dir);
+            let diags = crate::validate_with_target(&dest_dir, ValidationTarget::ClaudeCode);
             if diags.iter().any(|d| d.is_error()) {
                 all_valid = false;
                 for d in &diags {
@@ -160,7 +163,9 @@ pub fn assemble_plugin(skill_dirs: &[&Path], opts: &AssembleOptions) -> Result<A
 
     // Generate plugin.json.
     let plugin_json = generate_plugin_json(&plugin_name, &skills)?;
-    std::fs::write(out.join("plugin.json"), plugin_json)?;
+    let manifest_dir = out.join(MANIFEST_DIR);
+    std::fs::create_dir_all(&manifest_dir)?;
+    std::fs::write(manifest_dir.join("plugin.json"), plugin_json)?;
 
     Ok(AssembleResult {
         plugin_dir: out.clone(),
@@ -282,7 +287,8 @@ mod tests {
         };
         let result = assemble_plugin(&[skill.as_path()], &opts).unwrap();
         assert_eq!(result.skills_count, 1);
-        assert!(out.join("plugin.json").exists());
+        assert!(out.join(".claude-plugin/plugin.json").exists());
+        assert!(!out.join("plugin.json").exists());
         assert!(out.join("skills/my-skill/SKILL.md").exists());
         assert!(!out.join("agents").exists());
         assert!(!out.join("hooks").exists());
@@ -328,7 +334,7 @@ mod tests {
             validate: false,
         };
         assemble_plugin(&[skill.as_path()], &opts).unwrap();
-        let json_str = fs::read_to_string(out.join("plugin.json")).unwrap();
+        let json_str = fs::read_to_string(out.join(".claude-plugin/plugin.json")).unwrap();
         let json: serde_json::Value = serde_json::from_str(&json_str).unwrap();
         assert_eq!(json["name"], "test-plugin");
         assert_eq!(json["version"], "0.1.0");
@@ -404,7 +410,7 @@ mod tests {
             validate: false,
         };
         assemble_plugin(&[skill.as_path()], &opts).unwrap();
-        let json_str = fs::read_to_string(out.join("plugin.json")).unwrap();
+        let json_str = fs::read_to_string(out.join(".claude-plugin/plugin.json")).unwrap();
         let json: serde_json::Value = serde_json::from_str(&json_str).unwrap();
         assert_eq!(json["name"], "first-skill");
     }
@@ -468,7 +474,8 @@ mod tests {
             validate: false,
         };
         assemble_plugin(&[skill.as_path()], &opts).unwrap();
-        let diags = crate::plugin::manifest::validate_manifest(&out.join("plugin.json"));
+        let diags =
+            crate::plugin::manifest::validate_manifest(&out.join(".claude-plugin/plugin.json"));
         let errors: Vec<_> = diags.iter().filter(|d| d.is_error()).collect();
         assert!(
             errors.is_empty(),

@@ -124,6 +124,9 @@ pub(crate) fn fixture_path(skill_dir: &Path) -> PathBuf {
 
 /// Parse the content of a `tests.yml` file.
 pub(crate) fn parse_queries(content: &str) -> Result<Vec<TriggerQuery>> {
+    crate::yaml_guard::check_cost(content).map_err(|why| AigentError::Parse {
+        message: format!("invalid tests.yml: the file {why}"),
+    })?;
     let fixture: TestFixture<Vec<TriggerQuery>> =
         serde_yaml_ng::from_str(content).map_err(|e| AigentError::Parse {
             message: format!("invalid tests.yml: {e}"),
@@ -147,12 +150,22 @@ pub(crate) fn read_queries(skill_dir: &Path) -> Result<Vec<TriggerQuery>> {
 
 /// Render a new `tests.yml` with a header comment.
 pub(crate) fn render_fixture(name: &str, queries: &[TriggerQuery]) -> Result<String> {
+    render_fixture_with_note(name, queries, None)
+}
+
+/// Render a new `tests.yml`, with an extra header comment line when `note` is given.
+pub(crate) fn render_fixture_with_note(
+    name: &str,
+    queries: &[TriggerQuery],
+    note: Option<&str>,
+) -> Result<String> {
     let yaml =
         serde_yaml_ng::to_string(&TestFixture { queries }).map_err(|e| AigentError::Parse {
             message: format!("failed to generate tests.yml: {e}"),
         })?;
+    let note = note.map(|n| format!("# {n}\n")).unwrap_or_default();
     Ok(format!(
-        "# Test fixture for {name}\n# Run with: aigent test {name}/\n{yaml}"
+        "# Test fixture for {name}\n# Run with: aigent test {name}/\n{note}{yaml}"
     ))
 }
 
@@ -560,5 +573,16 @@ mod tests {
         assert!(!result.results[0].passed);
         assert!(!result.results[0].lexical_unreliable);
         assert!(!format_text(&result).contains("lexical-unreliable"));
+    }
+
+    #[test]
+    fn costly_fixture_is_not_parsed() {
+        let deep = format!("queries: {}", "[".repeat(100_000));
+        let err = parse_queries(&deep).unwrap_err();
+        assert!(err.to_string().contains("too many brackets"), "{err}");
+        // A long file is fine, whatever its text.
+        let query = "  - input: \"Explain the [ character\"\n    should_match: true\n";
+        let long = format!("queries:\n{}", query.repeat(1000));
+        assert_eq!(parse_queries(&long).unwrap().len(), 1000);
     }
 }
