@@ -7,7 +7,7 @@
 //!
 //! # Decision rule
 //!
-//! The first tool call of the main agent decides:
+//! The first complete tool call of the main agent decides:
 //!
 //! - `Skill` naming the trial skill, or `Read` of a file in the trial skill's folder: triggered.
 //! - Any other tool, another skill or another file: not triggered, even if the trial skill is
@@ -16,14 +16,19 @@
 //!   to do and then calls the skill.
 //! - A reply that ends by itself (`end_turn`) with text and no tool call: not triggered.
 //!
+//! A call is complete when the CLI prints the `assistant` message that holds it, or its
+//! `content_block_stop`. Both come before the tool runs, but only just, so the process has to be
+//! killed at once. A call that an API error breaks off decides nothing, whatever the tool: the CLI
+//! drops it and repeats the request, and the new reply may call another tool.
+//!
 //! A reply that ends in any other way decides nothing, because the CLI goes on after it: it
 //! resumes a reply cut by the token limit, asks again after an empty or refused one, and repeats
 //! the request after an API error. A reply broken off by an API error looks like a finished one
 //! (`message_stop` follows the text) except that no stop reason was sent.
 //!
-//! Skill-creator's `run_eval.py` uses the same first-tool rule, but it takes every `message_stop`
-//! and every stream that ends as "not triggered", and it looks for the skill's name anywhere in
-//! the tool input.
+//! Skill-creator's `run_eval.py` uses the same first-tool rule, but it decides on another tool as
+//! soon as its name arrives, takes every `message_stop` and every stream that ends as "not
+//! triggered", and looks for the skill's name anywhere in the tool input.
 
 use std::fmt;
 
@@ -107,7 +112,7 @@ pub(crate) struct StreamParser {
 /// What has been seen of the reply being streamed.
 #[derive(Debug, Default)]
 struct Reply {
-    /// The `Skill` or `Read` call being streamed, with its input so far.
+    /// The tool call being streamed, with its input so far.
     call: Option<(String, String)>,
     has_text: bool,
     stop_reason: Option<String>,
@@ -194,12 +199,9 @@ impl StreamParser {
             "content_block_start" => {
                 let block = &event["content_block"];
                 if block["type"] == "tool_use" {
-                    let tool = block["name"].as_str()?;
-                    if target_field(tool).is_none() {
-                        // No need to wait for the input.
-                        return Some(other_tool(tool));
-                    }
-                    self.reply.call = Some((tool.to_string(), String::new()));
+                    // Even another tool's name is not enough: the reply may break off before the
+                    // block ends, and the CLI then drops the call and repeats the request.
+                    self.reply.call = Some((block["name"].as_str()?.to_string(), String::new()));
                 }
             }
             "content_block_delta" => {
@@ -423,6 +425,7 @@ mod tests {
             ("max-tokens-then-skill", Triggered),
             ("api-error-retried", Triggered),
             ("api-error-mid-text-retried", Triggered),
+            ("api-error-mid-other-tool-retried", Triggered),
             ("other-tool-first", other("Bash")),
             ("other-skill", other("Skill")),
             ("read-other-file", other("Read")),
@@ -508,10 +511,10 @@ mod tests {
     }
 
     #[test]
-    fn another_tool_is_decided_at_its_name() {
+    fn another_tool_is_decided_when_its_call_is_complete() {
         let lines = lines("other-tool-first");
         let decided = &lines[lines_needed(&lines) - 1];
-        assert!(decided.contains("content_block_start"), "{decided}");
+        assert!(decided.contains("\"type\":\"assistant\""), "{decided}");
     }
 
     #[test]
@@ -555,17 +558,18 @@ mod tests {
 
     #[test]
     fn without_full_messages_the_partial_ones_decide() {
-        for name in [
-            "skill",
-            "skill-split-input",
-            "read-skill-md",
-            "thinking-then-skill",
+        for (name, outcome) in [
+            ("skill", TrialOutcome::Triggered),
+            ("skill-split-input", TrialOutcome::Triggered),
+            ("read-skill-md", TrialOutcome::Triggered),
+            ("thinking-then-skill", TrialOutcome::Triggered),
+            ("other-tool-first", other("Bash")),
         ] {
             let partial: Vec<String> = lines(name)
                 .into_iter()
                 .filter(|line| !line.contains("\"type\":\"assistant\""))
                 .collect();
-            assert_eq!(run(&partial), TrialOutcome::Triggered, "{name}");
+            assert_eq!(run(&partial), outcome, "{name}");
         }
     }
 

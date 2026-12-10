@@ -37,6 +37,7 @@ The trial skill is `trip-planner-1a2b3c4d`. After the replies listed, the stub a
 | `api-error-mid-text` | An error event in the middle of a text, then only HTTP 529 |
 | `api-error-mid-text-retried` | An error event in the middle of a text, then the `Skill` call, not streamed |
 | `api-error-mid-tool-retried` | An error event before the `Skill` call ends, then a text, not streamed |
+| `api-error-mid-other-tool-retried` | An error event before a `Bash` call ends, then the `Skill` call, not streamed |
 | `local-command` | None: the query is `/compact`, which the CLI handles itself |
 
 ## Scrubbing

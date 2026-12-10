@@ -40,9 +40,9 @@ def tool(name, parts=1, **args):
     deltas = [{"type": "input_json_delta", "partial_json": p} for p in ["", *pieces(json.dumps(args), parts)]]
     return {"type": "tool_use", "id": None, "name": name, "input": {}}, deltas
 
-# A Skill call whose input is not valid JSON
-CUT_SKILL_CALL = {"type": "tool_use", "id": None, "name": "Skill", "input": {}}, [
-    {"type": "input_json_delta", "partial_json": '{"skill": "trip-pl'}]
+def raw_tool(name, raw):
+    """A tool call with the given text as its input, which need not be valid JSON."""
+    return {"type": "tool_use", "id": None, "name": name, "input": {}}, [{"type": "input_json_delta", "partial_json": raw}]
 
 def pieces(s, n):
     size = -(-len(s) // n)
@@ -70,7 +70,7 @@ def scenarios(project):
         "other-skill": [reply(tool("Skill", skill="no-such-skill", args=f"not {SKILL}"))],
         "read-other-file": [reply(tool("Read", file_path=f"{project}/notes.md")), reply(use_skill)],
         "parallel-tools": [reply(tool("Read", file_path=f"{project}/notes.md"), use_skill)],
-        "unreadable-input": [reply(CUT_SKILL_CALL)],
+        "unreadable-input": [reply(raw_tool("Skill", '{"skill": "trip-pl'))],
         "text-only": [reply(text("Day one: Alfama and the castle."))],
         "empty-then-skill": [reply(), reply(use_skill)],
         "max-tokens-then-skill": [reply(text("Day one: Alfama"), stop="max_tokens"), reply(use_skill)],
@@ -80,6 +80,7 @@ def scenarios(project):
         "api-error-mid-text": [reply(text("Let me look at"), cut=True), *overloaded],
         "api-error-mid-text-retried": [reply(text("Let me look at"), cut=True), reply(use_skill)],
         "api-error-mid-tool-retried": [reply(use_skill, cut=True), reply(text("Day one: Alfama."))],
+        "api-error-mid-other-tool-retried": [reply(raw_tool("Bash", '{"command": "l'), cut=True), reply(use_skill)],
         "local-command": [],
     }
 
