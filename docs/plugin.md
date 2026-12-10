@@ -32,7 +32,7 @@ approve `aigent test --engine claude` and `aigent test --generate --llm`, which 
 money or plan usage, and no pattern with a `*` can exclude them. The skill therefore
 approves nothing for `aigent test`: every run shows a permission prompt, and the skill
 tells Claude to ask you first, with the number of calls, before either option. For the
-same reason `aigent-builder` approves only `aigent new`, `init` and `validate`, not every
+same reason `aigent-builder` approves only `aigent new` (also with `--no-llm`), `init` and `validate`, not every
 `aigent` command. See
 [Permissions](https://code.claude.com/docs/en/permissions.md#wildcard-patterns).
 
