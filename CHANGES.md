@@ -8,6 +8,7 @@ LLM controls: one switch that keeps every command away from the configured LLM p
 - `upgrade --llm` asks the configured LLM provider for a better description (U004), and reports a description that does not match the body (U005), missing examples (U006) and a body to split (U007). It shows a diff and changes nothing without `--apply`; only a description that passes the checks can be applied (#229)
 - `upgrade --rules` selects the rules to run (#229)
 - Line breaks and control characters in a query are escaped in the text output of `test` and `probe`, so that an eval set cannot fake result lines (#241)
+- `--in-project` no longer fails when another run in the project ends at the same moment (#249)
 
 Library:
 
