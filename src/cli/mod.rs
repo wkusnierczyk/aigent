@@ -8,6 +8,7 @@ use aigent::diagnostics::ValidationTarget;
 mod build;
 mod check;
 mod doc;
+mod engine;
 mod format;
 mod init;
 mod new;
@@ -115,10 +116,13 @@ enum Commands {
         /// Run directory structure checks
         #[arg(long)]
         structure: bool,
+        /// Check the eval cases under evals/ (the `claude plugin eval` layout)
+        #[arg(long)]
+        evals: bool,
         /// Discover skills recursively
         #[arg(long)]
         recursive: bool,
-        /// Apply automatic fixes for fixable issues
+        /// Apply automatic fixes for fixable issues (with --evals, also in eval cases)
         #[arg(long)]
         apply_fixes: bool,
         /// Watch for changes and re-validate (requires 'watch' feature)
@@ -146,7 +150,7 @@ enum Commands {
         /// Discover skills recursively
         #[arg(long)]
         recursive: bool,
-        /// Apply automatic fixes for fixable issues
+        /// Apply automatic fixes for fixable issues, also in eval cases
         #[arg(long)]
         apply_fixes: bool,
     },
@@ -215,7 +219,7 @@ enum Commands {
         #[arg(long)]
         recursive: bool,
     },
-    /// Measure the lexical match between a skill and a sample query
+    /// Measure the lexical match between a skill and a sample query, or ask Claude (--engine claude)
     Probe {
         /// Paths to skill directories or SKILL.md files [default: .]
         #[arg(default_value = ".")]
@@ -226,6 +230,8 @@ enum Commands {
         /// Output format
         #[arg(long, value_enum, default_value_t = Format::Text)]
         format: Format,
+        #[command(flatten)]
+        engine: engine::EngineArgs,
     },
     /// Assemble skills into a Claude Code plugin
     Build {
@@ -255,6 +261,8 @@ enum Commands {
         recursive: bool,
         #[command(flatten)]
         mode: test::Mode,
+        #[command(flatten)]
+        engine: engine::EngineArgs,
         /// With --generate, draft trigger and near-miss queries with an LLM
         #[arg(long, requires = "generate")]
         llm: bool,
@@ -327,6 +335,7 @@ pub fn run(cli: Cli) {
             format,
             target,
             structure,
+            evals,
             recursive,
             apply_fixes,
             watch,
@@ -335,6 +344,7 @@ pub fn run(cli: Cli) {
             format,
             target,
             structure,
+            evals,
             recursive,
             apply_fixes,
             watch,
@@ -390,7 +400,8 @@ pub fn run(cli: Cli) {
             skill_dirs,
             query,
             format,
-        }) => probe::run(skill_dirs, query, format),
+            engine,
+        }) => probe::run(skill_dirs, query, format, &engine),
         Some(Commands::Build {
             skill_dirs,
             output,
@@ -402,9 +413,16 @@ pub fn run(cli: Cli) {
             format,
             recursive,
             mode,
+            engine,
             llm,
             force,
-        }) => test::run(skill_dirs, format, recursive, mode, llm, cli.no_llm, force),
+        }) => {
+            if llm && cli.no_llm {
+                eprintln!("aigent test: --llm and --no-llm contradict each other; use one");
+                std::process::exit(1);
+            }
+            test::run(skill_dirs, format, recursive, mode, &engine, llm, force)
+        }
         Some(Commands::Upgrade {
             skill_dir,
             apply,
@@ -485,4 +503,26 @@ fn resolve_dirs(
         }
     }
     (dirs, warnings)
+}
+
+/// Fix the eval cases of a skill (`--apply-fixes`), and report each change on stderr:
+/// some of them add files.
+fn fix_eval_cases(dir: &std::path::Path) {
+    let fixes = aigent::fix_cases(dir);
+    if !fixes.applied.is_empty() {
+        let count = fixes.applied.len();
+        eprintln!(
+            "Applied {count} fix(es) to eval cases in {}:",
+            dir.display()
+        );
+        for fix in &fixes.applied {
+            eprintln!("  {fix}");
+        }
+    }
+    if let Some(reason) = &fixes.skipped {
+        eprintln!("note: {reason}");
+    }
+    for failure in &fixes.failed {
+        eprintln!("warning: could not apply a fix: {failure}");
+    }
 }

@@ -68,14 +68,30 @@ src/
 ├── test_runner.rs                  # Fixture-based testing (tests.yml)
 ├── trigger_set.rs                  # skill-creator trigger eval sets: run, import, export
 ├── fs_util.rs                      # Symlink-safe filesystem helpers
+├── yaml_guard.rs                   # Limits on untrusted YAML, checked before parsing
 ├── main.rs                         # CLI entry point (clap)
 ├── llm/
 │   ├── mod.rs                      # LlmProvider trait, provider detection, resolve_provider
 │   └── providers/                  # Anthropic, OpenAI, Google, Ollama
+├── probe/
+│   ├── mod.rs                      # Model-backed probe: options, trials, report
+│   ├── claude.rs                   # Trigger decision from a `claude -p` event stream
+│   ├── install.rs                  # Copy of the skill under a unique name
+│   ├── policy.rs                   # Settings that interfere with the hook that denies tools
+│   └── process.rs                  # Process trees and Ctrl-C (system calls)
+├── evals/
+│   ├── mod.rs                      # Eval case discovery, EvalCase, public API
+│   ├── parse.rs                    # prompt.md, case.yaml and grader files
+│   ├── rules.rs                    # Rules about folders, settings and paths
+│   ├── graders.rs                  # Rules about graders
+│   ├── fix.rs                      # Fixes for --apply-fixes
+│   ├── js_regex.rs                 # Regexes that JavaScript cannot compile
+│   └── legacy.rs                   # The older evals.json format
 ├── plugin/
 │   ├── mod.rs                      # Plugin module declarations
 │   ├── manifest.rs                 # plugin.json manifest validation
 │   ├── hooks.rs                    # hooks.json validation
+│   ├── layout.rs                   # Where the manifest and the components are
 │   ├── agent.rs                    # Agent file (.md) validation
 │   ├── command.rs                  # Command file (.md) validation
 │   └── cross.rs                    # Cross-component consistency checks
@@ -166,11 +182,33 @@ UPDATE_EXPECTED=1 cargo test --test anthropics_skills -- --ignored codes_match_e
 
 The `PIN` file next to it names the upstream commit and describes how to update the snapshot.
 
+### Recorded `claude -p` streams
+
+The tests of `src/probe/claude.rs` run over streams in `tests/fixtures/streams/`, recorded by
+`scripts/record-streams.py` from the installed Claude Code CLI against a local stub of the API, so
+they cost nothing. The `README.md` next to them says how to record them again for a newer CLI.
+
+### Tests of `--engine claude`
+
+No test may reach the real `claude`, because that costs money. `tests/claude_engine.rs` compiles
+`tests/support/fake_claude.rs` with `rustc` and runs `aigent` with a `PATH` that holds only this
+stand-in. It replays the recorded streams; words in the query tell it to hang, fail or leave a child
+process behind.
+
+Nothing that the model asks for may run during a trial, not even if `claude` goes on after the
+decision. `scripts/check-tool-denial.py` checks that with the installed CLI and the stub of the
+API (macOS only, no model is called). Run it when you record the streams for a newer CLI, and when
+you change `src/probe/settings.json` or the arguments of `claude`.
+
 ### Upstream drift
 
 `.github/workflows/drift.yml` runs weekly (Monday, 05:17 UTC) and on demand. It builds aigent,
 clones `anthropics/skills` HEAD, and compares `aigent check` with the snapshot through
 `scripts/drift.sh`. Skills under `excluded` in `expected.json` are ignored.
+
+`aigent check` also checks the eval cases of every skill that has an `evals/` folder (the T-codes
+appear in the same JSON output), so the job needs no separate `validate --evals` step: a skill
+whose cases start to fail shows up as a changed set of codes.
 
 ```bash
 scripts/drift.sh <aigent-binary> <clone-of-anthropics-skills>   # Markdown report on stdout

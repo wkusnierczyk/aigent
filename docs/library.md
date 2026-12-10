@@ -8,6 +8,12 @@ use std::path::Path;
 // Validate a skill directory
 let errors = aigent::validate(Path::new("my-skill"));
 
+// Check the skill's eval cases (the `claude plugin eval` layout)
+let eval_diags = aigent::validate_cases(Path::new("my-skill"));
+
+// Fix the eval case faults that have one right answer
+let fixes = aigent::fix_cases(Path::new("my-skill"));
+
 // Read skill properties
 let props = aigent::read_properties(Path::new("my-skill")).unwrap();
 
@@ -20,6 +26,17 @@ let result = aigent::format_skill(Path::new("my-skill")).unwrap();
 // Run a skill-creator trigger eval set, or merge it into tests.yml
 let suite = aigent::run_eval_set(Path::new("my-skill"), Path::new("trigger-evals.json")).unwrap();
 let import = aigent::import_eval_set(Path::new("my-skill"), Path::new("trigger-evals.json")).unwrap();
+
+// Ask Claude each query of tests.yml. This costs money or plan usage: at least one model
+// call per query and run, through the `claude` CLI. Results vary between runs.
+let queries = aigent::probe::trigger_queries(Path::new("my-skill")).unwrap();
+let mut options = aigent::probe::ClaudeOptions::default();
+options.runs = 5;
+// options.project = Some("my-app".into()); // next to the skills of a project
+let probe = aigent::probe::ClaudeProbe::new(options).unwrap();
+println!("{} trials", probe.trials(queries.len()));
+let report = probe.run(Path::new("my-skill"), &queries, None).unwrap();
+print!("{}", aigent::probe::format_report(&report));
 
 // Assemble skills into a plugin
 let opts = aigent::AssembleOptions {
@@ -40,7 +57,8 @@ let spec = aigent::SkillSpec {
 let result = aigent::build_skill(&spec).unwrap();
 
 // Validate a plugin directory (manifest, hooks, agents, commands, skills)
-let manifest_diags = aigent::validate_manifest(Path::new("my-plugin/plugin.json"));
-let hooks_diags = aigent::validate_hooks(Path::new("my-plugin/hooks.json"));
+let layout = aigent::PluginLayout::read(Path::new("my-plugin"));
+let manifest_diags = layout.manifest.map(|file| aigent::validate_manifest(&file.path));
+let hooks_diags: Vec<_> = layout.hooks.iter().map(|file| aigent::validate_hooks(&file.path)).collect();
 let cross_diags = aigent::validate_cross_component(Path::new("my-plugin"));
 ```

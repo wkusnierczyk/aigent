@@ -40,6 +40,21 @@ pub enum AigentError {
         /// The path that already exists.
         path: std::path::PathBuf,
     },
+
+    /// A model-backed probe could not run.
+    #[error("{message}")]
+    Probe {
+        /// Description of the problem.
+        message: String,
+    },
+
+    /// A model-backed probe was stopped before all its trials were run, for a reason that concerns
+    /// every skill: it was interrupted, or its trials cannot work on this machine.
+    #[error("{message}")]
+    ProbeStopped {
+        /// Description of the problem, such as the message of the `claude` CLI.
+        message: String,
+    },
 }
 
 /// Format validation errors for display.

@@ -10,6 +10,7 @@ const BUNDLED: &[(&str, &str)] = &[
     ("aigent-builder", "create a new skill from a description"),
     ("aigent-validator", "validate a skill file"),
     ("aigent-scorer", "review skill quality and score it"),
+    ("aigent-tester", "run tests.yml for my skill"),
 ];
 
 fn aigent() -> Command {

@@ -1,0 +1,8 @@
+{
+  "disableAllHooks": false,
+  "hooks": {
+    "PreToolUse": [
+      {"matcher": "*", "hooks": [{"type": "command", "command": "exit 2", "onFailure": "block"}]}
+    ]
+  }
+}

@@ -65,10 +65,18 @@ pub(crate) fn run(
             }
         }
 
+        // Fix the eval cases, which are checked below with or without --no-validate.
+        if apply_fixes {
+            super::fix_eval_cases(dir);
+        }
+
         // Append structure checks if requested.
         if structure {
             diags.extend(aigent::validate_structure(dir));
         }
+
+        // Check the eval cases, if the skill has any.
+        diags.extend(aigent::check_cases(dir));
 
         all_diags.push((dir.clone(), diags));
     }

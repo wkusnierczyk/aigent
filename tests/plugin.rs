@@ -27,6 +27,31 @@ fn validate_validator_skill() {
         .success();
 }
 
+#[test]
+fn validate_plugin_passes_on_this_repository() {
+    let output = aigent()
+        .args(["validate-plugin", ".", "--format", "json"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let paths: Vec<_> = json
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|entry| entry["path"].as_str())
+        .collect();
+    for path in [
+        ".claude-plugin/plugin.json",
+        "hooks/hooks.json",
+        "skills/aigent-builder",
+        "skills/aigent-scorer",
+        "skills/aigent-validator",
+    ] {
+        assert!(paths.contains(&path), "{path} not in {paths:?}");
+    }
+}
+
 // ── Plugin manifest tests ───────────────────────────────────────────
 
 fn read_plugin_json() -> serde_json::Value {
@@ -298,4 +323,459 @@ fn builder_skill_valid_with_claude_code_target() {
         ])
         .assert()
         .success();
+}
+
+// ── Hook command: runs the real command string of hooks.json ────────
+
+/// The shell command of the PostToolUse hook.
+fn hook_command() -> String {
+    let content = fs::read_to_string("hooks/hooks.json").unwrap();
+    let json: serde_json::Value = serde_json::from_str(&content).unwrap();
+    json["hooks"]["PostToolUse"][0]["hooks"][0]["command"]
+        .as_str()
+        .expect("the hook should have a command")
+        .to_string()
+}
+
+/// Find an executable on the real PATH.
+#[cfg(unix)]
+fn find_tool(name: &str) -> Option<std::path::PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|dir| dir.join(name))
+        .find(|candidate| candidate.is_file())
+}
+
+/// The recorded PostToolUse input of a Write or Edit of `file`.
+#[cfg(unix)]
+fn hook_input(tool: &str, file: &Path) -> String {
+    serde_json::json!({
+        "session_id": "recorded",
+        "hook_event_name": "PostToolUse",
+        "tool_name": tool,
+        "tool_input": {"file_path": file.to_string_lossy(), "content": "x"},
+        "tool_response": {"success": true},
+    })
+    .to_string()
+}
+
+/// A scratch environment for the hook: a PATH folder holding `dirname`, `jq` (when
+/// `with_jq`) and a stand-in `aigent` that logs one argument per line (when `stub`),
+/// or the real binary (when `real`).
+#[cfg(unix)]
+struct HookEnv {
+    root: tempfile::TempDir,
+    bin: std::path::PathBuf,
+    log: std::path::PathBuf,
+}
+
+#[cfg(unix)]
+impl HookEnv {
+    /// `None` when a tool the test needs is not installed.
+    fn new(with_jq: bool, aigent_kind: Option<bool>) -> Option<HookEnv> {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let root = tempfile::tempdir().unwrap();
+        let bin = root.path().join("bin");
+        fs::create_dir(&bin).unwrap();
+        symlink(find_tool("dirname")?, bin.join("dirname")).unwrap();
+        if with_jq {
+            symlink(find_tool("jq")?, bin.join("jq")).unwrap();
+        }
+        let log = root.path().join("aigent.log");
+        let status = root.path().join("aigent.status");
+        match aigent_kind {
+            Some(true) => {
+                let real = aigent().get_program().to_owned();
+                symlink(real, bin.join("aigent")).unwrap();
+            }
+            Some(false) => {
+                let script = bin.join("aigent");
+                fs::write(
+                    &script,
+                    format!(
+                        "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\" >> '{}'; done\n\
+                         echo stub-out; echo stub-err >&2\n\
+                         s=0; [ -f '{}' ] && read -r s < '{}'; exit \"$s\"\n",
+                        log.display(),
+                        status.display(),
+                        status.display()
+                    ),
+                )
+                .unwrap();
+                fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            None => {}
+        }
+        Some(HookEnv { root, bin, log })
+    }
+
+    /// Make the stand-in `aigent` exit with `status`.
+    fn set_status(&self, status: i32) {
+        fs::write(self.root.path().join("aigent.status"), status.to_string()).unwrap();
+    }
+
+    /// Run the hook command with `input` on stdin; returns (success, stdout+stderr).
+    fn run(&self, input: &str) -> (bool, String) {
+        let (code, stdout, stderr) = self.run_full(input);
+        (code == 0, format!("{stdout}{stderr}"))
+    }
+
+    /// Run the hook command with `input` on stdin; returns (exit code, stdout, stderr).
+    fn run_full(&self, input: &str) -> (i32, String, String) {
+        use std::io::Write;
+        use std::process::{Command as Proc, Stdio};
+        let mut child = Proc::new("/bin/sh")
+            .arg("-c")
+            .arg(hook_command())
+            .env("PATH", &self.bin)
+            .current_dir(self.root.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // Without jq the hook exits before it reads its input, which may close the pipe first.
+        let written = child.stdin.take().unwrap().write_all(input.as_bytes());
+        if let Err(e) = written {
+            assert_eq!(e.kind(), std::io::ErrorKind::BrokenPipe, "{e}");
+        }
+        let out = child.wait_with_output().unwrap();
+        (
+            out.status.code().unwrap(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    }
+
+    /// The arguments of the stand-in `aigent` calls, one per line.
+    fn calls(&self) -> Vec<String> {
+        fs::read_to_string(&self.log)
+            .unwrap_or_default()
+            .lines()
+            .map(String::from)
+            .collect()
+    }
+}
+
+/// Make `<root>/<skill>/SKILL.md` and an `evals/case/graders` folder; returns the skill dir.
+#[cfg(unix)]
+fn hook_skill(root: &Path, skill: &str) -> std::path::PathBuf {
+    let dir = root.join(skill);
+    fs::create_dir_all(dir.join("evals/case/graders")).unwrap();
+    fs::write(dir.join("SKILL.md"), "---\nname: x\ndescription: y\n---\n").unwrap();
+    dir
+}
+
+#[cfg(unix)]
+#[test]
+fn hook_validates_the_skill_when_skill_md_is_edited() {
+    let Some(env) = HookEnv::new(true, Some(false)) else {
+        return;
+    };
+    let dir = hook_skill(env.root.path(), "my-skill");
+    let (ok, _) = env.run(&hook_input("Edit", &dir.join("SKILL.md")));
+    assert!(ok);
+    assert_eq!(env.calls(), ["validate", "--", &dir.to_string_lossy()]);
+}
+
+#[cfg(unix)]
+#[test]
+fn hook_validates_evals_when_a_file_under_evals_is_edited() {
+    let Some(env) = HookEnv::new(true, Some(false)) else {
+        return;
+    };
+    let dir = hook_skill(env.root.path(), "my-skill");
+    for file in ["evals/case/prompt.md", "evals/case/graders/g.md"] {
+        let (ok, _) = env.run(&hook_input("Write", &dir.join(file)));
+        assert!(ok);
+    }
+    let d = dir.to_string_lossy();
+    assert_eq!(
+        env.calls(),
+        ["validate", "--evals", "--", &d, "validate", "--evals", "--", &d]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn hook_quotes_paths_with_spaces_and_quotes() {
+    let Some(env) = HookEnv::new(true, Some(false)) else {
+        return;
+    };
+    let name = "my 'skill\" $(touch pwned) `touch pwned2` ;x";
+    let dir = hook_skill(env.root.path(), name);
+    for file in ["SKILL.md", "evals/case/prompt.md"] {
+        let (ok, _) = env.run(&hook_input("Edit", &dir.join(file)));
+        assert!(ok);
+    }
+    let d = dir.to_string_lossy().into_owned();
+    assert_eq!(
+        env.calls(),
+        ["validate", "--", &d, "validate", "--evals", "--", &d]
+    );
+    for pwned in ["pwned", "pwned2"] {
+        assert!(!env.root.path().join(pwned).exists());
+        assert!(!dir.join(pwned).exists());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn hook_ignores_unrelated_files() {
+    let Some(env) = HookEnv::new(true, Some(false)) else {
+        return;
+    };
+    let dir = hook_skill(env.root.path(), "my-skill");
+    fs::create_dir_all(dir.join("scripts/evals")).unwrap();
+    // A plugin's own top-level evals/ folder has no SKILL.md above it.
+    let plugin_evals = env.root.path().join("plugin/evals/case");
+    fs::create_dir_all(&plugin_evals).unwrap();
+    for file in [
+        dir.join("README.md"),
+        dir.join("scripts/run.sh"),
+        dir.join("scripts/evals/x.md"),
+        dir.join("NOTSKILL.md.bak"),
+        plugin_evals.join("prompt.md"),
+        std::path::PathBuf::from("relative.md"),
+    ] {
+        let (ok, text) = env.run(&hook_input("Edit", &file));
+        assert!(ok, "{file:?}: {text}");
+        assert!(text.is_empty(), "{file:?}: {text}");
+    }
+    // No file_path at all, and input that is not JSON.
+    for input in [r#"{"tool_input": {}}"#, "not json"] {
+        let (ok, text) = env.run(input);
+        assert!(ok && text.is_empty(), "{input}: {text}");
+    }
+    assert!(env.calls().is_empty(), "{:?}", env.calls());
+}
+
+#[cfg(unix)]
+#[test]
+fn hook_does_nothing_without_jq_or_aigent() {
+    let dir_of = |env: &HookEnv| hook_skill(env.root.path(), "my-skill");
+    if let Some(env) = HookEnv::new(false, Some(false)) {
+        let dir = dir_of(&env);
+        let (ok, text) = env.run(&hook_input("Edit", &dir.join("SKILL.md")));
+        assert!(ok && text.is_empty(), "{text}");
+        assert!(env.calls().is_empty());
+    }
+    if let Some(env) = HookEnv::new(true, None) {
+        let dir = dir_of(&env);
+        for file in ["SKILL.md", "evals/case/prompt.md"] {
+            let (ok, text) = env.run(&hook_input("Edit", &dir.join(file)));
+            assert!(ok && text.is_empty(), "{text}");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn hook_reports_eval_diagnostics_of_the_real_binary() {
+    let Some(env) = HookEnv::new(true, Some(true)) else {
+        return;
+    };
+    let dir = env.root.path().join("adding-orders");
+    fs::create_dir_all(dir.join("evals/orders-total/graders")).unwrap();
+    fs::write(
+        dir.join("SKILL.md"),
+        "---\nname: adding-orders\ndescription: Adds up orders. Use when asked for a total.\n---\nBody.\n",
+    )
+    .unwrap();
+    // A case with no grader.
+    fs::write(
+        dir.join("evals/orders-total/prompt.md"),
+        "Add up the orders.\n",
+    )
+    .unwrap();
+
+    let (ok, text) = env.run(&hook_input(
+        "Edit",
+        &dir.join("evals/orders-total/prompt.md"),
+    ));
+    assert!(!ok, "validation errors exit 2");
+    assert!(text.contains("evals/orders-total"), "{text}");
+    assert!(text.contains("grader"), "{text}");
+
+    // Editing SKILL.md alone does not check the cases.
+    let (_, text) = env.run(&hook_input("Edit", &dir.join("SKILL.md")));
+    assert!(!text.contains("grader"), "{text}");
+}
+
+#[cfg(unix)]
+#[test]
+fn hook_shows_validation_errors_to_claude() {
+    let Some(env) = HookEnv::new(true, Some(false)) else {
+        return;
+    };
+    let dir = hook_skill(env.root.path(), "my-skill");
+    // aigent exits 1: output goes to stderr, nothing to stdout, and the hook exits 2.
+    env.set_status(1);
+    for file in ["SKILL.md", "evals/case/prompt.md"] {
+        let (code, stdout, stderr) = env.run_full(&hook_input("Edit", &dir.join(file)));
+        assert_eq!(code, 2, "{file}");
+        assert!(stdout.is_empty(), "{stdout}");
+        assert_eq!(stderr, "stub-out\nstub-err\n", "{file}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn hook_exits_0_for_other_statuses_of_aigent() {
+    let Some(env) = HookEnv::new(true, Some(false)) else {
+        return;
+    };
+    let dir = hook_skill(env.root.path(), "my-skill");
+    // 0 clean or warnings only, 2 usage error, 101 panic, 127 not runnable, 137 killed.
+    for status in [0, 2, 101, 127, 137] {
+        env.set_status(status);
+        for file in ["SKILL.md", "evals/case/prompt.md"] {
+            let (code, stdout, stderr) = env.run_full(&hook_input("Edit", &dir.join(file)));
+            assert_eq!(
+                (code, stdout.as_str(), stderr.as_str()),
+                (0, "", ""),
+                "{status} {file}"
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn hook_exit_codes_without_findings_are_0_and_silent() {
+    let Some(env) = HookEnv::new(true, Some(false)) else {
+        return;
+    };
+    let dir = hook_skill(env.root.path(), "my-skill");
+    env.set_status(1); // would be reported, if the hook ran aigent
+    for input in [
+        hook_input("Edit", &dir.join("README.md")),
+        r#"{"tool_input": {}}"#.to_string(),
+        "not json".to_string(),
+    ] {
+        let (code, stdout, stderr) = env.run_full(&input);
+        assert_eq!(
+            (code, stdout.as_str(), stderr.as_str()),
+            (0, "", ""),
+            "{input}"
+        );
+    }
+    let Some(no_jq) = HookEnv::new(false, Some(false)) else {
+        return;
+    };
+    let dir = hook_skill(no_jq.root.path(), "my-skill");
+    no_jq.set_status(1);
+    let (code, stdout, stderr) = no_jq.run_full(&hook_input("Edit", &dir.join("SKILL.md")));
+    assert_eq!((code, stdout.as_str(), stderr.as_str()), (0, "", ""));
+    let Some(no_aigent) = HookEnv::new(true, None) else {
+        return;
+    };
+    let dir = hook_skill(no_aigent.root.path(), "my-skill");
+    let (code, stdout, stderr) = no_aigent.run_full(&hook_input("Edit", &dir.join("SKILL.md")));
+    assert_eq!((code, stdout.as_str(), stderr.as_str()), (0, "", ""));
+}
+
+/// With the real binary: errors exit 2 on stderr; warnings only, or clean, exit 0.
+#[cfg(unix)]
+#[test]
+fn hook_real_binary_exit_codes() {
+    let Some(env) = HookEnv::new(true, Some(true)) else {
+        return;
+    };
+    let dir = env.root.path().join("adding-orders");
+    fs::create_dir_all(dir.join("evals/orders-total/graders")).unwrap();
+    let skill = |name: &str| {
+        format!("---\nname: {name}\ndescription: Adds up orders. Use when asked for a total.\n---\nBody.\n")
+    };
+    let edit = |file: &str| env.run_full(&hook_input("Edit", &dir.join(file)));
+
+    // Error: the name differs from the folder's (E-code), so validate exits 1.
+    fs::write(dir.join("SKILL.md"), skill("other-name")).unwrap();
+    let (code, stdout, stderr) = edit("SKILL.md");
+    assert_eq!(code, 2, "{stderr}");
+    assert!(stdout.is_empty(), "{stdout}");
+    assert!(
+        stderr.contains("adding-orders") || stderr.contains("other-name"),
+        "{stderr}"
+    );
+
+    // Clean.
+    fs::write(dir.join("SKILL.md"), skill("adding-orders")).unwrap();
+    assert_eq!(edit("SKILL.md"), (0, String::new(), String::new()));
+
+    // Eval error: a case with no grader.
+    fs::write(
+        dir.join("evals/orders-total/prompt.md"),
+        "Add up the orders.\n",
+    )
+    .unwrap();
+    let (code, stdout, stderr) = edit("evals/orders-total/prompt.md");
+    assert_eq!(code, 2, "{stderr}");
+    assert!(
+        stdout.is_empty() && stderr.contains("grader"),
+        "{stdout}{stderr}"
+    );
+
+    // Warnings only (T013 is a warning): the hook stays silent and exits 0.
+    let fixtures = Path::new("tests/fixtures/evals/t013-ignored-key/evals/orders-total");
+    let case = dir.join("evals/orders-total");
+    for name in ["prompt.md", "case.yaml"] {
+        fs::copy(fixtures.join(name), case.join(name)).unwrap();
+    }
+    fs::copy(
+        fixtures.join("graders/gives-total.md"),
+        case.join("graders/gives-total.md"),
+    )
+    .unwrap();
+    let (code, stdout, stderr) = edit("evals/orders-total/case.yaml");
+    assert_eq!((code, stdout.as_str(), stderr.as_str()), (0, "", ""));
+    let direct = aigent()
+        .args(["validate", "--evals"])
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(direct.status.success());
+    assert!(
+        String::from_utf8_lossy(&direct.stderr).contains("T013")
+            || String::from_utf8_lossy(&direct.stderr).contains("warning")
+    );
+}
+
+// ── Tester skill ─────────────────────────────────────────────────
+
+#[test]
+fn tester_skill_name_matches_directory() {
+    let props = aigent::read_properties(Path::new("skills/aigent-tester")).unwrap();
+    assert_eq!(props.name, "aigent-tester");
+}
+
+/// A Bash rule's `*` matches any text, so a rule for `aigent test` would also approve
+/// `--engine claude` and `--llm`, which cost money or plan usage.
+#[test]
+fn tester_skill_does_not_pre_approve_aigent_test() {
+    let content = fs::read_to_string("skills/aigent-tester/SKILL.md").unwrap();
+    let props = aigent::read_properties(Path::new("skills/aigent-tester")).unwrap();
+    assert!(
+        props
+            .allowed_tools
+            .as_deref()
+            .unwrap_or_default()
+            .split([' ', ','])
+            .all(|rule| !rule.contains("aigent test") && !rule.contains("aigent probe")),
+        "allowed-tools must not cover aigent test: {:?}",
+        props.allowed_tools
+    );
+    assert!(
+        content.contains("Ask the user first")
+            && content.contains("--engine claude")
+            && content.contains("--llm")
+            && content.contains("queries × runs"),
+        "the skill must tell Claude to ask before a costly run, with the call count"
+    );
+}
+
+#[test]
+fn validator_skill_points_to_tester_for_engine_claude() {
+    let content = fs::read_to_string("skills/aigent-validator/SKILL.md").unwrap();
+    assert!(content.contains("--engine claude") && content.contains("aigent-tester"));
 }
