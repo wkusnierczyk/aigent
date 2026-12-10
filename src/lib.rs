@@ -87,7 +87,7 @@ pub use evals::{
 };
 pub use fixer::{apply_fixes, fix_content};
 pub use formatter::{diff_skill, format_content, format_skill, FormatResult};
-pub use fs_util::is_regular_file;
+pub use fs_util::{is_regular_file, replace_file_text};
 pub use linter::lint;
 pub use llm_upgrade::{review_skill, LlmReview, LlmRule, LlmSuggestion};
 #[doc(inline)]
