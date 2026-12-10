@@ -252,9 +252,11 @@ enum Commands {
         /// Discover skills recursively
         #[arg(long)]
         recursive: bool,
-        /// Generate a starter tests.yml for skills that lack one
-        #[arg(long)]
-        generate: bool,
+        #[command(flatten)]
+        mode: test::Mode,
+        /// Let --export overwrite an existing file
+        #[arg(long, requires = "export")]
+        force: bool,
     },
     /// Check a skill for upgrade opportunities
     Upgrade {
@@ -388,8 +390,9 @@ pub fn run(cli: Cli) {
             skill_dirs,
             format,
             recursive,
-            generate,
-        }) => test::run(skill_dirs, format, recursive, generate),
+            mode,
+            force,
+        }) => test::run(skill_dirs, format, recursive, mode, force),
         Some(Commands::Upgrade {
             skill_dir,
             apply,

@@ -1,5 +1,24 @@
 # Changes
 
+## [0.8.0] — 2026-12-10
+
+Ground truth: the checks, fixtures and wording brought up to what Anthropic's skills, spec and tools look like now.
+
+- **Breaking:** `probe` reports a lexical match instead of an activation: the label `Activation:` is now `Lexical match:`, with new descriptions for STRONG, WEAK and NONE (#202)
+- **Breaking:** `probe --format json` renames the field `activation` to `lexical_match`; its values are unchanged (#202)
+- `docs/cli.md` says what the probe score does and does not predict: it is the same on every model and does not tell whether Claude will use a skill (#202)
+- `--target claude-code` knows `when_to_use`, `arguments`, `disallowed-tools`, `effort`, `background`, `paths` and `shell` (#201)
+- `--target standard` no longer warns about the spec field `metadata` (#201)
+- Default LLM models: `claude-sonnet-5-5`, `gpt-6.2-sol`, `gemini-4-hydrogen`, `gemma4`; the README points to the constants (#204)
+- Fix the Anthropic and Google providers failing when a response starts with a thinking block or a part without text (#204)
+- Align the `Validation:` line of `probe` with the other fields (#200)
+- Document the directories that `init` and `new` scaffold, and `--minimal` (#199)
+- The published crate no longer contains images and test fixtures: 161 KiB instead of 4.3 MiB (#208)
+- Integration tests run against `anthropics/skills@c82f95b` and compare each skill's diagnostic codes with a recorded list (#205)
+- Weekly workflow that reports when `aigent check` gives different results on `anthropics/skills` HEAD (#209)
+- Tests for the bundled skills (#203) and for symlink and permission checks on Windows (#206)
+- CI runs on `dev-*` branches (#198)
+
 ## [0.7.1] — 2026-02-24
 
 - M14 finalization: SEC-4, SEC-5, SEC-6, version.sh fix (#172)
