@@ -665,6 +665,23 @@ fn a_copy_of_another_run_and_hooks_of_the_project_give_a_warning() {
 
 #[cfg(unix)]
 #[test]
+fn a_shell_that_closes_leaves_nothing_in_the_project() {
+    let setup = Setup::new();
+    std::fs::create_dir_all(setup.path("app/.claude")).unwrap();
+    let child = start_hanging(&setup, &["--in-project", "app"]);
+    assert!(setup.path("app/.claude/skills").exists());
+    signal(&child, libc::SIGHUP);
+    std::thread::sleep(Duration::from_millis(1));
+    signal(&child, libc::SIGHUP);
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(130));
+    assert!(tree(&setup.path("app/.claude")).is_empty());
+    setup.assert_clean();
+    setup.assert_child_ended();
+}
+
+#[cfg(unix)]
+#[test]
 fn the_next_run_removes_what_a_killed_one_has_left() {
     let setup = Setup::new();
     std::fs::create_dir_all(setup.path("app/.claude/skills")).unwrap();
