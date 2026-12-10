@@ -5,10 +5,15 @@
 //! `--no-llm` flag. The old paths `builder::llm::{LlmProvider, detect_provider}` and
 //! `builder::providers` remain as re-exports.
 
+/// The HTTP path the providers share: time limits, retries, error messages.
+pub(crate) mod http;
 /// Helpers for prompts that carry skill text and for reading JSON answers.
 pub(crate) mod prompt;
 /// LLM provider implementations (Anthropic, OpenAI, Google, Ollama).
 pub mod providers;
+/// A local server with canned replies, for the provider tests.
+#[cfg(test)]
+pub(crate) mod stub;
 
 use crate::errors::Result;
 use providers::{anthropic, google, ollama, openai};
@@ -17,6 +22,10 @@ use providers::{anthropic, google, ollama, openai};
 ///
 /// Synchronous, not async. Each provider implements this with `ureq`.
 /// Provider structs hold the API key and model configuration.
+///
+/// The providers of this crate limit each request to 120 seconds (300 for Ollama, 10 to
+/// connect), try a 429 or 5xx answer again at most twice, and return an error, not a partial
+/// text, when the reply was cut off at the output limit.
 pub trait LlmProvider: Send + Sync {
     /// Generate a text response given a system prompt and user message.
     fn generate(&self, system: &str, user: &str) -> Result<String>;
