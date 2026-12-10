@@ -4173,10 +4173,11 @@ fn llm_generate_escapes_a_key_the_reply_made_up() {
 #[test]
 fn new_escapes_a_name_the_model_made_up() {
     let parent = tempdir().unwrap();
-    let out = parent.path().join("processing-pdf-files");
-    // The stub answers once, with the name; the other calls fall back.
+    // No `--dir`, so that the model is asked for the name. The stub answers once, with the
+    // name; the other calls fall back.
     let output = aigent_without_provider()
-        .args(["new", "Process PDF files", "--dir", out.to_str().unwrap()])
+        .current_dir(parent.path())
+        .args(["new", "Process PDF files"])
         .env("OLLAMA_HOST", stub_ollama(format!("pdf{REPLY_ESCAPES}")))
         .output()
         .unwrap();
