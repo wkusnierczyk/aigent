@@ -135,6 +135,13 @@ impl PluginLayout {
                 .any(|name| self.root.join(name).exists())
     }
 
+    /// The names of the commands when the manifest defines them as a map, where the key
+    /// and not the file names the command. `None` for commands named after their files.
+    pub(crate) fn mapped_command_names(&self) -> Option<Vec<&str>> {
+        let commands = self.json.get("commands")?.as_object()?;
+        Some(commands.keys().map(String::as_str).collect())
+    }
+
     fn file(&self, label: &str) -> PluginFile {
         let parts = label.split('/').filter(|part| !part.is_empty());
         let mut path = self.root.clone();

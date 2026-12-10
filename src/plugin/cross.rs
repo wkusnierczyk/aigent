@@ -83,6 +83,15 @@ pub fn validate_cross_component(root: &Path) -> Vec<Diagnostic> {
         ("command", &layout.commands),
         ("skill", &layout.skills),
     ] {
+        if kind == "command" {
+            if let Some(names) = layout.mapped_command_names() {
+                all_components.extend(names.into_iter().map(|name| Component {
+                    name: name.to_string(),
+                    kind,
+                }));
+                continue;
+            }
+        }
         all_components.extend(files.iter().filter_map(|file| {
             // The folder of a skill in the plugin root is not named after it.
             let name = if file.path == root {
@@ -452,6 +461,27 @@ mod tests {
         fs::write(root.join("commands/deploy.md"), "").unwrap();
         let diags = validate_cross_component(&root);
         assert!(diags.is_empty(), "{diags:?}");
+    }
+
+    #[test]
+    fn mapped_commands_are_named_by_their_key() {
+        let (_parent, root) = make_plugin("mapped");
+        fs::create_dir_all(root.join(".claude-plugin")).unwrap();
+        fs::create_dir_all(root.join("agents")).unwrap();
+        fs::create_dir_all(root.join("defs")).unwrap();
+        fs::write(root.join("agents/review.md"), "---\nname: review\n---\n").unwrap();
+        fs::write(root.join("defs/review.md"), "Review.\n").unwrap();
+        for (key, command, duplicate) in [
+            ("run", r#"{"source": "./defs/review.md"}"#, false),
+            ("review", r#"{"source": "./defs/review.md"}"#, true),
+            ("review", r#"{"content": "Review."}"#, true),
+        ] {
+            let manifest = format!(r#"{{"name": "p", "commands": {{"{key}": {command}}}}}"#);
+            fs::write(root.join(".claude-plugin/plugin.json"), manifest).unwrap();
+            let diags = validate_cross_component(&root);
+            let found = diags.iter().any(|d| d.code == X006);
+            assert_eq!(found, duplicate, "{key}: {command}: {diags:?}");
+        }
     }
 
     #[test]
