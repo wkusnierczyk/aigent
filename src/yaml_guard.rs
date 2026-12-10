@@ -14,14 +14,15 @@ use serde::de::{VariantAccess, Visitor};
 /// Largest block of YAML, in bytes.
 const MAX_SIZE: usize = 256 * 1024;
 
-/// Most brackets that may be open at once. The library itself gives up at 128 levels,
-/// but only after reading all of them.
-const MAX_OPEN: usize = 200;
-
-/// Limit on the number of opening brackets times the size of the text, which bounds
-/// the time to parse it: under a second. `MAX_OPEN` is easy to get around, because
-/// the count does not know which brackets are inside quotes.
-const MAX_WORK: usize = 500_000_000;
+/// Largest product of the number of `[` and `{` in a text and its length.
+///
+/// The library refuses nesting below 128 levels, but only after reading all of the
+/// text, and the time that takes grows with depth times length. Which brackets nest
+/// depends on quotes, block text and comments, so telling them apart here would repeat
+/// the library's scanner, and crafted text could trick it. Their number is a safe upper
+/// bound for the depth. The limit allows about 10,000 brackets in a text of 100 KB,
+/// nested or not, and holds the worst text to a few seconds instead of minutes.
+const MAX_NESTING_COST: u64 = 1_000_000_000;
 
 /// Most data that the text may expand to through aliases, counted as the length of
 /// all text plus `VALUE_COST` for each value.
@@ -36,23 +37,15 @@ pub(crate) fn check(text: &str) -> Result<(), &'static str> {
     if text.len() > MAX_SIZE {
         return Err("is larger than 256 KiB");
     }
-    let mut opened = 0usize;
-    let mut open = 0usize;
-    for byte in text.bytes() {
-        match byte {
-            b'[' | b'{' => {
-                opened += 1;
-                open += 1;
-            }
-            b']' | b'}' => open = open.saturating_sub(1),
-            _ => {}
-        }
-        if open > MAX_OPEN {
-            return Err("is nested too deeply");
-        }
-    }
-    if opened.saturating_mul(text.len()) > MAX_WORK {
-        return Err("has too many brackets");
+    check_cost(text)
+}
+
+/// Like [`check`], but without a limit on the size, for files that programs write and
+/// that may be long.
+pub(crate) fn check_cost(text: &str) -> Result<(), &'static str> {
+    let brackets = text.bytes().filter(|b| matches!(b, b'[' | b'{')).count();
+    if (brackets as u64).saturating_mul(text.len() as u64) > MAX_NESTING_COST {
+        return Err("has too many brackets for its size");
     }
     if text.contains('&') && text.contains('*') {
         let left = Cell::new(MAX_EXPANSION);
@@ -147,7 +140,7 @@ impl<'de> Visitor<'de> for Counter<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::check;
+    use super::{check, check_cost};
 
     #[test]
     fn ordinary_text_passes() {
@@ -172,16 +165,55 @@ mod tests {
     fn large_text() {
         assert!(check(&"a".repeat(256 * 1024)).is_ok());
         assert!(check(&"a".repeat(256 * 1024 + 1)).is_err());
+        assert!(check_cost(&"a".repeat(1024 * 1024)).is_ok());
     }
 
     #[test]
     fn deep_nesting() {
-        for open in ["[", "{a: ", "[{"] {
-            assert!(check(&format!("a: {}", open.repeat(201))).is_err());
-            assert!(check(&format!("a: {}", open.repeat(50))).is_ok());
+        for open in ["[", "{a: ", "[\n", "[{a: "] {
+            assert_eq!(check(&format!("a: {}", open.repeat(100))), Ok(()));
+            assert!(
+                check(&format!("a: {}", open.repeat(60_000))).is_err(),
+                "{open:?}"
+            );
         }
-        // Closing brackets inside quotes do not close anything.
-        assert!(check(&format!("a: {}", "[\"]\",".repeat(20_000))).is_err());
+        // Few levels, then a long text that is read at that depth.
+        let long = format!("a: {}{}", "[".repeat(2000), "1,".repeat(500_000));
+        assert!(check_cost(&long).is_err());
+    }
+
+    #[test]
+    fn brackets_in_text_are_not_nesting() {
+        let repeat = |start: &str, line: &str| format!("{start}{}", line.repeat(2000));
+        for text in [
+            repeat("queries:\n", "  - input: \"Explain the [ character\"\n"),
+            repeat("queries:\n", "  - input: 'Explain {'\n"),
+            repeat("queries:\n", "  - input: Explain [ and it's {\n"),
+            repeat("prompt: |\n", "  x: [y \"and [\n"),
+            repeat("prompt: >-\n", "  [[ {\n"),
+            repeat("a: 1\n", "# [ {\n"),
+            repeat("a: \"x\n", "  [\\\" [\n") + "\"",
+            repeat("- 1\n", "- [a, {b: c}]\n"),
+        ] {
+            assert_eq!(check_cost(&text), Ok(()), "{}", &text[..60]);
+        }
+    }
+
+    #[test]
+    fn nesting_cannot_be_hidden() {
+        let deep = "[".repeat(60_000);
+        for before in [
+            "a: it's\nb: ",
+            "a: |\n  \"\nb: ",
+            "# \"\nb: ",
+            "--- 1\n--- ",
+        ] {
+            assert!(check(&format!("{before}{deep}")).is_err(), "{before:?}");
+        }
+        // Closing brackets that close nothing.
+        for level in ["[\"]\",", "[']',", "[ # ]\n", "{\"}\": "] {
+            assert!(check(&format!("a: {}", level.repeat(30_000))).is_err());
+        }
     }
 
     #[test]

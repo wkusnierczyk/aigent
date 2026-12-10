@@ -116,6 +116,10 @@ fn run_validation_pass(
             }
         }
 
+        if evals && apply_fixes {
+            super::fix_eval_cases(dir);
+        }
+
         if structure {
             diags.extend(aigent::validate_structure(dir));
         }

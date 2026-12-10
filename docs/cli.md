@@ -30,6 +30,7 @@
   - [`validate` — Check skill directories for specification conformance](#validate--check-skill-directories-for-specification-conformance)
   - [`validate-plugin` — Validate a Claude Code plugin directory](#validate-plugin--validate-a-claude-code-plugin-directory)
 - [Eval case checks](#eval-case-checks)
+  - [Eval case fixes](#eval-case-fixes)
 - [Watch mode](#watch-mode)
 - [Global flags](#global-flags)
 
@@ -121,7 +122,7 @@ whenever the skill has an `evals/` folder for `claude plugin eval`, also with
 
 <table>
 <tr><th width="280">Flag</th><th>Description</th></tr>
-<tr><td><code>--apply-fixes</code></td><td>Apply automatic fixes for fixable issues</td></tr>
+<tr><td><code>--apply-fixes</code></td><td>Apply automatic fixes for fixable issues, also in eval cases (see <a href="#eval-case-fixes">Eval case fixes</a>)</td></tr>
 <tr><td><code>--format &lt;format&gt;</code></td><td>Output format: <code>text</code> or <code>json</code></td></tr>
 <tr><td><code>--no-validate</code></td><td>Skip specification conformance checks (semantic quality only)</td></tr>
 <tr><td><code>--recursive</code></td><td>Discover skills recursively</td></tr>
@@ -220,7 +221,7 @@ Validate skill directories against the specification.
 
 <table>
 <tr><th width="280">Flag</th><th>Description</th></tr>
-<tr><td><code>--apply-fixes</code></td><td>Apply automatic fixes for fixable issues</td></tr>
+<tr><td><code>--apply-fixes</code></td><td>Apply automatic fixes for fixable issues; with <code>--evals</code>, also in eval cases (see <a href="#eval-case-fixes">Eval case fixes</a>)</td></tr>
 <tr><td><code>--evals</code></td><td>Check the eval cases under <code>evals/</code> (see <a href="#eval-case-checks">Eval case checks</a>)</td></tr>
 <tr><td><code>--format &lt;format&gt;</code></td><td>Output format: <code>text</code> or <code>json</code></td></tr>
 <tr><td><code>--recursive</code></td><td>Discover skills recursively</td></tr>
@@ -773,6 +774,11 @@ Validates one or more skill directories against the Anthropic specification.
 Exit code 0 means valid; non-zero means errors were found (warnings do not affect exit code). For
 combined validation + semantic quality checks, use `check` instead.
 
+Frontmatter that is larger than 256 KiB, very deeply nested, or expands to a lot of data
+through aliases is reported as an error without being parsed, as that could take minutes.
+The same holds for `tests.yml` (without the size limit) and for the agent and command files
+of a plugin.
+
 ```
 $ aigent validate my-skill/
 (no output — skill is valid)
@@ -918,6 +924,41 @@ being parsed.
 
 The rules were checked against Claude Code 2.1.332. Some faults are out of reach of a
 check that only reads files, such as a scaffold script that fails, or an unknown tool name.
+
+### Eval case fixes
+
+`aigent validate --evals --apply-fixes` and `aigent check --apply-fixes` (also with
+`--no-validate`) fix the faults that have one right answer, and list each change on stderr.
+Without `--evals`, `validate` leaves eval cases alone.
+
+| Code | Fix |
+|------|-----|
+| T006 | An unquoted `schema_version: 1.1` is quoted |
+| T007 | A case with no grader at all gets `graders/01-expected-output.md`, marked as a placeholder. The case then loads, and T009 says that nothing specific is checked yet |
+| T010 | Input files that nothing copies get a `place-files.sh`, named as `context.scaffold_script` in `case.yaml`, which is created if there is none |
+| T014 | A settings block, or a grader's header, that starts after blank lines is moved to the top |
+
+`place-files.sh` copies what is in `files/` to the top of the workspace, so `files/orders.csv`
+becomes `orders.csv`. The CLI runs the script only with `claude plugin eval --scaffold`.
+
+Comments and layout survive, because files are edited as text. A fix is written only if the
+result reads as the old settings plus the change, and an existing file is never replaced by
+a generated one. Everything else is left for you, and its diagnostic stays:
+
+- a wrong name, key, value or version, or an empty prompt
+- a late block that has only `name`, `description` or `model`, because the prompt may be
+  quoting a skill, or one whose settings would stop the case from loading
+- input files of which `context.add_dirs` covers only some, because the others may be left
+  out on purpose
+- input files beside a shell script that `case.yaml` does not name, because it may be the
+  one you meant
+- a `case.yaml` that cannot be edited with certainty, such as one with `context: { ... }` on
+  one line
+- graders that are there but not read, such as `graders/check.txt` with a header
+- symlinks, and files that are not valid UTF-8
+
+A suite of another tool, as in T022, is never written to, also with `validate --evals`.
+Nothing in it says what the missing parts should be, and a note on stderr says so.
 
 ## Watch mode
 

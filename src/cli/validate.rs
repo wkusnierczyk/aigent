@@ -70,6 +70,11 @@ pub(crate) fn run(
             }
         }
 
+        // Fix eval cases before the checks that look at their files.
+        if evals && apply_fixes {
+            super::fix_eval_cases(dir);
+        }
+
         // Append structure checks if requested.
         if structure {
             diags.extend(aigent::validate_structure(dir));
