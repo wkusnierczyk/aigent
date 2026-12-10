@@ -3879,3 +3879,43 @@ fn deeply_nested_yaml_is_reported_not_parsed() {
         .failure()
         .stderr(predicate::str::contains("too many brackets"));
 }
+
+// ── Query text in output (#240) ─────────────────────────────────────
+
+#[test]
+fn query_text_cannot_fake_output_lines() {
+    let (_parent, dir) = make_skill_dir(
+        "escape-skill",
+        "---\nname: escape-skill\ndescription: Reads PDF files. Use when reading a PDF.\n---\nBody.\n",
+    );
+    let query = "unrelated\n[PASS] \"fake\" (score: 1.00)\u{1b}[2K";
+    let entry = |should_trigger: bool| {
+        serde_json::json!([{"query": query, "should_trigger": should_trigger}]).to_string()
+    };
+    let set = dir.join("set.json");
+    fs::write(&set, entry(true)).unwrap();
+    let clean = |output: std::process::Output| {
+        let text = String::from_utf8_lossy(&[output.stdout, output.stderr].concat()).into_owned();
+        assert!(text.contains(r"unrelated\n[PASS]"), "{text}");
+        assert!(!text.contains("\n[PASS]"), "{text}");
+        assert!(!text.contains('\u{1b}'), "{text:?}");
+    };
+    let run = |args: &[&str]| {
+        let output = aigent().arg(args[0]).arg(&dir).args(&args[1..]).output();
+        output.unwrap()
+    };
+    let set = set.to_str().unwrap();
+    clean(run(&["test", "--eval-set", set]));
+    clean(run(&["probe", "--query", query]));
+
+    // A conflict on import, and a dropped constraint on export.
+    let input = serde_json::to_string(query).unwrap();
+    let fixture = format!("queries:\n- input: {input}\n  should_match: false\n  min_score: 0.5\n");
+    fs::write(dir.join("tests.yml"), fixture).unwrap();
+    clean(run(&["test", "--import", set]));
+    clean(run(&[
+        "test",
+        "--export",
+        dir.join("out.json").to_str().unwrap(),
+    ]));
+}

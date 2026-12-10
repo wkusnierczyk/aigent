@@ -180,7 +180,7 @@ pub(crate) fn format_test_result_width(result: &TestResult, width: usize) -> Str
     fmt_field(
         &mut out,
         "Query:",
-        &format!("\"{}\"", result.query),
+        &format!("\"{}\"", crate::probe::one_line(&result.query)),
         W,
         width,
     );
